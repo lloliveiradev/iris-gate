@@ -688,6 +688,27 @@ func (w *tenantWorld) probeAuditRead(t *testing.T, spec httproute.RouteSpec, int
 		t.Errorf("%s?action=%s as merchant B leaked platform event: %s",
 			spec.Key(), auditActionPlatform, platformFiltered.Body)
 	}
+
+	// A cursor is only a keyset position, so one forged from merchant A's or a
+	// platform event is well formed: merchant B gets 200 with its own older
+	// rows and never the row the cursor was built from.
+	for name, source := range map[string]identitydomain.AuditEvent{
+		"merchant A's event": w.auditEventA,
+		"platform event":     w.auditPlatform,
+	} {
+		cursor := identityapp.EncodeAuditCursor(identityapp.AuditCursor{OccurredAt: source.OccurredAt, ID: source.ID})
+		rec := w.do(spec.Method, spec.Pattern+"?cursor="+cursor, w.tokenB, "", "")
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s with a cursor from %s as merchant B: status %d body=%s, want 200",
+				spec.Key(), name, rec.Code, rec.Body)
+			continue
+		}
+		page := rec.Body.String()
+		if strings.Contains(page, w.auditEventA.ID.String()) || strings.Contains(page, w.auditPlatform.ID.String()) {
+			t.Errorf("%s with a cursor from %s as merchant B leaked a foreign or platform event: %s",
+				spec.Key(), name, page)
+		}
+	}
 }
 
 // REG1 + REG2: GET /v1/audit-events requires logs.read, stays open to pending

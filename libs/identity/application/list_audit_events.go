@@ -16,6 +16,12 @@ import (
 // libs/contracts/http/identity.openapi.yaml.
 const MaxAuditCursorLength = 512
 
+// ErrInvalidAuditCursor reports a client-supplied cursor that is malformed,
+// oversized or incomplete. It wraps domain.ErrValidation, but callers must
+// match this sentinel to tell a bad cursor apart from a validation failure
+// raised while reading stored rows, which is a server fault.
+var ErrInvalidAuditCursor = fmt.Errorf("%w: invalid audit cursor", domain.ErrValidation)
+
 // ListAuditEventsInput narrows a merchant's audit log listing.
 type ListAuditEventsInput struct {
 	MerchantID uuid.UUID
@@ -106,26 +112,31 @@ func EncodeAuditCursor(c AuditCursor) string {
 }
 
 // DecodeAuditCursor parses an opaque cursor produced by EncodeAuditCursor.
-// Any malformed, oversized or incomplete cursor answers domain.ErrValidation.
+// Any malformed, oversized or incomplete cursor answers ErrInvalidAuditCursor.
 func DecodeAuditCursor(raw string) (AuditCursor, error) {
 	if raw == "" || len(raw) > MaxAuditCursorLength {
-		return AuditCursor{}, fmt.Errorf("%w: invalid cursor", domain.ErrValidation)
+		return AuditCursor{}, ErrInvalidAuditCursor
+	}
+	// The base64 decoder silently skips CR and LF, so a cursor carrying them
+	// would decode to the same value as a clean one; refuse it outright.
+	if strings.ContainsAny(raw, "\r\n") {
+		return AuditCursor{}, ErrInvalidAuditCursor
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(raw)
 	if err != nil {
-		return AuditCursor{}, fmt.Errorf("%w: invalid cursor", domain.ErrValidation)
+		return AuditCursor{}, ErrInvalidAuditCursor
 	}
 	tsStr, idStr, ok := strings.Cut(string(decoded), "|")
 	if !ok || strings.Contains(idStr, "|") {
-		return AuditCursor{}, fmt.Errorf("%w: invalid cursor", domain.ErrValidation)
+		return AuditCursor{}, ErrInvalidAuditCursor
 	}
 	ts, err := time.Parse(time.RFC3339Nano, tsStr)
 	if err != nil || ts.IsZero() {
-		return AuditCursor{}, fmt.Errorf("%w: invalid cursor", domain.ErrValidation)
+		return AuditCursor{}, ErrInvalidAuditCursor
 	}
 	id, err := uuid.Parse(idStr)
 	if err != nil || id == uuid.Nil || id.String() != idStr {
-		return AuditCursor{}, fmt.Errorf("%w: invalid cursor", domain.ErrValidation)
+		return AuditCursor{}, ErrInvalidAuditCursor
 	}
 	return AuditCursor{OccurredAt: ts.UTC(), ID: id}, nil
 }

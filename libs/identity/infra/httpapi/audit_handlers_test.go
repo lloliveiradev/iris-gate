@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +35,9 @@ const (
 type fakeAuditLogStore struct {
 	events []domain.AuditEvent
 	err    error
+	// raw, when set, is returned as is, bypassing merchant scoping, to test
+	// the use case's defense in depth.
+	raw []domain.AuditEvent
 }
 
 func (f *fakeAuditLogStore) Append(_ context.Context, _ application.Tx, e domain.AuditEvent) (domain.AuditEvent, error) {
@@ -44,6 +48,9 @@ func (f *fakeAuditLogStore) Append(_ context.Context, _ application.Tx, e domain
 func (f *fakeAuditLogStore) ListByMerchant(_ context.Context, merchantID uuid.UUID, filter application.AuditListFilter) ([]domain.AuditEvent, error) {
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.raw != nil {
+		return slices.Clone(f.raw), nil
 	}
 	var out []domain.AuditEvent
 	for _, e := range f.events {
@@ -90,6 +97,9 @@ type auditWorld struct {
 	tokens     map[string]string
 	secretKeyA string
 	pubKeyA    string
+	// restrictedLogsA holds logs.read; restrictedPayA only payments.read.
+	restrictedLogsA string
+	restrictedPayA  string
 }
 
 func newAuditWorld(t *testing.T) *auditWorld {
@@ -120,6 +130,8 @@ func newAuditWorld(t *testing.T) *auditWorld {
 	for _, k := range []domain.APIKey{
 		{ID: uuid.New(), MerchantID: w.merchantA, Kind: domain.APIKeySecret, Prefix: "auditseca0000001", Hash: hash, Status: domain.APIKeyActive},
 		{ID: uuid.New(), MerchantID: w.merchantA, Kind: domain.APIKeyPublishable, Prefix: "auditpuba0000001", Status: domain.APIKeyActive},
+		{ID: uuid.New(), MerchantID: w.merchantA, Kind: domain.APIKeyRestricted, Prefix: "auditrlga0000001", Hash: hash, Status: domain.APIKeyActive, Scopes: []string{string(domain.PermLogsRead)}},
+		{ID: uuid.New(), MerchantID: w.merchantA, Kind: domain.APIKeyRestricted, Prefix: "auditrpya0000001", Hash: hash, Status: domain.APIKeyActive, Scopes: []string{string(domain.PermPaymentsRead)}},
 	} {
 		if err := keys.Create(context.Background(), k); err != nil {
 			t.Fatalf("seed api key: %v", err)
@@ -127,6 +139,8 @@ func newAuditWorld(t *testing.T) *auditWorld {
 	}
 	w.secretKeyA = domain.FormatToken("auditseca0000001", fakeKeySecret)
 	w.pubKeyA = domain.PublishableTokenScheme + "_auditpuba0000001"
+	w.restrictedLogsA = domain.RestrictedTokenScheme + "_auditrlga0000001." + fakeKeySecret
+	w.restrictedPayA = domain.RestrictedTokenScheme + "_auditrpya0000001." + fakeKeySecret
 
 	users := fakeUserRepo{byID: map[uuid.UUID]domain.User{}}
 	members := fakeMembershipRepo{byKey: map[membershipKey]domain.Membership{}}
@@ -346,6 +360,8 @@ func TestListAuditEvents_AccessControlAndMerchantStatus(t *testing.T) {
 		{"viewer denied", w.tokens["viewer"], http.StatusForbidden, auditCodeInsufficient},
 		{"secret key allowed", w.secretKeyA, http.StatusOK, ""},
 		{"publishable key denied", w.pubKeyA, http.StatusForbidden, auditCodeInsufficient},
+		{"restricted key with logs.read allowed", w.restrictedLogsA, http.StatusOK, ""},
+		{"restricted key without logs.read denied", w.restrictedPayA, http.StatusForbidden, auditCodeInsufficient},
 		{"platform token denied", w.tokens["platform"], http.StatusForbidden, auditCodeWrongAudience},
 		{"pending merchant allowed", w.tokens["pending_owner"], http.StatusOK, ""},
 		{"suspended merchant denied", w.tokens["suspended_owner"], http.StatusForbidden, auditCodeMerchantPaused},
@@ -377,6 +393,16 @@ func TestListAuditEvents_QueryValidation(t *testing.T) {
 		"/v1/audit-events?cursor=",
 		"/v1/audit-events?cursor=not-a-valid-cursor",
 		"/v1/audit-events?cursor=" + strings.Repeat("a", application.MaxAuditCursorLength+1),
+		// Malformed percent-escapes must not silently fall back to page one.
+		"/v1/audit-events?cursor=%ZZ",
+		"/v1/audit-events?limit=%ZZ",
+		"/v1/audit-events?action=%ZZ",
+		// Repeated parameters are ambiguous.
+		"/v1/audit-events?limit=10&limit=20",
+		"/v1/audit-events?cursor=a&cursor=b",
+		"/v1/audit-events?action=x&action=y",
+		// The base64 decoder would skip an encoded line break.
+		"/v1/audit-events?cursor=" + url.QueryEscape(validAuditCursor()+"\n"),
 	}
 	for _, path := range badQueries {
 		t.Run(path, func(t *testing.T) {
@@ -392,10 +418,50 @@ func TestListAuditEvents_QueryValidation(t *testing.T) {
 func TestListAuditEvents_InternalError(t *testing.T) {
 	t.Parallel()
 
+	cases := map[string]error{
+		"storage unavailable": errors.New("postgres unavailable"),
+		// A corrupted stored row fails to decode with domain.ErrValidation;
+		// that is a server fault, not a bad client cursor.
+		"stored row fails validation": fmt.Errorf("decode audit data: %w", domain.ErrValidation),
+	}
+	for name, storeErr := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newAuditWorld(t)
+			w.store.err = storeErr
+			for _, path := range []string{"/v1/audit-events", "/v1/audit-events?cursor=" + validAuditCursor()} {
+				rec := w.get(path, w.tokens["owner"])
+				if rec.Code != http.StatusInternalServerError || problemCode(t, rec) != codeInternalError {
+					t.Fatalf("GET %s: status %d body=%s, want 500 %s", path, rec.Code, rec.Body, codeInternalError)
+				}
+			}
+		})
+	}
+}
+
+func TestListAuditEvents_LeakedRowIsInternalAndNotExposed(t *testing.T) {
+	t.Parallel()
+
 	w := newAuditWorld(t)
-	w.store.err = errors.New("postgres unavailable")
+	leakedID := uuid.New()
+	w.store.raw = []domain.AuditEvent{{
+		ID:         leakedID,
+		MerchantID: &w.merchantB,
+		Action:     "api_key.created",
+		EntityType: "api_key",
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: "irisctl"},
+		OccurredAt: authTestNow,
+	}}
 	rec := w.get("/v1/audit-events", w.tokens["owner"])
 	if rec.Code != http.StatusInternalServerError || problemCode(t, rec) != codeInternalError {
 		t.Fatalf("status %d body=%s, want 500 %s", rec.Code, rec.Body, codeInternalError)
 	}
+	if strings.Contains(rec.Body.String(), leakedID.String()) {
+		t.Fatalf("500 body leaks the event id: %s", rec.Body)
+	}
+}
+
+// validAuditCursor returns a well-formed cursor that matches no stored row.
+func validAuditCursor() string {
+	return application.EncodeAuditCursor(application.AuditCursor{OccurredAt: authTestNow, ID: uuid.New()})
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -28,7 +29,12 @@ const (
 	codeValidationError = "validation_error"
 	detailInvalidLimit  = "limit must be an integer between 1 and 100"
 	detailInvalidCursor = "cursor is not valid"
+	detailInvalidQuery  = "query string is not valid"
+	detailRepeatedParam = "action, cursor and limit may each appear at most once"
 )
+
+// auditListParams are the query parameters GET /v1/audit-events reads.
+var auditListParams = []string{"action", "cursor", "limit"}
 
 // handleListAuditEvents returns one page of audit events for the caller's
 // merchant, newest first, with optional exact action filtering and cursor
@@ -53,8 +59,10 @@ func handleListAuditEvents(uc *application.ListAuditEventsUseCase) http.HandlerF
 			Cursor:     cursor,
 			Limit:      limit,
 		})
+		// Only a bad client cursor is a 400. Any other error, including a
+		// domain.ErrValidation raised while decoding a stored row, is a 500.
 		switch {
-		case errors.Is(err, domain.ErrValidation):
+		case errors.Is(err, application.ErrInvalidAuditCursor):
 			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidCursor)
 			return
 		case err != nil:
@@ -67,8 +75,20 @@ func handleListAuditEvents(uc *application.ListAuditEventsUseCase) http.HandlerF
 	}
 }
 
+// parseAuditListQuery reads action, cursor and limit. It parses RawQuery
+// itself because url.URL.Query drops parse errors, which would turn a
+// malformed escape such as cursor=%ZZ into a silent first page. Each
+// parameter may appear at most once.
 func parseAuditListQuery(r *http.Request) (action, cursor string, limit int, detail string, ok bool) {
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", "", 0, detailInvalidQuery, false
+	}
+	for _, name := range auditListParams {
+		if len(q[name]) > 1 {
+			return "", "", 0, detailRepeatedParam, false
+		}
+	}
 	action = q.Get("action")
 
 	if q.Has("cursor") {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -241,8 +242,37 @@ func TestListAuditEvents_ValidationErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := uc.Execute(t.Context(), tt.in); !errors.Is(err, domain.ErrValidation) {
-				t.Errorf("Execute err = %v, want ErrValidation", err)
+			_, err := uc.Execute(t.Context(), tt.in)
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("Execute err = %v, want ErrValidation", err)
+			}
+			if isCursorCase := tt.in.Cursor != ""; errors.Is(err, application.ErrInvalidAuditCursor) != isCursorCase {
+				t.Errorf("errors.Is(err, ErrInvalidAuditCursor) = %v, want %v (err %v)", !isCursorCase, isCursorCase, err)
+			}
+		})
+	}
+}
+
+func TestDecodeAuditCursor_RejectsLineBreaks(t *testing.T) {
+	t.Parallel()
+
+	valid := application.EncodeAuditCursor(application.AuditCursor{
+		OccurredAt: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC),
+		ID:         uuid.New(),
+	})
+	if _, err := application.DecodeAuditCursor(valid); err != nil {
+		t.Fatalf("DecodeAuditCursor(valid): %v", err)
+	}
+	mid := len(valid) / 2
+	for name, raw := range map[string]string{
+		"embedded LF":   valid[:mid] + "\n" + valid[mid:],
+		"embedded CR":   valid[:mid] + "\r" + valid[mid:],
+		"trailing CRLF": valid + "\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := application.DecodeAuditCursor(raw); !errors.Is(err, application.ErrInvalidAuditCursor) {
+				t.Errorf("DecodeAuditCursor err = %v, want ErrInvalidAuditCursor", err)
 			}
 		})
 	}
@@ -271,6 +301,41 @@ func TestListAuditEvents_RefusesLeakedPlatformOrForeignRow(t *testing.T) {
 				t.Errorf("leaked row should be an internal error, not ErrValidation: %v", err)
 			}
 		})
+
+		// The leaked row sits only in the PeekNext lookahead slot (index
+		// limit): the scope check must run over it before events[:limit]
+		// trims it away.
+		t.Run(name+" in lookahead slot", func(t *testing.T) {
+			t.Parallel()
+			const limit = 2
+			rows := []domain.AuditEvent{
+				makeAuditEvent(uuid.New(), &merchantA, "api_key.created", now.Add(2*time.Second)),
+				makeAuditEvent(uuid.New(), &merchantA, "api_key.created", now.Add(time.Second)),
+				leaked,
+			}
+			uc := application.NewListAuditEventsUseCase(&fakeAuditLog{rawReturn: rows})
+			out, err := uc.Execute(t.Context(), application.ListAuditEventsInput{MerchantID: merchantA, Limit: limit})
+			if err == nil {
+				t.Fatalf("expected error on leaked lookahead event, got %+v", out)
+			}
+			if errors.Is(err, domain.ErrValidation) {
+				t.Errorf("leaked row should be an internal error, not ErrValidation: %v", err)
+			}
+		})
+	}
+}
+
+func TestListAuditEvents_StorageValidationErrorIsNotACursorError(t *testing.T) {
+	t.Parallel()
+
+	stored := fmt.Errorf("decode audit data: %w", domain.ErrValidation)
+	uc := application.NewListAuditEventsUseCase(&fakeAuditLog{err: stored})
+	_, err := uc.Execute(t.Context(), application.ListAuditEventsInput{MerchantID: uuid.New()})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want it to wrap the storage error", err)
+	}
+	if errors.Is(err, application.ErrInvalidAuditCursor) {
+		t.Errorf("storage ErrValidation must not match ErrInvalidAuditCursor: %v", err)
 	}
 }
 
