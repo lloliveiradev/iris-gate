@@ -142,7 +142,7 @@ libs/payments       Payment intents, acquirer port, Postgres, outbox relay.
 libs/fraud          TypeScript rules consumed by apps/anti-fraud.
 libs/contracts      OpenAPI, AsyncAPI, and generated Go/TS types.
 libs/sdk-web        Fetch client for the dashboard.
-libs/shared         Shared kernel slot. Keep domain logic out of it.
+libs/shared         Shared kernel (pgtenant for RLS transactions). Keep domain logic out of it.
 infra/docker        Compose stack: Postgres (initdb), Kafka (topic list), Karapace, anti-fraud.
 configs             Tool configs shared by several packages: tsconfig bases, ESLint, golangci-lint.
 tools               Developer scripts (seed, DLQ replay, e2e runner), added by the delivery phases.
@@ -162,6 +162,7 @@ Inside a context the arrow points inward: `infra` implements ports, `application
 | `make migrate`                           | Apply the iris (Go) and antifraud (Prisma) migrations as the migrator roles, then restart anti-fraud                                |
 | `make test` / `make lint` / `make build` | Run the target in every package that defines it (Go tests with `-race`, Jest, Vitest; golangci-lint with `configs/go/golangci.yml`) |
 | `make -C libs/identity test-int`         | Identity tests that need Postgres (`-tags=integration`)                                                                             |
+| `make -C libs/payments test-int`         | Payments integration and RLS tests against Postgres; needs `DATABASE_URL` and `IRIS_APP_DATABASE_URL` on the same database          |
 | `make -C apps/api test-int`              | Database role tests against the migrated stack; export `infra/docker/.env` first (`set -a && . infra/docker/.env && set +a`)        |
 | `make -C apps/web e2e`                   | Playwright                                                                                                                          |
 | `make gen-contracts`                     | Regenerate Go and TypeScript from the OpenAPI specs                                                                                 |
