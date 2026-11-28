@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	identitydomain "github.com/iris-gate/iris-gate/libs/identity/domain"
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
 	"github.com/iris-gate/iris-gate/libs/payments/application"
+	"github.com/iris-gate/iris-gate/libs/payments/domain"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/idempotency"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/pgstore"
@@ -37,13 +39,20 @@ const (
 	fakeAPIKeySecret = "secret"
 	createIntentPath = "/v1/payment-intents"
 	createIntentBody = `{"amount":{"amount_cents":1000,"currency":"BRL"},"card_token":"` + testfixtures.TokenApproved + `"}`
+	otherIntentBody  = `{"amount":{"amount_cents":2000,"currency":"BRL"},"card_token":"` + testfixtures.TokenApproved + `"}`
 )
 
 // Wire values the idempotency middleware answers with.
 const (
-	replayHeader    = "Idempotent-Replay"
-	inProgressTitle = "idempotency_in_progress"
+	replayHeader       = "Idempotent-Replay"
+	problemContentType = "application/problem+json"
+	conflictTitle      = "idempotency_conflict"
+	inProgressTitle    = "idempotency_in_progress"
 )
+
+// waitTimeout bounds every wait on another goroutine, so a broken middleware
+// fails the test instead of hanging it.
+const waitTimeout = 5 * time.Second
 
 const (
 	countMerchantIntentsSQL = `SELECT count(*) FROM payment_intents WHERE merchant_id = $1`
@@ -102,18 +111,53 @@ func authenticateAs(merchantID uuid.UUID) (auth func(http.Handler) http.Handler,
 // authentication middleware, idempotency middleware, handler, use case and
 // Postgres adapters), on db.
 func newCreateIntentRouter(db *pgxpool.Pool, auth func(http.Handler) http.Handler) http.Handler {
+	return newCreateIntentRouterWithRepo(db, pgstore.New(db), auth)
+}
+
+func newCreateIntentRouterWithRepo(db *pgxpool.Pool, repo application.PaymentIntentRepo, auth func(http.Handler) http.Handler) http.Handler {
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
 		CreatePaymentIntent: application.NewCreatePaymentIntentUseCase(
-			pgstore.New(db), application.SystemClock{}, application.UUIDGen{}),
+			repo, application.SystemClock{}, application.UUIDGen{}),
 		AuthRequired:  auth,
 		IdempotencyMW: idempotency.Middleware(pgstore.NewIdempotencyStore(db), idempotencyScope),
 	})
 	return r
 }
 
+// blockingRepo wraps a PaymentIntentRepo so the first CreateWithOutbox call
+// signals entered and waits on release before writing. Because the handler
+// runs only after the idempotency middleware has committed Reserve, waiting on
+// entered guarantees the reservation row is live in Postgres.
+type blockingRepo struct {
+	application.PaymentIntentRepo
+	entered chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func newBlockingRepo(base application.PaymentIntentRepo) *blockingRepo {
+	return &blockingRepo{
+		PaymentIntentRepo: base,
+		entered:           make(chan struct{}, 1),
+		release:           make(chan struct{}),
+	}
+}
+
+func (r *blockingRepo) CreateWithOutbox(ctx context.Context, p domain.PaymentIntent, ev application.OutboxMessage) error {
+	if r.calls.Add(1) == 1 {
+		r.entered <- struct{}{}
+		<-r.release
+	}
+	return r.PaymentIntentRepo.CreateWithOutbox(ctx, p, ev)
+}
+
 func postCreateIntent(h http.Handler, token, key string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, createIntentPath, strings.NewReader(createIntentBody))
+	return postCreateIntentBody(h, token, key, createIntentBody)
+}
+
+func postCreateIntentBody(h http.Handler, token, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, createIntentPath, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Idempotency-Key", key)
 	rec := httptest.NewRecorder()
@@ -153,6 +197,38 @@ func isInProgress(rec *httptest.ResponseRecorder) bool {
 	return rec.Code == http.StatusConflict &&
 		json.Unmarshal(rec.Body.Bytes(), &problem) == nil &&
 		problem.Title == inProgressTitle
+}
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(waitTimeout):
+		t.Fatal("timed out waiting for another goroutine")
+		var zero T
+		return zero
+	}
+}
+
+func requireProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, title string) {
+	t.Helper()
+	if rec.Code != status {
+		t.Fatalf("status = %d, want %d (body %s)", rec.Code, status, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != problemContentType {
+		t.Fatalf("Content-Type = %q, want %q", ct, problemContentType)
+	}
+	var problem struct {
+		Title  string `json:"title"`
+		Status int    `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("decode problem %q: %v", rec.Body.String(), err)
+	}
+	if problem.Title != title || problem.Status != status {
+		t.Fatalf("problem = {title:%q status:%d}, want {title:%q status:%d}", problem.Title, problem.Status, title, status)
+	}
 }
 
 // ---------- test ----------
@@ -205,6 +281,75 @@ func TestIntegration_RLS_IdempotencyConcurrentFirstRequestsCreateOneIntent(t *te
 			replay.Code, replay.Body.String(), replay.Header().Get(replayHeader))
 	}
 
+	if n := countRows(t, pool, countMerchantIntentsSQL, merchant); n != 1 {
+		t.Errorf("payment intents = %d, want 1", n)
+	}
+	if n := countRows(t, pool, countOutboxByKeySQL, application.TopicPaymentIntentCreatedV1, merchant.String()); n != 1 {
+		t.Errorf("created.v1 outbox rows = %d, want 1", n)
+	}
+}
+
+// TestIntegration_RLS_IdempotencyForcedOverlap deterministically overlaps
+// concurrent requests against a live Postgres reservation as iris_app, using a
+// channel barrier instead of sleeps. While the holder is parked after Reserve,
+// a same-body request gets 409 idempotency_in_progress and a different-body
+// request gets 409 idempotency_conflict. After release, the holder gets 201, a
+// later retry replays 201 with Idempotent-Replay: true, and exactly one intent
+// and one created.v1 outbox row exist.
+func TestIntegration_RLS_IdempotencyForcedOverlap(t *testing.T) {
+	pool := newPool(t)
+	appPool := newAppPool(t)
+	merchant := seedMerchant(t, pool)
+	auth, token := authenticateAs(merchant)
+	repo := newBlockingRepo(pgstore.New(appPool))
+	router := newCreateIntentRouterWithRepo(appPool, repo, auth)
+	key := uuid.NewString()
+
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(repo.release) }) }
+
+	holderDone := make(chan struct{})
+	var holder *httptest.ResponseRecorder
+	go func() {
+		defer close(holderDone)
+		holder = postCreateIntentBody(router, token, key, createIntentBody)
+	}()
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-holderDone:
+		case <-time.After(waitTimeout):
+		}
+	})
+
+	// Wait until the holder has committed Reserve and entered CreateWithOutbox.
+	receive(t, repo.entered)
+
+	// Overlapping requests against the live reservation.
+	sameBody := postCreateIntentBody(router, token, key, createIntentBody)
+	requireProblem(t, sameBody, http.StatusConflict, inProgressTitle)
+
+	diffBody := postCreateIntentBody(router, token, key, otherIntentBody)
+	requireProblem(t, diffBody, http.StatusConflict, conflictTitle)
+
+	// Release the holder and check its original 201 response.
+	release()
+	receive(t, holderDone)
+	if holder.Code != http.StatusCreated || holder.Header().Get(replayHeader) != "" {
+		t.Fatalf("holder = %d %s replay=%q, want original 201",
+			holder.Code, holder.Body.String(), holder.Header().Get(replayHeader))
+	}
+
+	// A later retry replays the exact stored 201 response.
+	replay := postCreateIntentBody(router, token, key, createIntentBody)
+	if replay.Code != http.StatusCreated || replay.Header().Get(replayHeader) != "true" || replay.Body.String() != holder.Body.String() {
+		t.Errorf("replay = %d %s replay=%q, want replayed 201 %s",
+			replay.Code, replay.Body.String(), replay.Header().Get(replayHeader), holder.Body.String())
+	}
+
+	if calls := repo.calls.Load(); calls != 1 {
+		t.Errorf("CreateWithOutbox calls = %d, want 1", calls)
+	}
 	if n := countRows(t, pool, countMerchantIntentsSQL, merchant); n != 1 {
 		t.Errorf("payment intents = %d, want 1", n)
 	}

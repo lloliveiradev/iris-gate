@@ -3,9 +3,8 @@ info:
   title: Iris Gate — Payments API
   version: 0.1.0
   description: |
-    Payment intents. Phase 3 do roadmap implementa CreatePaymentIntent;
-    Authorize/Capture/Refund entram em PRs subsequentes (Stone sandbox
-    integration).
+    Payment intents API: create, list, retrieve, authorize, and capture
+    payment intents.
 
 servers:
   - url: http://localhost:8080
@@ -53,8 +52,8 @@ paths:
           name: Idempotency-Key
           required: true
           description: |
-            Chave idempotente fornecida pelo cliente. Repetir a mesma chave
-            (com o mesmo body) devolve a resposta original sem efeito colateral.
+            Client-supplied idempotency key. Repeating the same key with the
+            same body replays the original response without side effects.
           schema:
             type: string
             minLength: 8
@@ -77,11 +76,43 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '409':
-          description: 'Idempotency conflict (mesma chave, body diferente).'
+          description: |
+            Idempotency conflict (`application/problem+json`):
+            - `idempotency_conflict`: same `Idempotency-Key` reused with a different request body.
+            - `idempotency_in_progress`: same `Idempotency-Key` and body while the first request is still in flight; retry later.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                idempotency_conflict:
+                  summary: Key reused with a different body
+                  value:
+                    type: about:blank
+                    title: idempotency_conflict
+                    status: 409
+                    detail: key reused with a different body
+                idempotency_in_progress:
+                  summary: Request with this key is still in progress
+                  value:
+                    type: about:blank
+                    title: idempotency_in_progress
+                    status: 409
+                    detail: a request with this key is still in progress; retry later
+        '413':
+          description: 'Request body exceeds the 64 KiB limit (`request_too_large`).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                request_too_large:
+                  summary: Request body exceeds 64 KiB
+                  value:
+                    type: about:blank
+                    title: request_too_large
+                    status: 413
+                    detail: request body exceeds the size limit
 
   /v1/payment-intents/{id}:
     get:
@@ -135,7 +166,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: 'Estado inválido para authorize (ex.: já capturado).'
+          description: 'Invalid status for authorize (e.g. already captured).'
           content:
             application/problem+json:
               schema:
@@ -167,7 +198,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: 'Estado inválido para capture (precisa estar authorized).'
+          description: 'Invalid status for capture (must be authorized).'
           content:
             application/problem+json:
               schema:
@@ -186,8 +217,8 @@ components:
       additionalProperties: false
       required: [amount_cents, currency]
       description: |
-        Valor monetário em menor unidade (centavos para BRL/USD/etc).
-        `currency` segue ISO-4217 alpha-3.
+        Monetary amount in minor units (cents for BRL/USD/etc.).
+        `currency` follows ISO-4217 alpha-3.
       properties:
         amount_cents:
           type: integer
@@ -210,7 +241,7 @@ components:
           $ref: '#/components/schemas/Money'
         card_token:
           type: string
-          description: 'Token retornado pela tokenização do adquirente. PAN nunca trafega aqui.'
+          description: 'Opaque token returned by acquirer tokenization. PAN never travels here.'
           minLength: 8
           maxLength: 256
         description:
@@ -275,19 +306,19 @@ components:
 
   responses:
     NotFound:
-      description: 'Recurso não encontrado.'
+      description: 'Resource not found.'
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     BadRequest:
-      description: 'Requisição inválida.'
+      description: 'Invalid request.'
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Unauthorized:
-      description: 'API key ausente ou inválida.'
+      description: 'Missing or invalid API key.'
       content:
         application/problem+json:
           schema:
