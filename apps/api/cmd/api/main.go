@@ -44,7 +44,7 @@ func main() {
 
 	// Request handlers run as iris_app, which has DML only. Migrations are not
 	// applied here: `make migrate` runs cmd/migrate as iris_migrator.
-	pool, err := pgxpool.New(rootCtx, cfg.AppDatabaseURL)
+	pool, err := pgxpool.New(rootCtx, string(cfg.AppDatabaseURL))
 	if err != nil {
 		slog.Error("pg connect", "role", "app", "err", err)
 		os.Exit(1)
@@ -65,7 +65,7 @@ func main() {
 
 	var acq paymentsapp.Acquirer
 	if cfg.AcquirerURL != "" {
-		acq = acquirer.NewHTTP(cfg.AcquirerURL, cfg.AcquirerToken)
+		acq = acquirer.NewHTTP(cfg.AcquirerURL, string(cfg.AcquirerToken))
 		slog.Info("acquirer", "kind", "http", "base", cfg.AcquirerURL)
 	} else {
 		acq = acquirer.NewFake()
@@ -85,7 +85,7 @@ func main() {
 
 	// Outbox relay worker, on its own pool as iris_worker (to-be section 9.2).
 	if cfg.RelayEnabled {
-		workerPool, err := pgxpool.New(rootCtx, cfg.WorkerDatabaseURL)
+		workerPool, err := pgxpool.New(rootCtx, string(cfg.WorkerDatabaseURL))
 		if err != nil {
 			slog.Error("pg connect", "role", "worker", "err", err)
 			os.Exit(1)

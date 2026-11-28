@@ -42,7 +42,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	conn, err := pgx.Connect(ctx, cfg.DatabaseURL)
+	conn, err := pgx.Connect(ctx, string(cfg.DatabaseURL))
 	if err != nil {
 		return fmt.Errorf("connect as migrator: %w", err)
 	}

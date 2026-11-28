@@ -37,6 +37,9 @@ const (
 	EnvMailerTLSMode  = "MAILER_TLS_MODE"
 )
 
+// Environment variable name of the acquirer bearer token.
+const EnvAcquirerToken = "ACQUIRER_TOKEN"
+
 // Environment variable names of the access-token signing keys (ADR-0006).
 const (
 	EnvJWTSigningKeys = "JWT_SIGNING_KEYS"
@@ -126,7 +129,7 @@ type MailerConfig struct {
 	From     string
 	Username string
 	// Password is optional and must never appear in logs or error text.
-	Password string
+	Password SecretString
 	TLSMode  MailerTLSMode
 }
 
@@ -156,16 +159,16 @@ func (m MailerConfig) LogValue() slog.Value {
 type Config struct {
 	HTTPAddr string
 	// AppDatabaseURL connects as iris_app: DML only, never DDL.
-	AppDatabaseURL string
+	AppDatabaseURL SecretString
 	// WorkerDatabaseURL connects as iris_worker, for the outbox relay.
-	WorkerDatabaseURL string
+	WorkerDatabaseURL SecretString
 	KafkaBroker       string
 	Env               string
 
 	// AcquirerURL empty selects FakeAcquirer (dev and CI).
 	// Point it at a sandbox when a real acquirer integration lands.
 	AcquirerURL   string
-	AcquirerToken string
+	AcquirerToken SecretString
 
 	// Relay worker: turn it off in environments without Kafka (CI unit tests).
 	RelayEnabled bool
@@ -184,7 +187,7 @@ type Config struct {
 // MigratorConfig is the cmd/migrate configuration.
 type MigratorConfig struct {
 	// DatabaseURL connects as iris_migrator, the owner of the schema.
-	DatabaseURL string
+	DatabaseURL SecretString
 }
 
 // Load reads the API process configuration.
@@ -196,12 +199,12 @@ func Load() (Config, error) {
 
 	cfg := Config{
 		HTTPAddr:          env("HTTP_ADDR", ":8080"),
-		AppDatabaseURL:    env(EnvAppDatabaseURL, defaultAppDatabaseURL),
-		WorkerDatabaseURL: env(EnvWorkerDatabaseURL, defaultWorkerDatabaseURL),
+		AppDatabaseURL:    SecretString(env(EnvAppDatabaseURL, defaultAppDatabaseURL)),
+		WorkerDatabaseURL: SecretString(env(EnvWorkerDatabaseURL, defaultWorkerDatabaseURL)),
 		KafkaBroker:       env("KAFKA_BROKER", "localhost:19092"),
 		Env:               env("ENV", "dev"),
 		AcquirerURL:       env("ACQUIRER_URL", ""),
-		AcquirerToken:     env("ACQUIRER_TOKEN", ""),
+		AcquirerToken:     SecretString(env(EnvAcquirerToken, "")),
 		RelayEnabled:      env("RELAY_ENABLED", "true") == "true",
 		Mailer:            mailerCfg,
 		JWTSigningKeys:    SecretString(env(EnvJWTSigningKeys, "")),
@@ -221,7 +224,7 @@ func Load() (Config, error) {
 
 // LoadMigrator reads the cmd/migrate configuration.
 func LoadMigrator() (MigratorConfig, error) {
-	cfg := MigratorConfig{DatabaseURL: env(EnvMigratorDatabaseURL, defaultMigratorDatabaseURL)}
+	cfg := MigratorConfig{DatabaseURL: SecretString(env(EnvMigratorDatabaseURL, defaultMigratorDatabaseURL))}
 	if err := requireURL(EnvMigratorDatabaseURL, cfg.DatabaseURL); err != nil {
 		return MigratorConfig{}, err
 	}
@@ -259,8 +262,8 @@ func loadMailer() (MailerConfig, error) {
 	}
 
 	username := env(EnvMailerUsername, "")
-	password := env(EnvMailerPassword, "")
-	if (password != "" && username == "") || hasControlChar(username) || hasControlChar(password) {
+	password := SecretString(env(EnvMailerPassword, ""))
+	if (password != "" && username == "") || hasControlChar(username) || hasControlChar(string(password)) {
 		return MailerConfig{}, fmt.Errorf("%s: %w", EnvMailerUsername, ErrInvalidMailerAuth)
 	}
 
@@ -300,7 +303,7 @@ func hasControlChar(s string) bool {
 	return false
 }
 
-func requireURL(name, value string) error {
+func requireURL(name string, value SecretString) error {
 	if value == "" {
 		return fmt.Errorf("%s: %w", name, ErrEmptyDatabaseURL)
 	}
