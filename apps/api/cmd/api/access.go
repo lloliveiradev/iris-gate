@@ -49,11 +49,13 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		)
 	}
 	auth := identityhttp.NewAuthenticator(apiKeys, accessTokens, clock)
+	listAuditEvents := identityapp.NewListAuditEventsUseCase(identitypg.NewAuditEventsRepo(pool))
 	return identityhttp.Deps{
-		RequireAccess:  auth.RequireAccess,
-		JWKS:           keySet,
-		Reauthenticate: reauthenticate,
-		Clock:          clock,
+		RequireAccess:   auth.RequireAccess,
+		JWKS:            keySet,
+		Reauthenticate:  reauthenticate,
+		ListAuditEvents: listAuditEvents,
+		Clock:           clock,
 	}, nil
 }
 

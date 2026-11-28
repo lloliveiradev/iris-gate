@@ -1,11 +1,13 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,21 +25,27 @@ import (
 	paymentshttp "github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/idempotency"
 	"github.com/iris-gate/iris-gate/libs/payments/testfixtures"
+	"github.com/iris-gate/iris-gate/libs/shared/actor"
 	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
 // Fake values of the cross-tenant suite. None is a real credential.
 const (
-	fakeKeySecret      = "fixture-key-secret"
-	fakeKeyPrefixA     = "prefixmerchanta0"
-	fakeKeyPrefixB     = "prefixmerchantb0"
-	fakeContactEmail   = "merchant@example.test"
-	idempotencyScope   = "create_payment_intent"
-	idempotencyHeader  = "Idempotency-Key"
-	idempotencyKeyA    = "idem-key-merchant-a-0001"
-	createIntentBody   = `{"amount":{"amount_cents":1000,"currency":"BRL"},"card_token":"` + testfixtures.TokenApproved + `"}`
-	notFoundProblem    = "payment_intent_not_found"
-	crossTenantHelpMsg = "tenant-scoped route %s has no cross-tenant case; add it to crossTenantProbes"
+	fakeKeySecret         = "fixture-key-secret"
+	fakeKeyPrefixA        = "prefixmerchanta0"
+	fakeKeyPrefixB        = "prefixmerchantb0"
+	fakePubKeyPrefixB     = "prefixpubb000000"
+	fakeContactEmail      = "merchant@example.test"
+	idempotencyScope      = "create_payment_intent"
+	idempotencyHeader     = "Idempotency-Key"
+	idempotencyKeyA       = "idem-key-merchant-a-0001"
+	createIntentBody      = `{"amount":{"amount_cents":1000,"currency":"BRL"},"card_token":"` + testfixtures.TokenApproved + `"}`
+	notFoundProblem       = "payment_intent_not_found"
+	insufficientScopeCode = "insufficient_scope"
+	wrongAudienceCode     = "wrong_audience"
+	auditActionMerchant   = "api_key.created"
+	auditActionPlatform   = "staff.granted"
+	crossTenantHelpMsg    = "tenant-scoped route %s has no cross-tenant case; add it to crossTenantProbes"
 )
 
 // crossTenantProbe is how the cross-tenant suite exercises one tenant-scoped
@@ -54,6 +62,10 @@ const (
 	// probeSelfRead is a probeTenantRead that must also answer merchant B's
 	// own id.
 	probeSelfRead
+	// probeAuditRead calls GET /v1/audit-events as merchant B and expects
+	// merchant B's event without merchant A's or platform (merchant_id IS NULL)
+	// events.
+	probeAuditRead
 	// probeCreate creates a resource with merchant A's idempotency key and
 	// expects it to belong to merchant B.
 	probeCreate
@@ -64,6 +76,7 @@ const (
 // fails REG2, so a new route cannot skip the suite.
 var crossTenantProbes = map[string]crossTenantProbe{
 	identityhttp.RouteMe.Key():                     probeSelfRead,
+	identityhttp.RouteListAuditEvents.Key():        probeAuditRead,
 	paymentshttp.RouteListPaymentIntents.Key():     probeTenantRead,
 	paymentshttp.RouteCreatePaymentIntent.Key():    probeCreate,
 	paymentshttp.RouteGetPaymentIntent.Key():       probeForeignResource,
@@ -104,6 +117,108 @@ func (s merchantsByID) GetByID(_ context.Context, id uuid.UUID) (identitydomain.
 type acceptAnySecret struct{ identityapp.Hasher }
 
 func (acceptAnySecret) Verify(string, string) (bool, error) { return true, nil }
+
+type stubTokenVerifier map[identitydomain.Audience]map[string]identityapp.AccessTokenClaims
+
+func (v stubTokenVerifier) Verify(token string, audience identitydomain.Audience) (identityapp.AccessTokenClaims, error) {
+	claims, ok := v[audience][token]
+	if !ok {
+		return identityapp.AccessTokenClaims{}, identitydomain.ErrAccessTokenInvalid
+	}
+	return claims, nil
+}
+
+type stubUserRepo struct {
+	identityapp.UserRepo
+	byID map[uuid.UUID]identitydomain.User
+}
+
+func (r stubUserRepo) GetByID(_ context.Context, id uuid.UUID) (identitydomain.User, error) {
+	u, ok := r.byID[id]
+	if !ok {
+		return identitydomain.User{}, identitydomain.ErrUserNotFound
+	}
+	return u, nil
+}
+
+type stubMembershipKey struct{ merchantID, userID uuid.UUID }
+
+type stubMembershipRepo struct {
+	identityapp.MembershipRepo
+	byKey map[stubMembershipKey]identitydomain.Membership
+}
+
+func (r stubMembershipRepo) Get(_ context.Context, merchantID, userID uuid.UUID) (identitydomain.Membership, error) {
+	m, ok := r.byKey[stubMembershipKey{merchantID, userID}]
+	if !ok {
+		return identitydomain.Membership{}, identitydomain.ErrMembershipNotFound
+	}
+	return m, nil
+}
+
+type stubStaffRepo struct {
+	identityapp.PlatformStaffRepo
+	byUser map[uuid.UUID]identitydomain.PlatformStaff
+}
+
+func (r stubStaffRepo) GetByUserID(_ context.Context, userID uuid.UUID) (identitydomain.PlatformStaff, error) {
+	s, ok := r.byUser[userID]
+	if !ok {
+		return identitydomain.PlatformStaff{}, identitydomain.ErrPlatformStaffNotFound
+	}
+	return s, nil
+}
+
+// memAuditEvents is an in-memory AuditLog that mirrors AuditEventsRepo.ListByMerchant.
+type memAuditEvents struct {
+	mu     sync.Mutex
+	events []identitydomain.AuditEvent
+}
+
+func (r *memAuditEvents) Append(_ context.Context, _ identityapp.Tx, e identitydomain.AuditEvent) (identitydomain.AuditEvent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+	return e, nil
+}
+
+func (r *memAuditEvents) ListByMerchant(_ context.Context, merchantID uuid.UUID, filter identityapp.AuditListFilter) ([]identitydomain.AuditEvent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []identitydomain.AuditEvent
+	for _, e := range r.events {
+		if e.MerchantID == nil || *e.MerchantID != merchantID {
+			continue
+		}
+		if filter.Action != "" && e.Action != filter.Action {
+			continue
+		}
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b identitydomain.AuditEvent) int {
+		if !a.OccurredAt.Equal(b.OccurredAt) {
+			if a.OccurredAt.After(b.OccurredAt) {
+				return -1
+			}
+			return 1
+		}
+		return bytes.Compare(b.ID[:], a.ID[:])
+	})
+	if filter.After != nil {
+		var after []identitydomain.AuditEvent
+		for _, e := range out {
+			if e.OccurredAt.Before(filter.After.OccurredAt) ||
+				(e.OccurredAt.Equal(filter.After.OccurredAt) && bytes.Compare(e.ID[:], filter.After.ID[:]) < 0) {
+				after = append(after, e)
+			}
+		}
+		out = after
+	}
+	if limit := filter.FetchLimit(); len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
 
 // ---------- payments in-memory adapters ----------
 
@@ -217,28 +332,59 @@ func (a *countingAcquirer) Authorize(_ context.Context, in paymentsapp.Authorize
 // ---------- the world: the real router with two merchants ----------
 
 type tenantWorld struct {
-	router    http.Handler
-	intents   *memIntents
-	acquirer  *countingAcquirer
-	merchantA uuid.UUID
-	merchantB uuid.UUID
-	tokenA    string
-	tokenB    string
+	router        http.Handler
+	intents       *memIntents
+	audit         *memAuditEvents
+	acquirer      *countingAcquirer
+	merchantA     uuid.UUID
+	merchantB     uuid.UUID
+	pendingID     uuid.UUID
+	tokenA        string
+	tokenB        string
+	pubTokenB     string
+	userTokens    map[string]string
+	auditEventA   identitydomain.AuditEvent
+	auditEventB   identitydomain.AuditEvent
+	auditPlatform identitydomain.AuditEvent
 }
 
 // newTenantWorld builds the router of apps/api with the real access
 // middleware, idempotency middleware, handlers and use cases over in-memory
-// adapters, and two active merchants with one secret key each.
+// adapters, and two active merchants with one secret key each, plus role
+// tokens and a publishable key for permission checks.
 func newTenantWorld(t *testing.T) *tenantWorld {
 	t.Helper()
 	w := &tenantWorld{
-		intents:   &memIntents{intents: map[uuid.UUID]paymentsdomain.PaymentIntent{}},
-		acquirer:  &countingAcquirer{},
-		merchantA: uuid.New(),
-		merchantB: uuid.New(),
-		tokenA:    identitydomain.FormatToken(fakeKeyPrefixA, fakeKeySecret),
-		tokenB:    identitydomain.FormatToken(fakeKeyPrefixB, fakeKeySecret),
+		intents:    &memIntents{intents: map[uuid.UUID]paymentsdomain.PaymentIntent{}},
+		audit:      &memAuditEvents{},
+		acquirer:   &countingAcquirer{},
+		merchantA:  uuid.New(),
+		merchantB:  uuid.New(),
+		pendingID:  uuid.New(),
+		tokenA:     identitydomain.FormatToken(fakeKeyPrefixA, fakeKeySecret),
+		tokenB:     identitydomain.FormatToken(fakeKeyPrefixB, fakeKeySecret),
+		pubTokenB:  identitydomain.PublishableTokenScheme + "_" + fakePubKeyPrefixB,
+		userTokens: map[string]string{},
 	}
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	w.auditEventA = identitydomain.AuditEvent{
+		ID: uuid.New(), MerchantID: &w.merchantA, Action: auditActionMerchant,
+		EntityType: "api_key", EntityID: "audit-entity-merchant-a",
+		Actor: actor.Actor{Type: actor.TypeUser, ID: uuid.NewString()}, OccurredAt: now,
+	}
+	w.auditEventB = identitydomain.AuditEvent{
+		ID: uuid.New(), MerchantID: &w.merchantB, Action: auditActionMerchant,
+		EntityType: "api_key", EntityID: "audit-entity-merchant-b",
+		Actor: actor.Actor{Type: actor.TypeUser, ID: uuid.NewString()}, OccurredAt: now.Add(time.Second),
+	}
+	w.auditPlatform = identitydomain.AuditEvent{
+		ID: uuid.New(), MerchantID: nil, Action: auditActionPlatform,
+		EntityType: "platform_staff", EntityID: "audit-entity-platform-only",
+		Actor: actor.Actor{Type: actor.TypeSystem, ID: "irisctl"}, OccurredAt: now.Add(2 * time.Second),
+	}
+	w.audit.events = []identitydomain.AuditEvent{w.auditEventA, w.auditEventB, w.auditPlatform}
+
 	keys := keysByPrefix{byPrefix: map[string]identitydomain.APIKey{}}
 	merchants := merchantsByID{byID: map[uuid.UUID]identitydomain.Merchant{}}
 	for prefix, merchantID := range map[string]uuid.UUID{fakeKeyPrefixA: w.merchantA, fakeKeyPrefixB: w.merchantB} {
@@ -252,19 +398,65 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 			Prefix: prefix, Status: identitydomain.APIKeyActive,
 		}
 	}
+	merchants.byID[w.pendingID] = identitydomain.Merchant{
+		ID: w.pendingID, Status: identitydomain.MerchantPending, ContactEmail: fakeContactEmail,
+	}
+	keys.byPrefix[fakePubKeyPrefixB] = identitydomain.APIKey{
+		ID: uuid.New(), MerchantID: w.merchantB, Kind: identitydomain.APIKeyPublishable,
+		Prefix: fakePubKeyPrefixB, Status: identitydomain.APIKeyActive,
+	}
+
+	users := stubUserRepo{byID: map[uuid.UUID]identitydomain.User{}}
+	members := stubMembershipRepo{byKey: map[stubMembershipKey]identitydomain.Membership{}}
+	staff := stubStaffRepo{byUser: map[uuid.UUID]identitydomain.PlatformStaff{}}
+	verifier := stubTokenVerifier{
+		identitydomain.AudienceDashboard: {},
+		identitydomain.AudiencePlatform:  {},
+	}
+	addMember := func(name string, merchantID uuid.UUID, role identitydomain.Role) {
+		uid := uuid.New()
+		tok := "jwt-" + name
+		users.byID[uid] = identitydomain.User{ID: uid, Status: identitydomain.UserActive}
+		members.byKey[stubMembershipKey{merchantID, uid}] = identitydomain.Membership{
+			MerchantID: merchantID, UserID: uid, Role: role, Status: identitydomain.MembershipActive,
+		}
+		verifier[identitydomain.AudienceDashboard][tok] = identityapp.AccessTokenClaims{
+			UserID: uid, MerchantID: merchantID, SessionID: "sid-" + name, AuthTime: now,
+		}
+		w.userTokens[name] = tok
+	}
+	for _, role := range []identitydomain.Role{
+		identitydomain.RoleOwner, identitydomain.RoleAdmin, identitydomain.RoleDeveloper,
+		identitydomain.RoleOperations, identitydomain.RoleRiskAnalyst, identitydomain.RoleViewer,
+	} {
+		addMember(string(role), w.merchantB, role)
+	}
+	addMember("pending_owner", w.pendingID, identitydomain.RoleOwner)
+
+	staffID := uuid.New()
+	users.byID[staffID] = identitydomain.User{ID: staffID, Status: identitydomain.UserActive}
+	staff.byUser[staffID] = identitydomain.PlatformStaff{UserID: staffID, Role: identitydomain.PlatformAdmin}
+	verifier[identitydomain.AudiencePlatform]["jwt-platform"] = identityapp.AccessTokenClaims{
+		UserID: staffID, SessionID: "sid-platform", AuthTime: now,
+	}
+	w.userTokens["platform"] = "jwt-platform"
 
 	clock := identityapp.SystemClock{}
 	auth := identityhttp.NewAuthenticator(
-		identityapp.NewAuthenticateAPIKeyUseCase(keys, merchants, acceptAnySecret{}, clock), nil, clock)
+		identityapp.NewAuthenticateAPIKeyUseCase(keys, merchants, acceptAnySecret{}, clock),
+		identityapp.NewAuthenticateAccessTokenUseCase(verifier, users, members, staff, merchants),
+		clock,
+	)
 	paymentsClock, paymentsIDs := paymentsapp.SystemClock{}, paymentsapp.UUIDGen{}
 	w.router = mustRouter(t, httpapi.Mounters{
 		// The JWKS and re-authentication routes are not tenant-scoped; they
 		// are wired only because the router refuses a declared route that is
 		// not mounted.
 		Identity: identityhttp.Deps{
-			RequireAccess:  auth.RequireAccess,
-			JWKS:           &tokens.KeySet{},
-			Reauthenticate: &identityapp.ReauthenticateUseCase{},
+			RequireAccess:   auth.RequireAccess,
+			JWKS:            &tokens.KeySet{},
+			Reauthenticate:  &identityapp.ReauthenticateUseCase{},
+			ListAuditEvents: identityapp.NewListAuditEventsUseCase(w.audit),
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: paymentsapp.NewCreatePaymentIntentUseCase(w.intents, paymentsClock, paymentsIDs),
@@ -362,6 +554,8 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 			if !strings.Contains(body, world.merchantB.String()) {
 				t.Errorf("%s as merchant B does not answer merchant B's id: %s", spec.Key(), body)
 			}
+		case probeAuditRead:
+			world.probeAuditRead(t, spec, intentA)
 		case probeCreate:
 			world.probeCreate(t, spec, intentA)
 			createdByB++
@@ -391,10 +585,23 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 		t.Errorf("the acquirer was called %d times on behalf of the wrong merchant", world.acquirer.calls)
 	}
 
-	// The probes above are meaningful: merchant A reaches its own intent.
+	// The probes above are meaningful: merchant A reaches its own intent and
+	// its own audit events, without seeing merchant B or platform rows.
 	own := world.do(http.MethodGet, strings.ReplaceAll(paymentshttp.RouteGetPaymentIntent.Pattern, idParam, intentA.ID), world.tokenA, "", "")
 	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), intentA.ID) {
 		t.Errorf("merchant A reading its own intent: status %d body=%s", own.Code, own.Body)
+	}
+	ownAudit := world.do(http.MethodGet, identityhttp.RouteListAuditEvents.Pattern, world.tokenA, "", "")
+	if ownAudit.Code != http.StatusOK || !strings.Contains(ownAudit.Body.String(), world.auditEventA.ID.String()) {
+		t.Errorf("merchant A reading its own audit events: status %d body=%s", ownAudit.Code, ownAudit.Body)
+	}
+	for name, leaked := range map[string]string{
+		"merchant B's audit event": world.auditEventB.ID.String(),
+		"platform audit event":     world.auditPlatform.ID.String(),
+	} {
+		if strings.Contains(ownAudit.Body.String(), leaked) {
+			t.Errorf("merchant A audit listing leaked %s: %s", name, ownAudit.Body)
+		}
 	}
 }
 
@@ -448,5 +655,80 @@ func (w *tenantWorld) probeCreate(t *testing.T, spec httproute.RouteSpec, intent
 	if created.MerchantID != w.merchantB.String() || created.ID == intentA.ID {
 		t.Errorf("%s as merchant B answered intent %s of merchant %s, want a new intent of merchant B",
 			spec.Key(), created.ID, created.MerchantID)
+	}
+}
+
+// probeAuditRead calls GET /v1/audit-events as merchant B and verifies it sees
+// merchant B's own event and never merchant A's or platform (merchant_id IS
+// NULL) events, even when filtering by a platform action.
+func (w *tenantWorld) probeAuditRead(t *testing.T, spec httproute.RouteSpec, intentA intentAnswer) {
+	t.Helper()
+	body := w.probeTenantRead(t, spec, intentA)
+	if !strings.Contains(body, w.auditEventB.ID.String()) {
+		t.Errorf("%s as merchant B does not include merchant B's audit event %s: %s",
+			spec.Key(), w.auditEventB.ID, body)
+	}
+	for name, leaked := range map[string]string{
+		"merchant A's audit event":  w.auditEventA.ID.String(),
+		"merchant A's audit entity": w.auditEventA.EntityID,
+		"platform audit event":      w.auditPlatform.ID.String(),
+		"platform audit entity":     w.auditPlatform.EntityID,
+	} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("%s as merchant B leaked %s: %s", spec.Key(), name, body)
+		}
+	}
+
+	platformFiltered := w.do(spec.Method, spec.Pattern+"?action="+auditActionPlatform, w.tokenB, "", "")
+	if platformFiltered.Code != http.StatusOK {
+		t.Errorf("%s?action=%s as merchant B: status %d body=%s, want 200",
+			spec.Key(), auditActionPlatform, platformFiltered.Code, platformFiltered.Body)
+	}
+	if strings.Contains(platformFiltered.Body.String(), w.auditPlatform.ID.String()) {
+		t.Errorf("%s?action=%s as merchant B leaked platform event: %s",
+			spec.Key(), auditActionPlatform, platformFiltered.Body)
+	}
+}
+
+// REG1 + REG2: GET /v1/audit-events requires logs.read, stays open to pending
+// merchants, and rejects roles without logs.read as well as publishable keys
+// and platform tokens.
+func TestCrossTenant_AuditEventsPermissions(t *testing.T) {
+	t.Parallel()
+
+	w := newTenantWorld(t)
+	cases := []struct {
+		name      string
+		token     string
+		wantCode  int
+		wantTitle string
+	}{
+		{"owner allowed", w.userTokens["owner"], http.StatusOK, ""},
+		{"admin allowed", w.userTokens["admin"], http.StatusOK, ""},
+		{"developer allowed", w.userTokens["developer"], http.StatusOK, ""},
+		{"pending merchant owner allowed", w.userTokens["pending_owner"], http.StatusOK, ""},
+		{"viewer denied", w.userTokens["viewer"], http.StatusForbidden, insufficientScopeCode},
+		{"operations denied", w.userTokens["operations"], http.StatusForbidden, insufficientScopeCode},
+		{"risk_analyst denied", w.userTokens["risk_analyst"], http.StatusForbidden, insufficientScopeCode},
+		{"publishable key denied", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"platform token denied", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := w.do(identityhttp.RouteListAuditEvents.Method, identityhttp.RouteListAuditEvents.Pattern, tc.token, "", "")
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantCode, rec.Body)
+			}
+			if tc.wantTitle != "" && problemTitle(t, rec) != tc.wantTitle {
+				t.Fatalf("problem title = %q, want %q; body=%s", problemTitle(t, rec), tc.wantTitle, rec.Body)
+			}
+			if tc.wantCode == http.StatusOK {
+				body := rec.Body.String()
+				if strings.Contains(body, w.auditEventA.ID.String()) || strings.Contains(body, w.auditPlatform.ID.String()) {
+					t.Fatalf("response leaked foreign or platform audit event: %s", body)
+				}
+			}
+		})
 	}
 }
