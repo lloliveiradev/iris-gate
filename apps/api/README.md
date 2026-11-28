@@ -55,7 +55,7 @@ Each command prints one JSON object on stdout. `issue-api-key` is the only one t
 
 `POST /v1/payment-intents` without `Idempotency-Key` returns 400. The same key and body replay the stored response and set `Idempotent-Replay`. The same key with a different body returns 409. Authorize and capture are idempotent in the domain: repeating the current status is a no-op. `pending → authorized → captured`, and `pending → failed`; any other transition is 409. An acquirer decline is persisted: the intent is saved `failed` with its `failure_code` and `payments.payment_intent.failed.v1` goes to the outbox in the same transaction; the authorize route still answers 200 with the `failed` intent. Get, authorize, and capture load by `(merchant_id, id)` and return 404 `payment_intent_not_found` for an intent owned by another merchant.
 
-REST Client files in `tests/` exercise this surface. Run `tests/identity.http` before `tests/payment-intents.http`. The document in the identity file is unique. Change it, or reset the database with `make nuke`, before a second bootstrap.
+REST Client files in `tests/` exercise this surface. Before running them, create a merchant and issue an API key from the repo root with `make irisctl` (`create-merchant`, then `issue-api-key`), paste the returned `secret` into `@api_key_token` in `tests/identity.http` and `tests/payment-intents.http` (and optionally a revoked key's secret into `@revoked_token` in `tests/identity.http`), then run the requests. `tests/identity.http` validates `GET /v1/me` (active, invalid, and revoked credentials) and confirms that the removed bootstrap routes (`POST /v1/merchants`, `POST /v1/api-keys`, `POST /v1/api-keys/{id}/revoke`, and `GET /v1/merchants`) return 404.
 
 ## Environment
 
