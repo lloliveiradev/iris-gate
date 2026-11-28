@@ -8,15 +8,17 @@ import (
 	"testing"
 )
 
-// Phase 08 identity migrations (plan section 1 reserves 0006 to 0009).
+// Phase 08 identity migrations (plan section 1 reserves 0006 to 0009; 0011
+// adds the session scope of refresh tokens in task 08.6).
 const (
 	migration0006 = "0006_identity_users_and_tokens.sql"
 	migration0007 = "0007_identity_memberships_invitations_staff.sql"
 	migration0008 = "0008_identity_api_keys_kinds.sql"
 	migration0009 = "0009_identity_audit_events.sql"
+	migration0011 = "0011_identity_refresh_token_session_scope.sql"
 )
 
-var phase08Migrations = []string{migration0006, migration0007, migration0008, migration0009}
+var phase08Migrations = []string{migration0006, migration0007, migration0008, migration0009, migration0011}
 
 // uuidIDColumn matches the audit_events id column whatever the column spacing.
 var uuidIDColumn = regexp.MustCompile(`(?m)^id\s+UUID\s+PRIMARY KEY\s+DEFAULT\s+gen_random_uuid\(\),$`)
