@@ -33,7 +33,8 @@ func NewAuthenticateAPIKeyUseCase(keys APIKeyRepo, merchants MerchantRepo, hashe
 // Execute validates a token and returns the API key, its merchant and its
 // principal.
 //   - malformed token, unknown prefix, a scheme that is not the one of the
-//     stored key kind, secret mismatch or expired key → ErrAPIKeyInvalid (401)
+//     stored key kind, secret mismatch, expired key or a status other than
+//     active → ErrAPIKeyInvalid (401)
 //   - revoked key → ErrAPIKeyRevoked (403)
 //
 // A publishable key has no secret: its prefix alone authenticates it, and only
@@ -63,6 +64,11 @@ func (uc *AuthenticateAPIKeyUseCase) Execute(ctx context.Context, token string) 
 
 	if k.IsRevoked() {
 		return AuthenticateAPIKeyOutput{}, domain.ErrAPIKeyRevoked
+	}
+	// Fail closed: any status other than active (an unknown or future one)
+	// does not authenticate.
+	if k.Status != domain.APIKeyActive {
+		return AuthenticateAPIKeyOutput{}, fmt.Errorf("%w: status %q", domain.ErrAPIKeyInvalid, k.Status)
 	}
 	now := uc.clock.Now()
 	if k.IsExpiredAt(now) {

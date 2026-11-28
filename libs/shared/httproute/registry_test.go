@@ -107,6 +107,14 @@ func TestRouteSpec_Validate_Rejects(t *testing.T) {
 			Method: http.MethodGet, Pattern: "/v1/platform/things", TenantScope: httproute.ScopePlatform,
 			ScopeReason: testReason, Access: httproute.Merchant(testPermission),
 		},
+		"self scope open to pending": {
+			Method: http.MethodPost, Pattern: "/v1/auth/logout", TenantScope: httproute.ScopeSelf,
+			ScopeReason: testReason, Access: httproute.Authenticated(), AllowPendingMerchant: true,
+		},
+		"platform scope open to pending": {
+			Method: http.MethodGet, Pattern: "/v1/platform/things", TenantScope: httproute.ScopePlatform,
+			ScopeReason: testReason, Access: httproute.Platform(testPermission), AllowPendingMerchant: true,
+		},
 		"self scope with merchant permission": {
 			Method: http.MethodPost, Pattern: "/v1/auth/logout", TenantScope: httproute.ScopeSelf,
 			ScopeReason: testReason, Access: httproute.Merchant(testPermission),

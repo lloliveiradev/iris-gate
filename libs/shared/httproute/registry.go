@@ -201,6 +201,11 @@ func (s RouteSpec) validateScope() error {
 	default:
 		return s.invalid("no tenant scope declared")
 	}
+	if s.AllowPendingMerchant {
+		// The merchant status gate runs on tenant-scoped routes only, so the
+		// flag would promise an exemption nothing enforces.
+		return s.invalid("only a tenant-scoped route can be open to a pending merchant")
+	}
 	if !hasReason {
 		return s.invalid("a route outside tenant isolation needs a scope reason")
 	}

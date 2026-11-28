@@ -30,14 +30,45 @@ const (
 	fakeKeySecret      = "fixture-key-secret"
 	fakeKeyPrefixA     = "prefixmerchanta0"
 	fakeKeyPrefixB     = "prefixmerchantb0"
+	fakeContactEmail   = "merchant@example.test"
 	idempotencyScope   = "create_payment_intent"
 	idempotencyHeader  = "Idempotency-Key"
 	idempotencyKeyA    = "idem-key-merchant-a-0001"
 	createIntentBody   = `{"amount":{"amount_cents":1000,"currency":"BRL"},"card_token":"` + testfixtures.TokenApproved + `"}`
 	notFoundProblem    = "payment_intent_not_found"
-	pathParamOpen      = "{"
-	crossTenantHelpMsg = "tenant-scoped route %s has a shape the cross-tenant suite does not probe; add its case to TestCrossTenant_EveryTenantRouteIsIsolated"
+	crossTenantHelpMsg = "tenant-scoped route %s has no cross-tenant case; add it to crossTenantProbes"
 )
+
+// crossTenantProbe is how the cross-tenant suite exercises one tenant-scoped
+// route as merchant B against merchant A's data.
+type crossTenantProbe int
+
+const (
+	// probeForeignResource calls the route on merchant A's `{id}` and expects
+	// the same 404 as for an id that does not exist.
+	probeForeignResource crossTenantProbe = iota + 1
+	// probeTenantRead calls a parameterless read and expects none of merchant
+	// A's ids in the answer.
+	probeTenantRead
+	// probeSelfRead is a probeTenantRead that must also answer merchant B's
+	// own id.
+	probeSelfRead
+	// probeCreate creates a resource with merchant A's idempotency key and
+	// expects it to belong to merchant B.
+	probeCreate
+)
+
+// crossTenantProbes holds one case per tenant-scoped route, keyed by
+// RouteSpec.Key(). A tenant-scoped route of the registry without a case here
+// fails REG2, so a new route cannot skip the suite.
+var crossTenantProbes = map[string]crossTenantProbe{
+	identityhttp.RouteMe.Key():                     probeSelfRead,
+	paymentshttp.RouteListPaymentIntents.Key():     probeTenantRead,
+	paymentshttp.RouteCreatePaymentIntent.Key():    probeCreate,
+	paymentshttp.RouteGetPaymentIntent.Key():       probeForeignResource,
+	paymentshttp.RouteAuthorizePaymentIntent.Key(): probeForeignResource,
+	paymentshttp.RouteCapturePaymentIntent.Key():   probeForeignResource,
+}
 
 // ---------- identity stubs ----------
 
@@ -210,7 +241,11 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	keys := keysByPrefix{byPrefix: map[string]identitydomain.APIKey{}}
 	merchants := merchantsByID{byID: map[uuid.UUID]identitydomain.Merchant{}}
 	for prefix, merchantID := range map[string]uuid.UUID{fakeKeyPrefixA: w.merchantA, fakeKeyPrefixB: w.merchantB} {
-		merchants.byID[merchantID] = identitydomain.Merchant{ID: merchantID, Status: identitydomain.MerchantActive}
+		// GET /v1/me encodes the contact email as an OpenAPI email, which
+		// refuses an empty value.
+		merchants.byID[merchantID] = identitydomain.Merchant{
+			ID: merchantID, Status: identitydomain.MerchantActive, ContactEmail: fakeContactEmail,
+		}
 		keys.byPrefix[prefix] = identitydomain.APIKey{
 			ID: uuid.New(), MerchantID: merchantID, Kind: identitydomain.APIKeySecret,
 			Prefix: prefix, Status: identitydomain.APIKeyActive,
@@ -284,8 +319,9 @@ func problemTitle(t *testing.T, rec *httptest.ResponseRecorder) string {
 //   - a read without a path parameter never returns A's ids;
 //   - the create route writes under B's merchant, taken from the principal.
 //
-// A tenant-scoped route of another shape fails the test until it gets a case
-// here, so a new route cannot skip the suite.
+// Each route is probed by the case crossTenantProbes declares for its key,
+// never by its shape. A tenant-scoped route without a case fails the test, and
+// so does a case whose route is no longer a tenant-scoped route.
 func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 	t.Parallel()
 
@@ -297,55 +333,41 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 	before, writesBefore := world.intents.snapshot()
 	createdByB := 0
 
-	probed := 0
+	probed := map[string]bool{}
 	for _, spec := range mustRegistry(t).Specs() {
 		if spec.TenantScope != httproute.ScopeTenant {
 			continue
 		}
-		probed++
-		otherParams := strings.Contains(strings.ReplaceAll(spec.Pattern, idParam, ""), pathParamOpen)
-		switch {
-		case otherParams:
+		probe, ok := crossTenantProbes[spec.Key()]
+		if !ok {
 			t.Errorf(crossTenantHelpMsg, spec.Key())
-
-		case strings.Contains(spec.Pattern, idParam):
-			foreign := world.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, intentA.ID), world.tokenB, "", "")
-			absent := world.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, uuid.NewString()), world.tokenB, "", "")
-			if foreign.Code != http.StatusNotFound || problemTitle(t, foreign) != notFoundProblem {
-				t.Errorf("%s on merchant A's resource as merchant B: status %d body=%s, want 404 %s",
-					spec.Key(), foreign.Code, foreign.Body, notFoundProblem)
+			continue
+		}
+		probed[spec.Key()] = true
+		switch probe {
+		case probeForeignResource:
+			world.probeForeignResource(t, spec, intentA)
+		case probeTenantRead:
+			world.probeTenantRead(t, spec, intentA)
+		case probeSelfRead:
+			body := world.probeTenantRead(t, spec, intentA)
+			if !strings.Contains(body, world.merchantB.String()) {
+				t.Errorf("%s as merchant B does not answer merchant B's id: %s", spec.Key(), body)
 			}
-			if foreign.Code != absent.Code || foreign.Body.String() != absent.Body.String() {
-				t.Errorf("%s: the answer for merchant A's id differs from the answer for a missing id:\n%s\n%s",
-					spec.Key(), foreign.Body, absent.Body)
-			}
-
-		case spec.Method == http.MethodGet:
-			rec := world.do(spec.Method, spec.Pattern, world.tokenB, "", "")
-			if rec.Code != http.StatusOK {
-				t.Errorf("%s as merchant B: status %d body=%s, want 200", spec.Key(), rec.Code, rec.Body)
-			}
-			for name, leaked := range map[string]string{"merchant A's id": world.merchantA.String(), "merchant A's intent": intentA.ID} {
-				if strings.Contains(rec.Body.String(), leaked) {
-					t.Errorf("%s as merchant B returned %s: %s", spec.Key(), name, rec.Body)
-				}
-			}
-
-		case spec == paymentshttp.RouteCreatePaymentIntent:
-			// Same idempotency key as merchant A used: keys are per merchant.
-			created := world.createIntent(t, world.tokenB, idempotencyKeyA)
+		case probeCreate:
+			world.probeCreate(t, spec, intentA)
 			createdByB++
-			if created.MerchantID != world.merchantB.String() || created.ID == intentA.ID {
-				t.Errorf("%s as merchant B answered intent %s of merchant %s, want a new intent of merchant B",
-					spec.Key(), created.ID, created.MerchantID)
-			}
-
 		default:
-			t.Errorf(crossTenantHelpMsg, spec.Key())
+			t.Errorf("%s: unknown cross-tenant probe %d", spec.Key(), probe)
 		}
 	}
-	if probed == 0 {
+	if len(probed) == 0 {
 		t.Fatal("the registry declares no tenant-scoped route")
+	}
+	for key := range crossTenantProbes {
+		if !probed[key] {
+			t.Errorf("cross-tenant case %s matches no tenant-scoped route of the registry", key)
+		}
 	}
 
 	// Zero side effect on merchant A, whatever merchant B called.
@@ -365,5 +387,58 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 	own := world.do(http.MethodGet, strings.ReplaceAll(paymentshttp.RouteGetPaymentIntent.Pattern, idParam, intentA.ID), world.tokenA, "", "")
 	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), intentA.ID) {
 		t.Errorf("merchant A reading its own intent: status %d body=%s", own.Code, own.Body)
+	}
+}
+
+// probeForeignResource calls spec on merchant A's intent as merchant B and
+// expects the same 404 as for an id that does not exist.
+func (w *tenantWorld) probeForeignResource(t *testing.T, spec httproute.RouteSpec, intentA intentAnswer) {
+	t.Helper()
+	foreign := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, intentA.ID), w.tokenB, "", "")
+	absent := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, uuid.NewString()), w.tokenB, "", "")
+	if foreign.Code != http.StatusNotFound || problemTitle(t, foreign) != notFoundProblem {
+		t.Errorf("%s on merchant A's resource as merchant B: status %d body=%s, want 404 %s",
+			spec.Key(), foreign.Code, foreign.Body, notFoundProblem)
+	}
+	if foreign.Code != absent.Code || foreign.Body.String() != absent.Body.String() {
+		t.Errorf("%s: the answer for merchant A's id differs from the answer for a missing id:\n%s\n%s",
+			spec.Key(), foreign.Body, absent.Body)
+	}
+}
+
+// probeTenantRead calls a parameterless read as merchant B, expects 200 with
+// none of merchant A's ids, and returns the body.
+func (w *tenantWorld) probeTenantRead(t *testing.T, spec httproute.RouteSpec, intentA intentAnswer) string {
+	t.Helper()
+	rec := w.do(spec.Method, spec.Pattern, w.tokenB, "", "")
+	if rec.Code != http.StatusOK {
+		t.Errorf("%s as merchant B: status %d body=%s, want 200", spec.Key(), rec.Code, rec.Body)
+	}
+	body := rec.Body.String()
+	for name, leaked := range map[string]string{"merchant A's id": w.merchantA.String(), "merchant A's intent": intentA.ID} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("%s as merchant B returned %s: %s", spec.Key(), name, body)
+		}
+	}
+	return body
+}
+
+// probeCreate creates through spec as merchant B with the idempotency key
+// merchant A already used (keys are per merchant) and expects a new intent of
+// merchant B.
+func (w *tenantWorld) probeCreate(t *testing.T, spec httproute.RouteSpec, intentA intentAnswer) {
+	t.Helper()
+	rec := w.do(spec.Method, spec.Pattern, w.tokenB, idempotencyKeyA, createIntentBody)
+	if rec.Code != http.StatusCreated {
+		t.Errorf("%s as merchant B: status %d body=%s, want 201", spec.Key(), rec.Code, rec.Body)
+		return
+	}
+	var created intentAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode intent: %v body=%s", err, rec.Body)
+	}
+	if created.MerchantID != w.merchantB.String() || created.ID == intentA.ID {
+		t.Errorf("%s as merchant B answered intent %s of merchant %s, want a new intent of merchant B",
+			spec.Key(), created.ID, created.MerchantID)
 	}
 }

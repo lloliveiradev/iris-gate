@@ -170,6 +170,34 @@ func TestAuthenticateAPIKey_RevokedPublishableKey(t *testing.T) {
 	}
 }
 
+// A status that is neither active nor revoked fails closed as an invalid
+// credential, for every key kind.
+func TestAuthenticateAPIKey_StatusOtherThanActiveIsInvalid(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		prefix string
+		token  string
+		status domain.APIKeyStatus
+	}{
+		"secret, unknown status":      {fakeSecretPrefix, "irk_" + fakeSecretPrefix + "." + fakeKeySecret, "suspended"},
+		"restricted, empty status":    {fakeRestrictedPrefix, "irr_" + fakeRestrictedPrefix + "." + fakeKeySecret, ""},
+		"publishable, unknown status": {fakePublishablePrefix, "ipk_" + fakePublishablePrefix, "pending"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeyAuthRig(t)
+			rig.updateKey(t, tc.prefix, func(k *domain.APIKey) { k.Status = tc.status })
+
+			_, err := rig.auth.Execute(context.Background(), tc.token)
+			if !errors.Is(err, domain.ErrAPIKeyInvalid) {
+				t.Fatalf("err = %v, want ErrAPIKeyInvalid", err)
+			}
+		})
+	}
+}
+
 func TestAuthenticateAPIKey_Expiry(t *testing.T) {
 	t.Parallel()
 

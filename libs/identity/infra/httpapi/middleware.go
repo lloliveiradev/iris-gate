@@ -56,12 +56,16 @@ type Authenticator struct {
 }
 
 // NewAuthenticator wires the middleware. accessTokens may be nil while no
-// signing key is configured: every access token then answers 401.
+// signing key is configured: every access token then answers 401. A nil clock
+// falls back to the system clock.
 func NewAuthenticator(
 	apiKeys *application.AuthenticateAPIKeyUseCase,
 	accessTokens *application.AuthenticateAccessTokenUseCase,
 	clock application.Clock,
 ) *Authenticator {
+	if clock == nil {
+		clock = application.SystemClock{}
+	}
 	return &Authenticator{apiKeys: apiKeys, accessTokens: accessTokens, clock: clock}
 }
 
@@ -232,7 +236,10 @@ func authorizeAccess(spec httproute.RouteSpec, p domain.Principal) (denial, bool
 		if spec.TenantScope == httproute.ScopeTenant {
 			return authorizeMerchantPrincipal(p, !p.IsPublishableKey())
 		}
-		if spec.TenantScope == httproute.ScopeSelf && p.Type != domain.PrincipalAPIKey {
+		// Allow-list: a principal type added later stays out of self routes
+		// until someone decides it belongs there.
+		if spec.TenantScope == httproute.ScopeSelf &&
+			(p.Type == domain.PrincipalUser || p.Type == domain.PrincipalPlatformUser) {
 			return denial{}, true
 		}
 		return denyInsufficientScope, false

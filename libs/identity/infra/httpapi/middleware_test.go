@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,24 +23,30 @@ import (
 
 // Fake credentials of the access tests. None is a real key or token.
 const (
-	fakeKeySecret         = "fixture-key-secret"
-	fakeUnknownAccessJWT  = "fixture.unknown.jwt"
-	fakeScopeReason       = "test route outside tenant isolation"
-	fakeRequestIDHeader   = "X-Request-Id"
-	fakeRequestID         = "req-fixture-0001"
-	principalActorHeader  = "X-Test-Actor"
-	publishableKeyPrefix  = "pfxpublishable00"
-	staleAuthAge          = 10 * time.Minute
-	freshAuthAge          = time.Minute
-	problemContentType    = "application/problem+json"
-	codeInvalidCredential = "invalid_credentials"
-	codeInvalidToken      = "invalid_token"
+	fakeKeySecret          = "fixture-key-secret"
+	fakeUnknownAccessJWT   = "fixture.unknown.jwt"
+	fakeScopeReason        = "test route outside tenant isolation"
+	fakeRequestIDHeader    = "X-Request-Id"
+	fakeRequestID          = "req-fixture-0001"
+	principalActorHeader   = "X-Test-Actor"
+	publishableKeyPrefix   = "pfxpublishable00"
+	staleAuthAge           = 10 * time.Minute
+	freshAuthAge           = time.Minute
+	problemContentType     = "application/problem+json"
+	codeInvalidCredential  = "invalid_credentials"
+	codeInvalidToken       = "invalid_token"
+	codeMissingCredentials = "missing_credentials"
+	codeRevokedKey         = "revoked"
+	codeInternalError      = "internal"
 	// malformedProblem stands for an error answer that is not a well-formed
 	// problem document.
 	malformedProblem = "malformed problem body"
 )
 
-var accessTestNow = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+var (
+	accessTestNow   = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	errKeyStoreDown = errors.New("api key store unavailable")
+)
 
 // ---------- fakes for the access-token side ----------
 
@@ -616,9 +623,101 @@ func TestAuthenticate_InvalidCredentials(t *testing.T) {
 	if got := world.call(routePaymentsRead, fakeUnknownAccessJWT); got.status != http.StatusUnauthorized || got.code != codeInvalidToken {
 		t.Errorf("unknown access token = %d %q, want 401 %s", got.status, got.code, codeInvalidToken)
 	}
-	if got := world.call(routePaymentsRead, "Basic abc"); got.status != http.StatusUnauthorized {
-		t.Errorf("garbage bearer = %d, want 401", got.status)
+	// call prepends "Bearer ", so this is a bearer credential that is neither
+	// an API key nor a valid access token.
+	if got := world.call(routePaymentsRead, "Basic abc"); got.status != http.StatusUnauthorized || got.code != codeInvalidToken {
+		t.Errorf("garbage bearer = %d %q, want 401 %s", got.status, got.code, codeInvalidToken)
 	}
+}
+
+// An Authorization header of another scheme is no credential at all.
+func TestAuthenticate_NonBearerHeaderIsMissingCredentials(t *testing.T) {
+	t.Parallel()
+
+	world := newAccessWorld(t)
+	for _, header := range []string{"Basic abc", "Token " + world.bearer["secret"], world.bearer["secret"]} {
+		req := httptest.NewRequest(routePaymentsRead.Method, routePaymentsRead.Pattern, nil)
+		req.Header.Set("Authorization", header)
+		rec := httptest.NewRecorder()
+		world.router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || problemCode(t, rec) != codeMissingCredentials {
+			t.Errorf("Authorization %q = %d %s, want 401 %s", header, rec.Code, rec.Body, codeMissingCredentials)
+		}
+	}
+}
+
+// An expired key is an invalid credential, a revoked one answers 403 revoked.
+func TestAuthenticate_ExpiredAndRevokedKeys(t *testing.T) {
+	t.Parallel()
+
+	world := newAccessWorld(t)
+	expiredAt := accessTestNow.Add(-time.Second)
+	expired := world.addKey(world.activeMerchant(), domain.APIKeySecret, "pfxsecretexpired")
+	world.updateKey("pfxsecretexpired", func(k *domain.APIKey) { k.ExpiresAt = &expiredAt })
+	revoked := world.addKey(world.activeMerchant(), domain.APIKeySecret, "pfxsecretrevoked")
+	world.updateKey("pfxsecretrevoked", func(k *domain.APIKey) { k.Status = domain.APIKeyRevoked })
+
+	if got := world.call(routePaymentsRead, expired); got.status != http.StatusUnauthorized || got.code != codeInvalidCredential {
+		t.Errorf("expired key = %d %q, want 401 %s", got.status, got.code, codeInvalidCredential)
+	}
+	if got := world.call(routePaymentsRead, revoked); got.status != http.StatusForbidden || got.code != codeRevokedKey {
+		t.Errorf("revoked key = %d %q, want 403 %s", got.status, got.code, codeRevokedKey)
+	}
+}
+
+type unavailableKeyRepo struct{ application.APIKeyRepo }
+
+func (unavailableKeyRepo) GetByPrefix(context.Context, string) (domain.APIKey, error) {
+	return domain.APIKey{}, errKeyStoreDown
+}
+
+// A repository failure is the server's fault, not a bad credential.
+func TestAuthenticate_RepositoryFailureIsInternal(t *testing.T) {
+	t.Parallel()
+
+	world := newAccessWorld(t)
+	clock := fixedClock{t: accessTestNow}
+	auth := httpapi.NewAuthenticator(
+		application.NewAuthenticateAPIKeyUseCase(unavailableKeyRepo{}, world.merchants, world.hasher, clock), nil, clock)
+	handler := auth.RequireAccess(routePaymentsRead)(http.HandlerFunc(echoActor))
+
+	req := httptest.NewRequest(routePaymentsRead.Method, routePaymentsRead.Pattern, nil)
+	req.Header.Set("Authorization", "Bearer "+world.bearer["secret"])
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError || problemCode(t, rec) != codeInternalError {
+		t.Errorf("repository failure = %d %s, want 500 %s", rec.Code, rec.Body, codeInternalError)
+	}
+}
+
+// activeMerchant returns the merchant that owns the "secret" key.
+func (w *accessWorld) activeMerchant() uuid.UUID {
+	w.t.Helper()
+	k, err := w.keys.GetByPrefix(context.Background(), "pfxsecretactive0")
+	if err != nil {
+		w.t.Fatalf("load secret key: %v", err)
+	}
+	return k.MerchantID
+}
+
+func (w *accessWorld) updateKey(prefix string, change func(*domain.APIKey)) {
+	w.keys.mu.Lock()
+	defer w.keys.mu.Unlock()
+	id := w.keys.byPrefix[prefix]
+	k := w.keys.byID[id]
+	change(&k)
+	w.keys.byID[id] = k
+}
+
+func problemCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var p struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatalf("decode problem: %v body=%s", err, rec.Body)
+	}
+	return p.Code
 }
 
 // A disabled user, a removed membership or a lost staff role stops a token
