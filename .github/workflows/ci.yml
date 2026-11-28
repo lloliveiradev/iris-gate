@@ -410,6 +410,26 @@ jobs:
               exit 1
             fi
           done
+      # After migrate and the other api-int suites. DATABASE_URL is the
+      # bootstrap superuser (used by TestMigrations_* for throwaway schemas);
+      # IRIS_APP_DATABASE_URL is iris_app, used by identity integration tests
+      # that exercise runtime role grants on the migrated database.
+      - name: Run libs/identity integration tests as iris_app and reject skips
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          export DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=disable"
+          export IRIS_APP_DATABASE_URL="postgres://iris_app:${IRIS_APP_PASSWORD}@localhost:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=disable"
+          # test-int has no -v flag. GOFLAGS supplies it so a skip is visible.
+          GOFLAGS=-v make -C libs/identity test-int 2>&1 | tee "$log"
+          if ! grep -Eq '^--- (PASS|FAIL|SKIP):' "$log"; then
+            echo "go test produced no verbose results; refusing a silent pass" >&2
+            exit 1
+          fi
+          if grep -E '^[[:space:]]*--- SKIP:' "$log"; then
+            echo "libs/identity integration tests skipped; a skip is a false green" >&2
+            exit 1
+          fi
 
   sdk-web:
     needs: changes
