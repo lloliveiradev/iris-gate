@@ -10,7 +10,8 @@
 //	set -a && . infra/docker/.env && set +a
 //	make -C apps/api test-int
 //
-// Without those variables the tests skip.
+// Without those variables the tests skip, unless CI=true, in which case they
+// fail closed.
 package main
 
 import (
@@ -80,7 +81,8 @@ type stack struct {
 	passwords   map[string]string
 }
 
-// loadStack reads infra/docker/.env from the environment, or skips the test.
+// loadStack reads infra/docker/.env from the environment. When required
+// variables are missing, it fails closed if CI=true and skips otherwise.
 func loadStack(t *testing.T) stack {
 	t.Helper()
 	var missing []string
@@ -101,8 +103,12 @@ func loadStack(t *testing.T) stack {
 		s.passwords[r.name] = lookup(r.passwordEnv)
 	}
 	if len(missing) > 0 {
-		t.Skipf("export infra/docker/.env first (set -a && . infra/docker/.env && set +a); missing: %s",
+		msg := fmt.Sprintf("export infra/docker/.env first (set -a && . infra/docker/.env && set +a); missing: %s",
 			strings.Join(missing, ", "))
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("CI=true refuses to skip: %s", msg)
+		}
+		t.Skip(msg)
 	}
 	return s
 }
@@ -221,20 +227,23 @@ func TestRoles_ConnectOnlyToTheirOwnDatabase(t *testing.T) {
 	}
 }
 
-// TestRoles_AppRolesCannotRunDDL covers acceptance criterion 2: the app roles
-// cannot create, alter or drop anything, including a table the migrator
-// created and they can write to.
+// TestRoles_AppRolesCannotRunDDL covers acceptance criterion 2: none of the
+// runtime roles (app, worker, platform) can create, alter, truncate or drop
+// anything, including a table the migrator created and the role can read or
+// write.
 func TestRoles_AppRolesCannotRunDDL(t *testing.T) {
 	s := loadStack(t)
 	ctx := context.Background()
 
-	for _, tt := range []struct{ app, migrator, database string }{
-		{app: irisApp, migrator: irisMigrator, database: s.irisDB},
-		{app: antifraudApp, migrator: antifraudMigrator, database: s.antifraudDB},
+	for _, tt := range []struct{ role, migrator, database string }{
+		{role: irisApp, migrator: irisMigrator, database: s.irisDB},
+		{role: irisWorker, migrator: irisMigrator, database: s.irisDB},
+		{role: irisPlatform, migrator: irisMigrator, database: s.irisDB},
+		{role: antifraudApp, migrator: antifraudMigrator, database: s.antifraudDB},
 	} {
-		t.Run(tt.app, func(t *testing.T) {
+		t.Run(tt.role, func(t *testing.T) {
 			table := createProbeTable(t, s, tt.migrator, tt.database)
-			conn := s.connect(t, tt.app, tt.database)
+			conn := s.connect(t, tt.role, tt.database)
 
 			for _, stmt := range []string{
 				`CREATE TABLE roles_probe_by_app (id int)`,
