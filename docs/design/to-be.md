@@ -146,7 +146,7 @@ Bounded contexts after the change: `identity`, `payments`, `checkout` (catalog, 
 | Secret or restricted API key | `Authorization: Bearer irk_<prefix>.<secret>` | merchant servers                                       | n/a              |
 | Publishable API key          | `ipk_<id>` in the request                     | customer browsers: vault tokenization, hosted checkout | n/a              |
 
-A single middleware in apps/api turns any of these into a `Principal { type, id, merchant_id, permissions }` and puts it in the request context. Handlers ask `principal.Can(permission)`. The repository layer reads `merchant_id` from the principal, never from input.
+A single middleware in apps/api turns any of these into a `Principal { type, id, merchant_id, permissions }` and puts it in the request context. Handlers ask `principal.Can(permission)`. The repository layer reads `merchant_id` from the principal, never from input. Publishable API keys (`Authorization: Bearer ipk_<prefix>`) are accepted by `Authenticate` and build a `Principal` with permissions `[tokens.create, checkout.confirm]` only, so every merchant route answers `403 insufficient_scope` (distinct from `401 invalid_credentials`).
 
 ### 4.2 Sign-in and token refresh
 
@@ -241,6 +241,7 @@ sequenceDiagram
 
 - `pending` merchants can sign in, invite members, configure settings and create keys, but payment and checkout endpoints answer 403 `merchant_not_active` until approval.
 - `suspended` merchants follow spec 08. The principal middleware "rejects `pending` and `suspended` merchants on payment routes with 403 `merchant_not_active` (settings, members, keys and `/v1/me` stay open to `pending`)". "A disabled user, a removed membership or a suspended merchant must stop working within one access-token lifetime; refresh must fail immediately."
+- When accepting an invitation (`POST /v1/invitations/{token}/accept`) for an email that already belongs to a `User`, require either an authenticated session for that `user.Email` or the existing user's current password, and reject overwriting an existing user's password via an invitation link.
 - The first platform admin: `make bootstrap-admin EMAIL=...` runs `irisctl bootstrap-admin`, which creates the user and prints a one-time password-setup link.
 
 ### 4.5 Actor attribution
@@ -532,7 +533,7 @@ erDiagram
     timestamptz used_at
   }
   audit_events {
-    bigint id PK
+    uuid id PK
     uuid merchant_id "null for platform-wide actions"
     text action "api_key.created, member.role_changed, ..."
     text entity_type
