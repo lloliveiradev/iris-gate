@@ -54,6 +54,9 @@ type Principal struct {
 	AuthTime time.Time
 	// Audience is set for the two user types only.
 	Audience Audience
+	// SessionID is the session (the sid claim) of a user's access token. It is
+	// empty for an API key. Re-authentication carries it into the new token.
+	SessionID string
 	// RequestID is the id of the request the principal was built for; Actor
 	// carries it into audit events.
 	RequestID string
@@ -140,6 +143,18 @@ func NewPlatformPrincipal(staff PlatformStaff, authTime time.Time) (Principal, e
 func (p Principal) WithRequestID(requestID string) Principal {
 	p.RequestID = requestID
 	return p
+}
+
+// WithSessionID returns the principal bound to the session of its access token.
+func (p Principal) WithSessionID(sessionID string) Principal {
+	p.SessionID = sessionID
+	return p
+}
+
+// IsUser reports whether the principal is a person signed in with an access
+// token: a merchant user or a platform staff user.
+func (p Principal) IsUser() bool {
+	return p.Type == PrincipalUser || p.Type == PrincipalPlatformUser
 }
 
 // Can reports whether the principal holds the permission.

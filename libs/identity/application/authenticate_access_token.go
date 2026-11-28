@@ -96,7 +96,7 @@ func (uc *AuthenticateAccessTokenUseCase) merchantUser(ctx context.Context, clai
 	if err != nil {
 		return AuthenticateAccessTokenOutput{}, fmt.Errorf("build principal: %w", err)
 	}
-	return AuthenticateAccessTokenOutput{Principal: principal, Merchant: merchant}, nil
+	return AuthenticateAccessTokenOutput{Principal: principal.WithSessionID(claims.SessionID), Merchant: merchant}, nil
 }
 
 func (uc *AuthenticateAccessTokenUseCase) platformUser(ctx context.Context, claims AccessTokenClaims) (AuthenticateAccessTokenOutput, error) {
@@ -116,7 +116,7 @@ func (uc *AuthenticateAccessTokenUseCase) platformUser(ctx context.Context, clai
 	if err != nil {
 		return AuthenticateAccessTokenOutput{}, fmt.Errorf("build principal: %w", err)
 	}
-	return AuthenticateAccessTokenOutput{Principal: principal}, nil
+	return AuthenticateAccessTokenOutput{Principal: principal.WithSessionID(claims.SessionID)}, nil
 }
 
 // requireActiveUser rejects a token whose user is gone or disabled.

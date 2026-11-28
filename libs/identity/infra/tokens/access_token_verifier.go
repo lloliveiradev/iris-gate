@@ -11,7 +11,7 @@ import (
 
 // AccessTokenVerifier adapts Verifier to the application.TokenVerifier port.
 // It hands authentication only the claims it may trust (user, merchant,
-// auth_time) and drops the role claim, so permissions can only come from the
+// session, auth_time) and drops the role claim, so permissions can only come from the
 // database.
 type AccessTokenVerifier struct {
 	verifier *Verifier
@@ -34,7 +34,7 @@ func (a *AccessTokenVerifier) Verify(token string, audience domain.Audience) (ap
 	if err != nil {
 		return application.AccessTokenClaims{}, fmt.Errorf("%w: sub is not a user id", domain.ErrAccessTokenInvalid)
 	}
-	out := application.AccessTokenClaims{UserID: userID, AuthTime: claims.AuthTime}
+	out := application.AccessTokenClaims{UserID: userID, SessionID: claims.SessionID, AuthTime: claims.AuthTime}
 	if audience != domain.AudienceDashboard {
 		return out, nil
 	}
