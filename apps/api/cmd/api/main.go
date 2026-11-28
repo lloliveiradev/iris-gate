@@ -16,10 +16,7 @@ import (
 	"github.com/iris-gate/iris-gate/apps/api/internal/config"
 	"github.com/iris-gate/iris-gate/apps/api/internal/httpapi"
 
-	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
-	identityhasher "github.com/iris-gate/iris-gate/libs/identity/infra/hasher"
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
-	identitypg "github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
 
 	paymentsapp "github.com/iris-gate/iris-gate/libs/payments/application"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/acquirer"
@@ -51,13 +48,14 @@ func main() {
 	}
 	defer pool.Close()
 
-	// Identity wiring. Merchants and API keys are managed by cmd/irisctl, not HTTP.
-	identityRepo := identitypg.New(pool)
-	merchants, keys := identityRepo.Repos()
-	identityDeps := identityhttp.Deps{
-		Authenticate: identityapp.NewAuthenticateAPIKeyUseCase(
-			keys, merchants, identityhasher.NewDefault(), identityapp.SystemClock{}),
+	// Identity wiring: one access middleware for every protected route.
+	// Merchants and API keys are managed by cmd/irisctl, not HTTP.
+	auth, err := newAuthenticator(cfg, pool)
+	if err != nil {
+		slog.Error("access middleware", "err", err)
+		os.Exit(1)
 	}
+	identityDeps := identityhttp.Deps{RequireAccess: auth.RequireAccess}
 
 	// Payments wiring (Phase 3).
 	paymentsRepo := paymentspg.New(pool)
@@ -79,7 +77,7 @@ func main() {
 		AuthorizePayment:    paymentsapp.NewAuthorizePaymentUseCase(paymentsRepo, acq, paymentsClock, paymentsIDs),
 		CapturePayment:      paymentsapp.NewCapturePaymentUseCase(paymentsRepo, paymentsClock, paymentsIDs),
 		Repo:                paymentsRepo,
-		AuthRequired:        identityhttp.RequireAPIKey(identityDeps.Authenticate),
+		RequireAccess:       auth.RequireAccess,
 		IdempotencyMW:       idempotency.Middleware(idempotencyStore, "create_payment_intent"),
 	}
 
@@ -108,9 +106,16 @@ func main() {
 		slog.Info("kafka relay started", "brokers", cfg.KafkaBroker)
 	}
 
+	// NewRouter refuses a router that differs from the route registry.
+	router, err := httpapi.NewRouter(httpapi.Mounters{Identity: identityDeps, Payments: paymentsDeps})
+	if err != nil {
+		slog.Error("router", "err", err)
+		os.Exit(1)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(httpapi.Mounters{Identity: identityDeps, Payments: paymentsDeps}),
+		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

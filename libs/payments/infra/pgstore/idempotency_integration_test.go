@@ -26,6 +26,7 @@ import (
 	"github.com/iris-gate/iris-gate/libs/payments/infra/idempotency"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/pgstore"
 	"github.com/iris-gate/iris-gate/libs/payments/testfixtures"
+	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
 // concurrentFirstRequests is how many first requests with one idempotency
@@ -59,7 +60,7 @@ const (
 	countOutboxByKeySQL     = `SELECT count(*) FROM outbox_messages WHERE topic = $1 AND msg_key = $2`
 )
 
-// ---------- identity stubs: the real RequireAPIKey, one in-memory principal ----------
+// ---------- identity stubs: the real access middleware, one in-memory principal ----------
 
 type oneAPIKey struct {
 	identityapp.APIKeyRepo
@@ -91,35 +92,37 @@ type acceptAnySecret struct{ identityapp.Hasher }
 
 func (acceptAnySecret) Verify(string, string) (bool, error) { return true, nil }
 
-// authenticateAs returns RequireAPIKey wired to stubs that know one active
-// merchant, and the bearer token that authenticates as it. The merchant row
-// itself must exist (seedMerchant): intents and idempotency records reference
-// it.
-func authenticateAs(merchantID uuid.UUID) (auth func(http.Handler) http.Handler, token string) {
+// authenticateAs returns the real access middleware wired to stubs that know
+// one active merchant with a secret key, and the bearer token that
+// authenticates as it. The merchant row itself must exist (seedMerchant):
+// intents and idempotency records reference it.
+func authenticateAs(merchantID uuid.UUID) (access httproute.Guard, token string) {
 	key := identitydomain.APIKey{
-		ID: uuid.New(), MerchantID: merchantID, Prefix: fakeAPIKeyPrefix, Status: identitydomain.APIKeyActive,
+		ID: uuid.New(), MerchantID: merchantID, Kind: identitydomain.APIKeySecret,
+		Prefix: fakeAPIKeyPrefix, Status: identitydomain.APIKeyActive,
 	}
 	merchant := identitydomain.Merchant{ID: merchantID, Status: identitydomain.MerchantActive}
 	uc := identityapp.NewAuthenticateAPIKeyUseCase(
 		oneAPIKey{key: key}, oneMerchant{merchant: merchant}, acceptAnySecret{}, identityapp.SystemClock{})
-	return identityhttp.RequireAPIKey(uc), identitydomain.FormatToken(fakeAPIKeyPrefix, fakeAPIKeySecret)
+	auth := identityhttp.NewAuthenticator(uc, nil, identityapp.SystemClock{})
+	return auth.RequireAccess, identitydomain.FormatToken(fakeAPIKeyPrefix, fakeAPIKeySecret)
 }
 
 // ---------- helpers ----------
 
 // newCreateIntentRouter mounts the create route as apps/api does (real
-// authentication middleware, idempotency middleware, handler, use case and
-// Postgres adapters), on db.
-func newCreateIntentRouter(db *pgxpool.Pool, auth func(http.Handler) http.Handler) http.Handler {
-	return newCreateIntentRouterWithRepo(db, pgstore.New(db), auth)
+// access middleware, idempotency middleware, handler, use case and Postgres
+// adapters), on db.
+func newCreateIntentRouter(db *pgxpool.Pool, access httproute.Guard) http.Handler {
+	return newCreateIntentRouterWithRepo(db, pgstore.New(db), access)
 }
 
-func newCreateIntentRouterWithRepo(db *pgxpool.Pool, repo application.PaymentIntentRepo, auth func(http.Handler) http.Handler) http.Handler {
+func newCreateIntentRouterWithRepo(db *pgxpool.Pool, repo application.PaymentIntentRepo, access httproute.Guard) http.Handler {
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
 		CreatePaymentIntent: application.NewCreatePaymentIntentUseCase(
 			repo, application.SystemClock{}, application.UUIDGen{}),
-		AuthRequired:  auth,
+		RequireAccess: access,
 		IdempotencyMW: idempotency.Middleware(pgstore.NewIdempotencyStore(db), idempotencyScope),
 	})
 	return r
@@ -242,8 +245,8 @@ func TestIntegration_RLS_IdempotencyConcurrentFirstRequestsCreateOneIntent(t *te
 	pool := newPool(t)
 	appPool := newAppPool(t)
 	merchant := seedMerchant(t, pool)
-	auth, token := authenticateAs(merchant)
-	router := newCreateIntentRouter(appPool, auth)
+	access, token := authenticateAs(merchant)
+	router := newCreateIntentRouter(appPool, access)
 	key := uuid.NewString()
 
 	responses := postConcurrently(router, token, key, concurrentFirstRequests)

@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/iris-gate/iris-gate/apps/api/internal/httpapi"
 )
 
 func TestHealthz(t *testing.T) {
@@ -14,7 +12,7 @@ func TestHealthz(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	httpapi.NewRouter(httpapi.Mounters{}).ServeHTTP(rec, req)
+	mustRouter(t, fullMounters(declaringGuard)).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -30,7 +28,7 @@ func TestReadyz(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	rec := httptest.NewRecorder()
 
-	httpapi.NewRouter(httpapi.Mounters{}).ServeHTTP(rec, req)
+	mustRouter(t, fullMounters(declaringGuard)).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)

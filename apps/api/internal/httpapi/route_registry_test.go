@@ -1,53 +1,236 @@
 package httpapi_test
 
-import "net/http"
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
 
-// routeScope classifies whether a route belongs to a merchant tenant or is
-// intentionally outside tenant isolation.
-//
-// phase 08 extends this registry; do not create a second list (for example,
-// add a Permission field and additional scopes such as public or platform).
-type routeScope int
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
-const (
-	// merchantScoped marks routes whose handler scopes every resource access to
-	// the authenticated merchant (group: tenantRoutes).
-	merchantScoped routeScope = iota
-	// notTenantScoped marks routes that operate outside any tenant context;
-	// every entry with this scope requires a non-empty Reason.
-	notTenantScoped
+	"github.com/iris-gate/iris-gate/apps/api/internal/httpapi"
+	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
+	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
+	paymentsapp "github.com/iris-gate/iris-gate/libs/payments/application"
+	paymentshttp "github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
+	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
-// routeEntry describes one (Method, Pattern) pair mounted on the API router.
-//
-// Pattern must match the exact spelling reported by chi.Walk: keep chi path
-// parameter braces (such as /v1/payment-intents/{id}) and preserve trailing
-// slashes if registered with one.
-type routeEntry struct {
-	Method  string
-	Pattern string
-	Scope   routeScope
-	Reason  string // required when Scope is notTenantScoped; empty for merchantScoped
+// The route tests read the production registry (httpapi.RouteRegistry); this
+// package holds no route list of its own.
+
+const (
+	// guardAccessHeader and guardScopeHeader carry what declaringGuard saw.
+	guardAccessHeader = "X-Test-Route-Access"
+	guardScopeHeader  = "X-Test-Route-Scope"
+	idParam           = "{id}"
+)
+
+type nopPaymentIntentRepo struct {
+	paymentsapp.PaymentIntentRepo
 }
 
-// routeRegistry is the single flat classification table of every HTTP route
-// mounted by apps/api.
-//
-// phase 08 extends this registry; do not create a second list.
-//
-// Groups:
-//   - tenantRoutes (Scope: merchantScoped)
-//   - notTenantScoped (Scope: notTenantScoped, Reason required)
-var routeRegistry = []routeEntry{
-	// tenantRoutes (merchantScoped)
-	{Method: http.MethodGet, Pattern: "/v1/me", Scope: merchantScoped},
-	{Method: http.MethodGet, Pattern: "/v1/payment-intents", Scope: merchantScoped},
-	{Method: http.MethodPost, Pattern: "/v1/payment-intents", Scope: merchantScoped},
-	{Method: http.MethodGet, Pattern: "/v1/payment-intents/{id}", Scope: merchantScoped},
-	{Method: http.MethodPost, Pattern: "/v1/payment-intents/{id}/authorize", Scope: merchantScoped},
-	{Method: http.MethodPost, Pattern: "/v1/payment-intents/{id}/capture", Scope: merchantScoped},
+func nopMiddleware(next http.Handler) http.Handler {
+	return next
+}
 
-	// notTenantScoped (Reason required)
-	{Method: http.MethodGet, Pattern: "/healthz", Scope: notTenantScoped, Reason: "liveness probe, no tenant context"},
-	{Method: http.MethodGet, Pattern: "/readyz", Scope: notTenantScoped, Reason: "readiness probe, no tenant context"},
+func nopHandler(http.ResponseWriter, *http.Request) {}
+
+// fullMounters wires every dependency a route needs to be mounted, behind
+// guard. The use cases are empty: tests that use it never reach a handler.
+func fullMounters(guard httproute.Guard) httpapi.Mounters {
+	return httpapi.Mounters{
+		Identity: identityhttp.Deps{RequireAccess: guard},
+		Payments: paymentshttp.Deps{
+			CreatePaymentIntent: &paymentsapp.CreatePaymentIntentUseCase{},
+			AuthorizePayment:    &paymentsapp.AuthorizePaymentUseCase{},
+			CapturePayment:      &paymentsapp.CapturePaymentUseCase{},
+			Repo:                nopPaymentIntentRepo{},
+			RequireAccess:       guard,
+			IdempotencyMW:       nopMiddleware,
+		},
+	}
+}
+
+// declaringGuard answers 204 with the declaration it was built from, without
+// running the handler. A public route passes through, as in production.
+func declaringGuard(spec httproute.RouteSpec) func(http.Handler) http.Handler {
+	if spec.Access.Kind == httproute.AccessPublic {
+		return nopMiddleware
+	}
+	return func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(guardAccessHeader, spec.Access.String())
+			w.Header().Set(guardScopeHeader, spec.Key())
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+}
+
+func mustRegistry(t *testing.T) *httproute.Registry {
+	t.Helper()
+	registry, err := httpapi.RouteRegistry()
+	if err != nil {
+		t.Fatalf("RouteRegistry: %v", err)
+	}
+	return registry
+}
+
+func mustRouter(t *testing.T, m httpapi.Mounters) http.Handler {
+	t.Helper()
+	router, err := httpapi.NewRouter(m)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	return router
+}
+
+// requestFor builds a request that matches the route pattern.
+func requestFor(spec httproute.RouteSpec) *http.Request {
+	path := strings.ReplaceAll(spec.Pattern, idParam, uuid.NewString())
+	return httptest.NewRequest(spec.Method, path, nil)
+}
+
+// REG1: the router apps/api serves and the registry declare the same routes,
+// and every declaration is complete.
+func TestRouteRegistry_MatchesTheMountedRoutes(t *testing.T) {
+	t.Parallel()
+
+	registry := mustRegistry(t)
+	router := mustRouter(t, fullMounters(declaringGuard))
+	routes, ok := router.(chi.Routes)
+	if !ok {
+		t.Fatalf("NewRouter returned %T, want chi.Routes", router)
+	}
+
+	problems, err := httpapi.CheckRoutes(routes, registry)
+	if err != nil {
+		t.Fatalf("CheckRoutes: %v", err)
+	}
+	if len(problems) > 0 {
+		t.Fatalf("route registry mismatches:\n- %s", strings.Join(problems, "\n- "))
+	}
+	if len(registry.Specs()) == 0 {
+		t.Fatal("the route registry is empty")
+	}
+	for _, spec := range registry.Specs() {
+		if err := spec.Validate(); err != nil {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
+// REG1: every mounted route runs behind the access middleware built from its
+// own declaration, so the registry is what is enforced at runtime.
+func TestRouteRegistry_EveryRouteRunsBehindItsDeclaration(t *testing.T) {
+	t.Parallel()
+
+	router := mustRouter(t, fullMounters(declaringGuard))
+	for _, spec := range mustRegistry(t).Specs() {
+		t.Run(spec.Key(), func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, requestFor(spec))
+
+			if spec.Access.Kind == httproute.AccessPublic {
+				if rec.Code != http.StatusOK || rec.Header().Get(guardAccessHeader) != "" {
+					t.Fatalf("public route: status %d, guard header %q; want 200 and no guard", rec.Code, rec.Header().Get(guardAccessHeader))
+				}
+				return
+			}
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status %d, want the access middleware to answer 204 before the handler", rec.Code)
+			}
+			if got := rec.Header().Get(guardScopeHeader); got != spec.Key() {
+				t.Fatalf("guard was built for %q, want %q", got, spec.Key())
+			}
+			if got := rec.Header().Get(guardAccessHeader); got != spec.Access.String() {
+				t.Fatalf("guard enforces %q, want %q", got, spec.Access)
+			}
+		})
+	}
+}
+
+// REG1: with the real access middleware, no declared route but the public
+// ones answers a caller without credentials.
+func TestRouteRegistry_ProtectedRoutesRejectAnonymousCallers(t *testing.T) {
+	t.Parallel()
+
+	auth := identityhttp.NewAuthenticator(nil, nil, identityapp.SystemClock{})
+	router := mustRouter(t, fullMounters(auth.RequireAccess))
+	for _, spec := range mustRegistry(t).Specs() {
+		t.Run(spec.Key(), func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, requestFor(spec))
+
+			want := http.StatusUnauthorized
+			if spec.Access.Kind == httproute.AccessPublic {
+				want = http.StatusOK
+			}
+			if rec.Code != want {
+				t.Fatalf("status %d, want %d", rec.Code, want)
+			}
+		})
+	}
+}
+
+// REG1: apps/api refuses to build a router that differs from the registry. A
+// context whose dependency is not wired drops its routes; that is a startup
+// error, not a silent 404.
+func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		mounters httpapi.Mounters
+		missing  []string
+	}{
+		"nothing wired": {
+			mounters: httpapi.Mounters{},
+			missing:  []string{"GET /v1/me", "POST /v1/payment-intents", "GET /v1/payment-intents/{id}"},
+		},
+		"identity not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity = identityhttp.Deps{}
+				return m
+			}(),
+			missing: []string{"GET /v1/me"},
+		},
+		"payments repository not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Payments.Repo = nil
+				return m
+			}(),
+			missing: []string{"GET /v1/payment-intents", "GET /v1/payment-intents/{id}"},
+		},
+		"idempotency middleware not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Payments.IdempotencyMW = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/payment-intents"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			router, err := httpapi.NewRouter(tc.mounters)
+			if !errors.Is(err, httpapi.ErrRouteRegistryMismatch) {
+				t.Fatalf("NewRouter err = %v, want ErrRouteRegistryMismatch", err)
+			}
+			if router != nil {
+				t.Fatal("NewRouter returned a router together with the error")
+			}
+			for _, key := range tc.missing {
+				if !strings.Contains(err.Error(), "route "+key+" is declared in the route registry but not mounted") {
+					t.Errorf("error does not name the missing route %s:\n%v", key, err)
+				}
+			}
+		})
+	}
 }
