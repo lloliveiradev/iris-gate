@@ -34,6 +34,7 @@ type fakeMerchantRepo struct {
 func newFakeMerchantRepo() *fakeMerchantRepo {
 	return &fakeMerchantRepo{byID: map[uuid.UUID]domain.Merchant{}, byDoc: map[string]uuid.UUID{}}
 }
+
 func (r *fakeMerchantRepo) Create(_ context.Context, m domain.Merchant) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -44,6 +45,7 @@ func (r *fakeMerchantRepo) Create(_ context.Context, m domain.Merchant) error {
 	r.byDoc[m.Document] = m.ID
 	return nil
 }
+
 func (r *fakeMerchantRepo) GetByID(_ context.Context, id uuid.UUID) (domain.Merchant, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -53,6 +55,7 @@ func (r *fakeMerchantRepo) GetByID(_ context.Context, id uuid.UUID) (domain.Merc
 	}
 	return m, nil
 }
+
 func (r *fakeMerchantRepo) GetByDocument(_ context.Context, d string) (domain.Merchant, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -72,6 +75,7 @@ type fakeAPIKeyRepo struct {
 func newFakeAPIKeyRepo() *fakeAPIKeyRepo {
 	return &fakeAPIKeyRepo{byID: map[uuid.UUID]domain.APIKey{}, byPrefix: map[string]uuid.UUID{}}
 }
+
 func (r *fakeAPIKeyRepo) Create(_ context.Context, k domain.APIKey) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -82,6 +86,7 @@ func (r *fakeAPIKeyRepo) Create(_ context.Context, k domain.APIKey) error {
 	r.byPrefix[k.Prefix] = k.ID
 	return nil
 }
+
 func (r *fakeAPIKeyRepo) GetByID(_ context.Context, id uuid.UUID) (domain.APIKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -91,6 +96,7 @@ func (r *fakeAPIKeyRepo) GetByID(_ context.Context, id uuid.UUID) (domain.APIKey
 	}
 	return k, nil
 }
+
 func (r *fakeAPIKeyRepo) GetByPrefix(_ context.Context, p string) (domain.APIKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -100,6 +106,7 @@ func (r *fakeAPIKeyRepo) GetByPrefix(_ context.Context, p string) (domain.APIKey
 	}
 	return r.byID[id], nil
 }
+
 func (r *fakeAPIKeyRepo) Revoke(_ context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -112,6 +119,7 @@ func (r *fakeAPIKeyRepo) Revoke(_ context.Context, id uuid.UUID, at time.Time) (
 	r.byID[id] = k
 	return k, nil
 }
+
 func (r *fakeAPIKeyRepo) TouchLastUsed(_ context.Context, id uuid.UUID, at time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -130,6 +138,7 @@ func (fakeHasher) Hash(s string) (string, error) {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:]), nil
 }
+
 func (fakeHasher) Verify(s, h string) (bool, error) {
 	got, _ := fakeHasher{}.Hash(s)
 	return got == h, nil
@@ -187,12 +196,12 @@ func newRig(t *testing.T) (*rig, application.IssueAPIKeyOutput) {
 
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
-		Authenticate: auth,
+		RequireAccess: httpapi.NewAuthenticator(auth, nil, clock).RequireAccess,
 	})
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 
-	// Bootstrap: cria merchant + emite api key via use cases.
+	// Bootstrap: create the merchant and issue its API key through the use cases.
 	m, err := createMerchant.Execute(context.Background(), application.CreateMerchantInput{
 		LegalName:    "ACME",
 		Document:     "12345678000199",

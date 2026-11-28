@@ -49,6 +49,30 @@ err := pgtenant.WithMerchant(ctx, pool, merchantID.String(), func(ctx context.Co
 })
 ```
 
+### `httproute`
+
+`httproute.RouteSpec` is the declaration of one HTTP route: method, chi
+pattern, tenant scope, access rule, `AllowPendingMerchant` and `RequireStepUp`.
+One spec drives both the access middleware of the route and the route registry
+of `apps/api`, so a route cannot be mounted with one rule and tested against
+another.
+
+- The zero value of `TenantScope` and of `AccessKind` is not a valid choice:
+  `Validate` rejects a route that does not declare both, and one whose scope
+  and access rule disagree (a tenant-scoped route with public access, a
+  platform scope without a platform permission).
+- Permissions are opaque strings here. The identity context owns the
+  permission matrix, and `apps/api` checks every declared permission against
+  it.
+- `Guard` is the function a context receives to build the middleware of a
+  route from its spec. `Registry` holds the specs of a router without
+  duplicates.
+
+### `actor`
+
+`actor.Actor` says who performed an action (`user`, `api_key`,
+`platform_user`, `system`), for audit events and attribution.
+
 ## Commands
 
 ```bash
