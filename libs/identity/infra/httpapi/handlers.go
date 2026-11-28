@@ -5,7 +5,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -14,37 +13,52 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	contracts "github.com/iris-gate/iris-gate/libs/contracts/generated/go/identity"
-	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
+	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
-// Deps groups the use cases consumed by the handlers. Merchant and API key
-// management are operator tasks (apps/api/cmd/irisctl), not HTTP routes.
-type Deps struct {
-	Authenticate *application.AuthenticateAPIKeyUseCase
+// RouteMe declares GET /v1/me: any merchant principal except a publishable
+// key, open to a merchant that is still pending.
+var RouteMe = httproute.RouteSpec{
+	Method:               http.MethodGet,
+	Pattern:              "/v1/me",
+	TenantScope:          httproute.ScopeTenant,
+	Access:               httproute.Authenticated(),
+	AllowPendingMerchant: true,
 }
 
-// Mount registers the Identity routes on r.
-//
-//	/v1/me    GET  (protected by RequireAPIKey)
+// Routes returns the declaration of every route Mount registers. apps/api
+// collects it into the route registry.
+func Routes() []httproute.RouteSpec {
+	return []httproute.RouteSpec{RouteMe}
+}
+
+// Deps groups what the handlers consume. Merchant and API key management are
+// operator tasks (apps/api/cmd/irisctl), not HTTP routes.
+type Deps struct {
+	// RequireAccess builds the access middleware of a route from its
+	// declaration (Authenticator.RequireAccess in production).
+	RequireAccess httproute.Guard
+}
+
+// Mount registers the Identity routes on r, each behind the access middleware
+// of its declaration.
 //
 // There is no route to create merchants or to issue or revoke API keys (D8).
 func Mount(r chi.Router, d Deps) {
-	// No-op when nothing is wired, so apps/api can serve healthz without Identity.
-	if d.Authenticate == nil {
+	// No-op when nothing is wired. apps/api refuses to start with a declared
+	// route that is not mounted, so this never drops a route silently.
+	if d.RequireAccess == nil {
 		return
 	}
 
-	r.Group(func(r chi.Router) {
-		r.Use(RequireAPIKey(d.Authenticate))
-		r.Get("/v1/me", handleMe)
-	})
+	r.With(d.RequireAccess(RouteMe)).Method(RouteMe.Method, RouteMe.Pattern, http.HandlerFunc(handleMe))
 }
 
 func handleMe(w http.ResponseWriter, r *http.Request) {
 	m, ok := MerchantFromContext(r.Context())
 	if !ok {
-		problem(w, r, http.StatusUnauthorized, "no_principal", "merchant missing from context")
+		problem(w, r, http.StatusUnauthorized, codeNoPrincipal, detailNoPrincipal)
 		return
 	}
 	writeJSON(w, http.StatusOK, toContractMerchant(m))
@@ -71,48 +85,26 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func problem(w http.ResponseWriter, r *http.Request, code int, title, detail string) {
-	d := detail
+// problem answers an RFC 9457 problem. title is the stable error code; it is
+// repeated in the `code` member the identity contract defines.
+func problem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
 	p := contracts.Problem{
-		Type:   "about:blank",
+		Type:   problemTypeBlank,
 		Title:  title,
-		Status: code,
-		Detail: &d,
+		Status: status,
+		Detail: &detail,
+		Code:   &title,
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(code)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(p)
 	slog.LogAttrs(r.Context(), slog.LevelInfo, "http.problem",
-		slog.Int("status", code),
+		slog.Int("status", status),
 		slog.String("title", title),
 		slog.String("detail", detail),
 		slog.String("path", r.URL.Path),
 	)
 }
 
-// ---------- ctx helpers ----------
-
-type ctxKey int
-
-const (
-	ctxMerchant ctxKey = iota
-	ctxAPIKey
-)
-
-func contextWithMerchant(ctx context.Context, m domain.Merchant, k domain.APIKey) context.Context {
-	ctx = context.WithValue(ctx, ctxMerchant, m)
-	ctx = context.WithValue(ctx, ctxAPIKey, k)
-	return ctx
-}
-
-// MerchantFromContext devolve o merchant autenticado pelo middleware RequireAPIKey.
-func MerchantFromContext(ctx context.Context) (domain.Merchant, bool) {
-	m, ok := ctx.Value(ctxMerchant).(domain.Merchant)
-	return m, ok
-}
-
-// APIKeyFromContext devolve a api key usada pra autenticar (audit, scopes, rate-limit).
-func APIKeyFromContext(ctx context.Context) (domain.APIKey, bool) {
-	k, ok := ctx.Value(ctxAPIKey).(domain.APIKey)
-	return k, ok
-}
+// problemTypeBlank is the RFC 9457 type of a problem with no dedicated page.
+const problemTypeBlank = "about:blank"

@@ -20,6 +20,10 @@ var (
 	// ErrAPIKeyRevoked is returned when a revoked key is presented.
 	ErrAPIKeyRevoked = errors.New("api key revoked")
 
+	// ErrAccessTokenInvalid is returned for an access token that must not be
+	// trusted, or whose user, membership or staff record no longer stands.
+	ErrAccessTokenInvalid = errors.New("access token invalid")
+
 	// ErrUserNotFound is returned when no user matches the lookup.
 	ErrUserNotFound = errors.New("user not found")
 	// ErrUserEmailExists is returned when a user with the same email exists.

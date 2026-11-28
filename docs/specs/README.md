@@ -9,7 +9,7 @@ The design was approved by the project owner on 2026-11-10. The overall picture,
 | Phase | Spec                                                                       | Depends on | Status                            |
 | ----- | -------------------------------------------------------------------------- | ---------- | --------------------------------- |
 | 06    | [Security baseline](phase-06-security-baseline.md)                         | none       | done                              |
-| 07    | [Database roles and tenant isolation](phase-07-tenant-isolation.md)        | 06         | ready                             |
+| 07    | [Database roles and tenant isolation](phase-07-tenant-isolation.md)        | 06         | done                              |
 | 08    | [Identity and access API](phase-08-identity-access-api.md)                 | 07         | in progress                       |
 | 09    | [Dashboard and console access](phase-09-dashboard-console-access.md)       | 08         | ready                             |
 | 10    | [Synchronous risk scoring](phase-10-sync-risk-scoring.md)                  | 06         | done                              |
@@ -25,6 +25,8 @@ The design was approved by the project owner on 2026-11-10. The overall picture,
 Phase 10 can run in parallel with 07 to 09. Phases 12, 13 and 14 can run in parallel after 11.
 
 The owner approved phases 06 and 10 as `done` on 2026-11-20 after local verification. Anti-fraud p99 was 6.98 ms in process and 11 to 14 ms against the container, under the 100 ms target, and the full local stack verification passed.
+
+Phase 07 landed on `main` across the roles, RLS, and cross-tenant suites: PRs #44 (RLS on `payment_intents` and `idempotency_records`), #49 (RLS integration tests enforced in CI `api-int`), and #53 (cross-tenant HTTP suite for payment routes), building on the database roles, `pgtenant.WithMerchant`, and route registry work (PRs #25, #30, #31, #32). Acceptance criteria 1–5 are verified by those suites in CI; criterion 6 (`make nuke && make bootstrap && make migrate`) is verified locally by the project owner.
 
 Later, without a spec yet: observability, AWS deployment with Terraform, ledger, embedded card fields, 3-D Secure, partial capture, `platform_support` role and impersonation, MFA.
 

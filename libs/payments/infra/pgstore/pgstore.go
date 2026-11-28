@@ -255,19 +255,41 @@ func (r *Repo) PullUnpublished(ctx context.Context, limit int) ([]kafkarelay.Pen
 // IdempotencyStore is the Postgres store of the HTTP idempotency middleware.
 //
 // A key is reserved by a row whose response_status is reservedResponseStatus,
-// inserted before the handler runs. Completing the request writes the
-// response on that row; releasing it deletes the row. Every statement runs
-// inside pgtenant.WithMerchant, because idempotency_records has forced
-// row-level security.
-type IdempotencyStore struct{ pool *pgxpool.Pool }
+// inserted before the handler runs, with the holder's lease_token and the
+// lease start in created_at. Completing the request writes the response on
+// that row; releasing it deletes the row. Both match the lease_token, so a
+// holder whose lease was taken over (idempotency.LeaseTTL) settles nothing.
+// Every statement runs inside pgtenant.WithMerchant, because
+// idempotency_records has forced row-level security.
+//
+// Lease age is measured with the store's clock on both ends (created_at is
+// written from it, and the takeover cutoff is computed from it), so replicas
+// must keep their clocks within a few seconds of each other: the margin of
+// LeaseTTL over the request timeout absorbs that skew. Fencing does not
+// depend on clocks: it compares tokens.
+type IdempotencyStore struct {
+	pool  *pgxpool.Pool
+	clock application.Clock
+}
 
-// NewIdempotencyStore returns an IdempotencyStore on pool.
-func NewIdempotencyStore(pool *pgxpool.Pool) *IdempotencyStore { return &IdempotencyStore{pool: pool} }
+// NewIdempotencyStore returns an IdempotencyStore on pool, on the system
+// clock.
+func NewIdempotencyStore(pool *pgxpool.Pool) *IdempotencyStore {
+	return NewIdempotencyStoreWithClock(pool, application.SystemClock{})
+}
+
+// NewIdempotencyStoreWithClock returns an IdempotencyStore on pool that
+// measures lease age with clock. A nil clock falls back to the system clock.
+func NewIdempotencyStoreWithClock(pool *pgxpool.Pool, clock application.Clock) *IdempotencyStore {
+	if clock == nil {
+		clock = application.SystemClock{}
+	}
+	return &IdempotencyStore{pool: pool, clock: clock}
+}
 
 // reservedResponseStatus is the response_status of a reservation: a key
 // claimed by a request whose response is not stored yet. HTTP statuses start
-// at 100, so no stored response has it, and the existing columns hold a
-// reservation without a schema change.
+// at 100, so no stored response has it.
 const reservedResponseStatus = 0
 
 // reserveAttempts bounds how often Reserve claims the key again when the row
@@ -278,31 +300,58 @@ const reserveAttempts = 3
 // again by other requests on every attempt.
 var errReservationContended = errors.New("idempotency key kept changing hands during reservation")
 
-// errNoReservation is returned by Complete when the key holds no reservation,
-// so a stored response is never overwritten.
-var errNoReservation = errors.New("idempotency key holds no reservation")
+// errNoReservation is returned by Complete when the key holds no reservation
+// under the caller's lease, so a stored response, or the reservation of the
+// request that took the lease over, is never overwritten.
+var errNoReservation = errors.New("idempotency key holds no reservation under this lease")
 
-// Reserve claims (merchantID, scope, key) with a reservation row, or returns
-// the record already stored for it. Records are never shared across merchants.
+// Reserve claims (merchantID, scope, key) under lease, or returns the record
+// already stored for it. Records are never shared across merchants.
 //
-// The INSERT ... ON CONFLICT DO NOTHING waits for a concurrent, uncommitted
-// insert of the same key, so of several racing callers exactly one inserts.
-// The others then read the winner's row: under READ COMMITTED (the default
-// WithMerchant keeps) each statement takes a new snapshot, so the SELECT sees
-// the row the INSERT collided with. If that row was released in between, the
-// key is free again and Reserve claims it again.
-func (s *IdempotencyStore) Reserve(ctx context.Context, merchantID uuid.UUID, scope, key string, requestHash []byte) (*idempotency.Record, error) {
-	const q = `
-		INSERT INTO idempotency_records (merchant_id, scope, key, request_hash, response_status, response_body)
-		VALUES ($1, $2, $3, $4, $5, '')
+// Each attempt runs up to three statements in one transaction, under READ
+// COMMITTED (the default WithMerchant keeps), where each statement takes a new
+// snapshot:
+//
+//  1. INSERT ... ON CONFLICT DO NOTHING waits for a concurrent, uncommitted
+//     insert of the same key, so of several racing callers exactly one
+//     inserts.
+//  2. Otherwise a conditional UPDATE takes over a reservation older than
+//     idempotency.LeaseTTL with the same request hash. Racing takeovers queue
+//     on the row lock; after the first commits, Postgres re-checks the WHERE
+//     clause on the new row version, whose created_at is no longer stale, so
+//     exactly one takes the lease. A completed record never matches. The
+//     UPDATE locks no row it does not match, so replays and in-progress
+//     answers take no lock.
+//  3. Otherwise the SELECT reads the row the first two collided with. If that
+//     row was released in between, the key is free again and Reserve claims
+//     it again.
+func (s *IdempotencyStore) Reserve(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID, requestHash []byte) (*idempotency.Record, error) {
+	const insertQ = `
+		INSERT INTO idempotency_records (merchant_id, scope, key, request_hash, response_status, response_body, created_at, lease_token)
+		VALUES ($1, $2, $3, $4, $5, '', $6, $7)
 		ON CONFLICT (merchant_id, scope, key) DO NOTHING
+	`
+	const takeoverQ = `
+		UPDATE idempotency_records
+		SET created_at = $6, lease_token = $7
+		WHERE merchant_id = $1 AND scope = $2 AND key = $3 AND request_hash = $4
+		  AND response_status = $5 AND created_at <= $8
 	`
 	var existing *idempotency.Record
 	err := pgtenant.WithMerchant(ctx, s.pool, merchantID.String(), func(ctx context.Context, tx pgx.Tx) error {
 		for range reserveAttempts {
-			tag, err := tx.Exec(ctx, q, merchantID, scope, key, requestHash, reservedResponseStatus)
+			now := s.clock.Now()
+			tag, err := tx.Exec(ctx, insertQ, merchantID, scope, key, requestHash, reservedResponseStatus, now, lease)
 			if err != nil {
 				return fmt.Errorf("insert idempotency reservation: %w", err)
+			}
+			if tag.RowsAffected() == 1 {
+				return nil
+			}
+			staleBefore := now.Add(-idempotency.LeaseTTL)
+			tag, err = tx.Exec(ctx, takeoverQ, merchantID, scope, key, requestHash, reservedResponseStatus, now, lease, staleBefore)
+			if err != nil {
+				return fmt.Errorf("take over idempotency reservation: %w", err)
 			}
 			if tag.RowsAffected() == 1 {
 				return nil
@@ -341,19 +390,22 @@ func selectIdempotencyRecord(ctx context.Context, db DBTX, merchantID uuid.UUID,
 }
 
 // Complete stores the response on the reservation of (merchantID, scope,
-// key). It returns errNoReservation when the key holds no reservation.
-func (s *IdempotencyStore) Complete(ctx context.Context, merchantID uuid.UUID, scope, key string, status int, body []byte) error {
+// key) held under lease. It returns errNoReservation when the key holds no
+// reservation under lease: it was completed, released, or taken over. A
+// concurrent takeover and Complete serialize on the row lock, and whichever
+// commits second matches no row.
+func (s *IdempotencyStore) Complete(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID, status int, body []byte) error {
 	const q = `
 		UPDATE idempotency_records
 		SET response_status = $4, response_body = $5
-		WHERE merchant_id = $1 AND scope = $2 AND key = $3 AND response_status = $6
+		WHERE merchant_id = $1 AND scope = $2 AND key = $3 AND response_status = $6 AND lease_token = $7
 	`
 	// response_body is NOT NULL, and pgx sends a nil slice as NULL.
 	if body == nil {
 		body = []byte{}
 	}
 	return pgtenant.WithMerchant(ctx, s.pool, merchantID.String(), func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, q, merchantID, scope, key, status, body, reservedResponseStatus)
+		tag, err := tx.Exec(ctx, q, merchantID, scope, key, status, body, reservedResponseStatus, lease)
 		if err != nil {
 			return fmt.Errorf("complete idempotency record: %w", err)
 		}
@@ -364,15 +416,16 @@ func (s *IdempotencyStore) Complete(ctx context.Context, merchantID uuid.UUID, s
 	})
 }
 
-// Release deletes the reservation of (merchantID, scope, key). A completed
-// record, or a key with no record, is left as it is.
-func (s *IdempotencyStore) Release(ctx context.Context, merchantID uuid.UUID, scope, key string) error {
+// Release deletes the reservation of (merchantID, scope, key) held under
+// lease. A completed record, a reservation under another lease (it was taken
+// over), or a key with no record, is left as it is.
+func (s *IdempotencyStore) Release(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID) error {
 	const q = `
 		DELETE FROM idempotency_records
-		WHERE merchant_id = $1 AND scope = $2 AND key = $3 AND response_status = $4
+		WHERE merchant_id = $1 AND scope = $2 AND key = $3 AND response_status = $4 AND lease_token = $5
 	`
 	return pgtenant.WithMerchant(ctx, s.pool, merchantID.String(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, q, merchantID, scope, key, reservedResponseStatus); err != nil {
+		if _, err := tx.Exec(ctx, q, merchantID, scope, key, reservedResponseStatus, lease); err != nil {
 			return fmt.Errorf("release idempotency reservation: %w", err)
 		}
 		return nil

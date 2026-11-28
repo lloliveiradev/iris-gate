@@ -13,14 +13,21 @@
 //     on the reservation; any other status, or a panic, releases the key so
 //     the client can retry. Either happens before the client sees the
 //     response. A handler response over 1 MiB is not stored: the key stays
-//     reserved, as when storing a 2xx response fails (the handler already ran,
-//     so a retry must not run it again), and the client gets a 500.
+//     reserved until LeaseTTL (see 8), as when storing a 2xx response fails
+//     (the handler already ran, so a retry must not run it again at once),
+//     and the client gets a 500.
 //  5. Same key and body, response stored → the stored response is replayed
 //     without running the handler.
 //  6. Same key, different body → 409 idempotency_conflict.
 //  7. Same key and body while the first request still runs → 409
 //     idempotency_in_progress. The client retries later and gets the replay
 //     (or runs the request, if the first one failed and released the key).
+//  8. Same key and body, reservation older than LeaseTTL and never settled
+//     (the holder crashed, or its Complete failed) → the request takes the
+//     lease over and runs the handler. The previous holder can no longer
+//     complete or release the key: every reservation carries the lease token
+//     of the request that holds it, and the store settles only on a matching
+//     token.
 package idempotency
 
 import (
@@ -40,20 +47,35 @@ import (
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
 )
 
+// LeaseTTL is how long a reservation belongs to the request that made it. A
+// reservation older than LeaseTTL that was neither completed nor released is
+// stale (its holder crashed after Reserve, or its Complete failed), and the
+// next request with the same key and body takes it over. It is above the 30 s
+// request timeout of apps/api plus the store calls that follow the handler,
+// so a live request does not lose its lease.
+const LeaseTTL = 60 * time.Second
+
 // Store is the port the middleware consumes (Postgres in production). Every
-// call is scoped to one (merchantID, scope, key).
+// call is scoped to one (merchantID, scope, key). lease is a token unique to
+// the calling request: it fences Complete and Release, so a request whose
+// lease was taken over cannot settle the reservation of the request that took
+// it.
 type Store interface {
-	// Reserve claims the key for a request whose body hashes to requestHash.
-	// It is atomic: of several concurrent calls for a free key, exactly one
-	// gets (nil, nil) and holds the reservation. Every other call gets the
-	// record stored for the key, which is InProgress until the holder
-	// completes it.
-	Reserve(ctx context.Context, merchantID uuid.UUID, scope, key string, requestHash []byte) (*Record, error)
-	// Complete stores the response on the reservation held for the key.
-	Complete(ctx context.Context, merchantID uuid.UUID, scope, key string, status int, body []byte) error
-	// Release removes the reservation held for the key, so the key can be
-	// used again. It never removes a completed record.
-	Release(ctx context.Context, merchantID uuid.UUID, scope, key string) error
+	// Reserve claims the key under lease for a request whose body hashes to
+	// requestHash. It is atomic: of several concurrent calls for a free key,
+	// or for a reservation older than LeaseTTL with the same requestHash,
+	// exactly one gets (nil, nil) and holds the reservation. Every other call
+	// gets the record stored for the key, which is InProgress until the holder
+	// completes it. A completed record is never taken over.
+	Reserve(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID, requestHash []byte) (*Record, error)
+	// Complete stores the response on the reservation held under lease. It
+	// fails when the key holds no reservation under lease (completed, released
+	// or taken over), so it never overwrites another request's record.
+	Complete(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID, status int, body []byte) error
+	// Release removes the reservation held under lease, so the key can be
+	// used again. It never removes a completed record or another lease's
+	// reservation.
+	Release(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID) error
 }
 
 // Record is what the store holds for a key. InProgress is true while the
@@ -134,7 +156,7 @@ func Middleware(store Store, scope string) func(http.Handler) http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 
 			hash := sha256.Sum256(body)
-			e := entry{store: store, merchantID: merchant.ID, scope: scope, key: key}
+			e := entry{store: store, merchantID: merchant.ID, scope: scope, key: key, lease: uuid.New()}
 
 			existing, err := e.reserve(r.Context(), hash[:])
 			if err != nil {
@@ -187,12 +209,14 @@ func answerExisting(w http.ResponseWriter, existing *Record, requestHash []byte)
 	}
 }
 
-// entry is the store record of one (merchant, scope, key).
+// entry is the store record of one (merchant, scope, key), as seen by one
+// request: lease is that request's token.
 type entry struct {
 	store      Store
 	merchantID uuid.UUID
 	scope      string
 	key        string
+	lease      uuid.UUID
 }
 
 // serve runs next while this request holds the reservation. The response is
@@ -235,15 +259,17 @@ func (e entry) serve(w http.ResponseWriter, r *http.Request, next http.Handler) 
 func (e entry) reserve(ctx context.Context, requestHash []byte) (*Record, error) {
 	ctx, cancel := storeContext(ctx)
 	defer cancel()
-	return e.store.Reserve(ctx, e.merchantID, e.scope, e.key, requestHash)
+	return e.store.Reserve(ctx, e.merchantID, e.scope, e.key, e.lease, requestHash)
 }
 
 func (e entry) complete(ctx context.Context, status int, body []byte) {
 	ctx, cancel := storeContext(ctx)
 	defer cancel()
-	if err := e.store.Complete(ctx, e.merchantID, e.scope, e.key, status, body); err != nil {
+	if err := e.store.Complete(ctx, e.merchantID, e.scope, e.key, e.lease, status, body); err != nil {
 		// The handler's side effect already happened, so the key stays
-		// reserved: releasing it would let a retry run the handler again.
+		// reserved until LeaseTTL: releasing it would let a retry run the
+		// handler again at once. The error is also what a request whose lease
+		// was taken over gets.
 		slog.LogAttrs(ctx, slog.LevelError, "idempotency.complete", slog.Any("err", err))
 	}
 }
@@ -251,7 +277,7 @@ func (e entry) complete(ctx context.Context, status int, body []byte) {
 func (e entry) release(ctx context.Context) {
 	ctx, cancel := storeContext(ctx)
 	defer cancel()
-	if err := e.store.Release(ctx, e.merchantID, e.scope, e.key); err != nil {
+	if err := e.store.Release(ctx, e.merchantID, e.scope, e.key, e.lease); err != nil {
 		slog.LogAttrs(ctx, slog.LevelError, "idempotency.release", slog.Any("err", err))
 	}
 }

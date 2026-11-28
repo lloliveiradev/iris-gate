@@ -20,19 +20,26 @@ import (
 
 // Shared fake, non-secret values used across configuration tests.
 const (
-	overrideURL          = "postgres://override@db.test:5432/iris?sslmode=disable"
-	expectedMailerHost   = "localhost"
-	expectedMailerPort   = 11025
-	expectedMailerFrom   = "no-reply@iris-gate.local"
-	overrideMailerHost   = "smtp.example.test"
-	overrideMailerPort   = "587"
-	overrideMailerFrom   = "Iris Gate <mail@example.test>"
-	overrideMailerUser   = "smtp-test-user"
-	overrideMailerSecret = "smtp-test-secret-credential"
-	testJWTKID           = "test-kid"
-	testJWTOtherKID      = "test-other-kid"
-	testJWTMalformedKeys = "not json"
-	redactedMarker       = "[REDACTED]"
+	overrideURL            = "postgres://override@db.test:5432/iris?sslmode=disable"
+	testAppDBPassword      = "app-db-test-secret"
+	testWorkerDBPassword   = "worker-db-test-secret"
+	testMigratorDBPassword = "migrator-db-test-secret"
+	testAppDBURL           = "postgres://iris_app:" + testAppDBPassword + "@db.test:5432/iris?sslmode=disable"
+	testWorkerDBURL        = "postgres://iris_worker:" + testWorkerDBPassword + "@db.test:5432/iris?sslmode=disable"
+	testMigratorDBURL      = "postgres://iris_migrator:" + testMigratorDBPassword + "@db.test:5432/iris?sslmode=disable"
+	testAcquirerToken      = "acq-test-bearer-secret"
+	expectedMailerHost     = "localhost"
+	expectedMailerPort     = 11025
+	expectedMailerFrom     = "no-reply@iris-gate.local"
+	overrideMailerHost     = "smtp.example.test"
+	overrideMailerPort     = "587"
+	overrideMailerFrom     = "Iris Gate <mail@example.test>"
+	overrideMailerUser     = "smtp-test-user"
+	overrideMailerSecret   = "smtp-test-secret-credential"
+	testJWTKID             = "test-kid"
+	testJWTOtherKID        = "test-other-kid"
+	testJWTMalformedKeys   = "not json"
+	redactedMarker         = "[REDACTED]"
 )
 
 func TestLoad_DatabaseURLs(t *testing.T) {
@@ -77,11 +84,11 @@ func TestLoad_DatabaseURLs(t *testing.T) {
 			if tt.wantErr != nil {
 				return
 			}
-			if cfg.AppDatabaseURL != tt.wantApp {
-				t.Errorf("AppDatabaseURL = %q, want %q", cfg.AppDatabaseURL, tt.wantApp)
+			if string(cfg.AppDatabaseURL) != tt.wantApp {
+				t.Errorf("AppDatabaseURL = %q, want %q", string(cfg.AppDatabaseURL), tt.wantApp)
 			}
-			if cfg.WorkerDatabaseURL != tt.wantWorker {
-				t.Errorf("WorkerDatabaseURL = %q, want %q", cfg.WorkerDatabaseURL, tt.wantWorker)
+			if string(cfg.WorkerDatabaseURL) != tt.wantWorker {
+				t.Errorf("WorkerDatabaseURL = %q, want %q", string(cfg.WorkerDatabaseURL), tt.wantWorker)
 			}
 		})
 	}
@@ -263,8 +270,8 @@ func TestLoadMigrator_DatabaseURL(t *testing.T) {
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
-			if tt.wantErr == nil && cfg.DatabaseURL != tt.want {
-				t.Errorf("DatabaseURL = %q, want %q", cfg.DatabaseURL, tt.want)
+			if tt.wantErr == nil && string(cfg.DatabaseURL) != tt.want {
+				t.Errorf("DatabaseURL = %q, want %q", string(cfg.DatabaseURL), tt.want)
 			}
 		})
 	}
@@ -279,18 +286,19 @@ func TestLoad_IgnoresMigratorURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AppDatabaseURL == overrideURL || cfg.WorkerDatabaseURL == overrideURL {
+	if string(cfg.AppDatabaseURL) == overrideURL || string(cfg.WorkerDatabaseURL) == overrideURL {
 		t.Fatalf("API config uses the migrator URL: %+v", cfg)
 	}
 }
 
-// setEnv unsets the database URL and mailer variables, then sets env, for this test only.
+// setEnv unsets the database URL, acquirer, mailer and JWT variables, then sets env, for this test only.
 func setEnv(t *testing.T, env map[string]string) {
 	t.Helper()
 	vars := []string{
 		config.EnvAppDatabaseURL,
 		config.EnvWorkerDatabaseURL,
 		config.EnvMigratorDatabaseURL,
+		config.EnvAcquirerToken,
 		config.EnvMailerHost,
 		config.EnvMailerPort,
 		config.EnvMailerFrom,
@@ -461,5 +469,329 @@ func TestLoad_JWTKeysNeverAppearInJSONOrStructLogs(t *testing.T) {
 		if !strings.Contains(out, redactedMarker) {
 			t.Errorf("%s does not carry the redacted marker: %s", name, out)
 		}
+	}
+}
+
+func TestConfig_RedactsAllSecrets(t *testing.T) {
+	validJWT, jwtSecret := jwtKeysJSON(t, testJWTKID, nil)
+	setEnv(t, map[string]string{
+		config.EnvAppDatabaseURL:    testAppDBURL,
+		config.EnvWorkerDatabaseURL: testWorkerDBURL,
+		config.EnvAcquirerToken:     testAcquirerToken,
+		config.EnvMailerUsername:    overrideMailerUser,
+		config.EnvMailerPassword:    overrideMailerSecret,
+		config.EnvJWTSigningKeys:    validJWT,
+		config.EnvJWTActiveKID:      testJWTKID,
+	})
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	// Control: explicit string(...) conversions preserve the raw values.
+	if string(cfg.AppDatabaseURL) != testAppDBURL {
+		t.Fatalf("AppDatabaseURL did not load expected value")
+	}
+	if string(cfg.WorkerDatabaseURL) != testWorkerDBURL {
+		t.Fatalf("WorkerDatabaseURL did not load expected value")
+	}
+	if string(cfg.AcquirerToken) != testAcquirerToken {
+		t.Fatalf("AcquirerToken did not load expected value")
+	}
+	if string(cfg.Mailer.Password) != overrideMailerSecret {
+		t.Fatalf("Mailer.Password did not load expected value")
+	}
+	if string(cfg.JWTSigningKeys) != validJWT {
+		t.Fatalf("JWTSigningKeys did not load expected value")
+	}
+
+	secrets := []struct {
+		name  string
+		value string
+	}{
+		{"AppDatabaseURL", testAppDBURL},
+		{"AppDatabaseURL password", testAppDBPassword},
+		{"WorkerDatabaseURL", testWorkerDBURL},
+		{"WorkerDatabaseURL password", testWorkerDBPassword},
+		{"AcquirerToken", testAcquirerToken},
+		{"Mailer.Password", overrideMailerSecret},
+		{"JWTSigningKeys", validJWT},
+		{"JWTSigningKeys private key", jwtSecret},
+	}
+
+	byValue, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal(cfg): %v", err)
+	}
+	byPointer, err := json.Marshal(&cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal(&cfg): %v", err)
+	}
+	mailerByValue, err := json.Marshal(cfg.Mailer)
+	if err != nil {
+		t.Fatalf("json.Marshal(cfg.Mailer): %v", err)
+	}
+	mailerByPointer, err := json.Marshal(&cfg.Mailer)
+	if err != nil {
+		t.Fatalf("json.Marshal(&cfg.Mailer): %v", err)
+	}
+
+	// Verify each secret JSON field is explicitly replaced with [REDACTED].
+	type configJSONShape struct {
+		AppDatabaseURL    string
+		WorkerDatabaseURL string
+		AcquirerToken     string
+		JWTSigningKeys    string
+		Mailer            struct {
+			Password string
+		}
+	}
+	for label, raw := range map[string][]byte{
+		"json.Marshal(cfg)":  byValue,
+		"json.Marshal(&cfg)": byPointer,
+	} {
+		var decoded configJSONShape
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal %s: %v", label, err)
+		}
+		for field, got := range map[string]string{
+			"AppDatabaseURL":    decoded.AppDatabaseURL,
+			"WorkerDatabaseURL": decoded.WorkerDatabaseURL,
+			"AcquirerToken":     decoded.AcquirerToken,
+			"JWTSigningKeys":    decoded.JWTSigningKeys,
+			"Mailer.Password":   decoded.Mailer.Password,
+		} {
+			if got != redactedMarker {
+				t.Errorf("%s field %s = %q, want %q", label, field, got, redactedMarker)
+			}
+		}
+	}
+
+	for name, field := range map[string]config.SecretString{
+		"AppDatabaseURL":    cfg.AppDatabaseURL,
+		"WorkerDatabaseURL": cfg.WorkerDatabaseURL,
+		"AcquirerToken":     cfg.AcquirerToken,
+		"Mailer.Password":   cfg.Mailer.Password,
+		"JWTSigningKeys":    cfg.JWTSigningKeys,
+	} {
+		text, err := field.MarshalText()
+		if err != nil {
+			t.Fatalf("%s.MarshalText(): %v", name, err)
+		}
+		if string(text) != redactedMarker {
+			t.Errorf("%s.MarshalText() = %q, want %q", name, string(text), redactedMarker)
+		}
+		if got := field.String(); got != redactedMarker {
+			t.Errorf("%s.String() = %q, want %q", name, got, redactedMarker)
+		}
+		if got := fmt.Sprintf("%#v", field); got != redactedMarker {
+			t.Errorf("fmt %%#v %s = %q, want %q", name, got, redactedMarker)
+		}
+	}
+
+	var jsonCfgVal, jsonCfgPtr, jsonFields, textCfgVal, textCfgPtr, textFields bytes.Buffer
+	slog.New(slog.NewJSONHandler(&jsonCfgVal, nil)).Info("startup", "cfg", cfg)
+	slog.New(slog.NewJSONHandler(&jsonCfgPtr, nil)).Info("startup", "cfg", &cfg)
+	slog.New(slog.NewJSONHandler(&jsonFields, nil)).Info("startup",
+		"app_db", cfg.AppDatabaseURL,
+		"worker_db", cfg.WorkerDatabaseURL,
+		"acquirer_token", cfg.AcquirerToken,
+		"mailer_password", cfg.Mailer.Password,
+		"jwt_keys", cfg.JWTSigningKeys,
+		"mailer", cfg.Mailer,
+	)
+	slog.New(slog.NewTextHandler(&textCfgVal, nil)).Info("startup", "cfg", cfg)
+	slog.New(slog.NewTextHandler(&textCfgPtr, nil)).Info("startup", "cfg", &cfg)
+	slog.New(slog.NewTextHandler(&textFields, nil)).Info("startup",
+		"app_db", cfg.AppDatabaseURL,
+		"worker_db", cfg.WorkerDatabaseURL,
+		"acquirer_token", cfg.AcquirerToken,
+		"mailer_password", cfg.Mailer.Password,
+		"jwt_keys", cfg.JWTSigningKeys,
+		"mailer", cfg.Mailer,
+	)
+
+	outputs := map[string]string{
+		"json.Marshal(cfg)":         string(byValue),
+		"json.Marshal(&cfg)":        string(byPointer),
+		"json.Marshal(cfg.Mailer)":  string(mailerByValue),
+		"json.Marshal(&cfg.Mailer)": string(mailerByPointer),
+		"fmt %v cfg":                fmt.Sprintf("%v", cfg),
+		"fmt %+v cfg":               fmt.Sprintf("%+v", cfg),
+		"fmt %#v cfg":               fmt.Sprintf("%#v", cfg),
+		"fmt %v &cfg":               fmt.Sprintf("%v", &cfg),
+		"fmt %+v &cfg":              fmt.Sprintf("%+v", &cfg),
+		"fmt %#v &cfg":              fmt.Sprintf("%#v", &cfg),
+		"fmt %v cfg.Mailer":         fmt.Sprintf("%v", cfg.Mailer),
+		"fmt %+v cfg.Mailer":        fmt.Sprintf("%+v", cfg.Mailer),
+		"fmt %#v cfg.Mailer":        fmt.Sprintf("%#v", cfg.Mailer),
+		"slog JSON cfg":             jsonCfgVal.String(),
+		"slog JSON &cfg":            jsonCfgPtr.String(),
+		"slog JSON fields":          jsonFields.String(),
+		"slog text cfg":             textCfgVal.String(),
+		"slog text &cfg":            textCfgPtr.String(),
+		"slog text fields":          textFields.String(),
+	}
+
+	for channel, out := range outputs {
+		for _, secret := range secrets {
+			if strings.Contains(out, secret.value) {
+				t.Errorf("%s leaked %s", channel, secret.name)
+			}
+		}
+		if !strings.Contains(out, redactedMarker) {
+			t.Errorf("%s does not carry the redacted marker: %s", channel, out)
+		}
+	}
+}
+
+func TestMigratorConfig_RedactsDatabaseURL(t *testing.T) {
+	setEnv(t, map[string]string{config.EnvMigratorDatabaseURL: testMigratorDBURL})
+
+	cfg, err := config.LoadMigrator()
+	if err != nil {
+		t.Fatalf("LoadMigrator: %v", err)
+	}
+	if string(cfg.DatabaseURL) != testMigratorDBURL {
+		t.Fatalf("DatabaseURL did not load expected value")
+	}
+
+	byValue, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal(cfg): %v", err)
+	}
+	byPointer, err := json.Marshal(&cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal(&cfg): %v", err)
+	}
+	for label, raw := range map[string][]byte{
+		"json.Marshal(cfg)":  byValue,
+		"json.Marshal(&cfg)": byPointer,
+	} {
+		var decoded struct {
+			DatabaseURL string
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal %s: %v", label, err)
+		}
+		if decoded.DatabaseURL != redactedMarker {
+			t.Errorf("%s DatabaseURL = %q, want %q", label, decoded.DatabaseURL, redactedMarker)
+		}
+	}
+
+	text, err := cfg.DatabaseURL.MarshalText()
+	if err != nil {
+		t.Fatalf("DatabaseURL.MarshalText(): %v", err)
+	}
+	if string(text) != redactedMarker {
+		t.Errorf("DatabaseURL.MarshalText() = %q, want %q", string(text), redactedMarker)
+	}
+
+	var jsonVal, jsonPtr, jsonField, textVal, textPtr, textField bytes.Buffer
+	slog.New(slog.NewJSONHandler(&jsonVal, nil)).Info("migrate", "cfg", cfg)
+	slog.New(slog.NewJSONHandler(&jsonPtr, nil)).Info("migrate", "cfg", &cfg)
+	slog.New(slog.NewJSONHandler(&jsonField, nil)).Info("migrate", "database_url", cfg.DatabaseURL)
+	slog.New(slog.NewTextHandler(&textVal, nil)).Info("migrate", "cfg", cfg)
+	slog.New(slog.NewTextHandler(&textPtr, nil)).Info("migrate", "cfg", &cfg)
+	slog.New(slog.NewTextHandler(&textField, nil)).Info("migrate", "database_url", cfg.DatabaseURL)
+
+	outputs := map[string]string{
+		"json.Marshal(cfg)":      string(byValue),
+		"json.Marshal(&cfg)":     string(byPointer),
+		"fmt %v cfg":             fmt.Sprintf("%v", cfg),
+		"fmt %+v cfg":            fmt.Sprintf("%+v", cfg),
+		"fmt %#v cfg":            fmt.Sprintf("%#v", cfg),
+		"fmt %v &cfg":            fmt.Sprintf("%v", &cfg),
+		"fmt %+v &cfg":           fmt.Sprintf("%+v", &cfg),
+		"fmt %#v &cfg":           fmt.Sprintf("%#v", &cfg),
+		"slog JSON cfg":          jsonVal.String(),
+		"slog JSON &cfg":         jsonPtr.String(),
+		"slog JSON database_url": jsonField.String(),
+		"slog text cfg":          textVal.String(),
+		"slog text &cfg":         textPtr.String(),
+		"slog text database_url": textField.String(),
+	}
+
+	for channel, out := range outputs {
+		if strings.Contains(out, testMigratorDBURL) || strings.Contains(out, testMigratorDBPassword) {
+			t.Errorf("%s leaked MigratorConfig.DatabaseURL", channel)
+		}
+		if !strings.Contains(out, redactedMarker) {
+			t.Errorf("%s does not carry the redacted marker: %s", channel, out)
+		}
+	}
+}
+
+func TestLoad_ValidationErrorsNeverEchoSecrets(t *testing.T) {
+	validJWT, jwtSecret := jwtKeysJSON(t, testJWTKID, nil)
+	baseEnv := func(overrides map[string]string) map[string]string {
+		env := map[string]string{
+			config.EnvAppDatabaseURL:    testAppDBURL,
+			config.EnvWorkerDatabaseURL: testWorkerDBURL,
+			config.EnvAcquirerToken:     testAcquirerToken,
+			config.EnvMailerUsername:    overrideMailerUser,
+			config.EnvMailerPassword:    overrideMailerSecret,
+			config.EnvJWTSigningKeys:    validJWT,
+			config.EnvJWTActiveKID:      testJWTKID,
+		}
+		for k, v := range overrides {
+			env[k] = v
+		}
+		return env
+	}
+
+	secrets := []string{
+		testAppDBURL,
+		testAppDBPassword,
+		testWorkerDBURL,
+		testWorkerDBPassword,
+		testAcquirerToken,
+		overrideMailerSecret,
+		validJWT,
+		jwtSecret,
+	}
+
+	tests := []struct {
+		name      string
+		overrides map[string]string
+		wantErr   error
+	}{
+		{
+			name:      "empty app database URL",
+			overrides: map[string]string{config.EnvAppDatabaseURL: ""},
+			wantErr:   config.ErrEmptyDatabaseURL,
+		},
+		{
+			name:      "empty worker database URL",
+			overrides: map[string]string{config.EnvWorkerDatabaseURL: ""},
+			wantErr:   config.ErrEmptyDatabaseURL,
+		},
+		{
+			name:      "mailer password without username",
+			overrides: map[string]string{config.EnvMailerUsername: ""},
+			wantErr:   config.ErrInvalidMailerAuth,
+		},
+		{
+			name:      "unknown JWT active kid",
+			overrides: map[string]string{config.EnvJWTActiveKID: testJWTOtherKID},
+			wantErr:   config.ErrInvalidJWTKeys,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setEnv(t, baseEnv(tt.overrides))
+
+			_, err := config.Load()
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			for _, secret := range secrets {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("validation error echoed secret: %q", err.Error())
+				}
+			}
+		})
 	}
 }

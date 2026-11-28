@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/idempotency"
 	"github.com/iris-gate/iris-gate/libs/payments/testfixtures"
+	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
 const (
@@ -40,7 +42,7 @@ var (
 	otherBody  = `{"amount":{"amount_cents":2000,"currency":"BRL"},"card_token":"` + testfixtures.TokenApproved + `"}`
 )
 
-// ---------- identity stubs: real RequireAPIKey, in-memory principals ----------
+// ---------- identity stubs: real access middleware, in-memory principals ----------
 
 type stubKeys struct {
 	identityapp.APIKeyRepo
@@ -135,7 +137,9 @@ type memIdempotencyStore struct {
 
 func idemKey(m uuid.UUID, scope, key string) string { return m.String() + "|" + scope + "|" + key }
 
-func (s *memIdempotencyStore) Reserve(_ context.Context, m uuid.UUID, scope, key string, hash []byte) (*idempotency.Record, error) {
+// memIdempotencyStore ignores leases: these handler tests never let one
+// expire. The lease rules are covered in infra/idempotency and pgstore.
+func (s *memIdempotencyStore) Reserve(_ context.Context, m uuid.UUID, scope, key string, _ uuid.UUID, hash []byte) (*idempotency.Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := idemKey(m, scope, key)
@@ -147,7 +151,7 @@ func (s *memIdempotencyStore) Reserve(_ context.Context, m uuid.UUID, scope, key
 	return nil, nil
 }
 
-func (s *memIdempotencyStore) Complete(_ context.Context, m uuid.UUID, scope, key string, status int, body []byte) error {
+func (s *memIdempotencyStore) Complete(_ context.Context, m uuid.UUID, scope, key string, _ uuid.UUID, status int, body []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec := s.records[idemKey(m, scope, key)]
@@ -155,7 +159,7 @@ func (s *memIdempotencyStore) Complete(_ context.Context, m uuid.UUID, scope, ke
 	return nil
 }
 
-func (s *memIdempotencyStore) Release(_ context.Context, m uuid.UUID, scope, key string) error {
+func (s *memIdempotencyStore) Release(_ context.Context, m uuid.UUID, scope, key string, _ uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := idemKey(m, scope, key)
@@ -185,37 +189,38 @@ func (seqIDs) NewUUID() uuid.UUID { return uuid.New() }
 // ---------- harness ----------
 
 type harness struct {
-	router   http.Handler
-	repo     *memRepo
-	acquirer *countingAcquirer
-	tokenA   string
-	tokenB   string
-	merchA   uuid.UUID
-	merchB   uuid.UUID
+	router    http.Handler
+	repo      *memRepo
+	acquirer  *countingAcquirer
+	idemStore *memIdempotencyStore
+	keys      stubKeys
+	merchants stubMerchants
+	tokenA    string
+	tokenB    string
+	merchA    uuid.UUID
+	merchB    uuid.UUID
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{
-		repo:     &memRepo{intents: map[uuid.UUID]domain.PaymentIntent{}},
-		acquirer: &countingAcquirer{},
-		merchA:   uuid.New(),
-		merchB:   uuid.New(),
+		repo:      &memRepo{intents: map[uuid.UUID]domain.PaymentIntent{}},
+		acquirer:  &countingAcquirer{},
+		idemStore: &memIdempotencyStore{records: map[string]*idempotency.Record{}},
+		keys:      stubKeys{byPrefix: map[string]identitydomain.APIKey{}},
+		merchants: stubMerchants{byID: map[uuid.UUID]identitydomain.Merchant{}},
+		merchA:    uuid.New(),
+		merchB:    uuid.New(),
 	}
-	keys := stubKeys{byPrefix: map[string]identitydomain.APIKey{}}
-	merchants := stubMerchants{byID: map[uuid.UUID]identitydomain.Merchant{}}
-	issue := func(id uuid.UUID, prefix string) string {
-		merchants.byID[id] = identitydomain.Merchant{ID: id, Status: identitydomain.MerchantActive}
-		keys.byPrefix[prefix] = identitydomain.APIKey{
-			ID: uuid.New(), MerchantID: id, Prefix: prefix, Status: identitydomain.APIKeyActive,
-		}
-		return identitydomain.FormatToken(prefix, fakeAPIKeySecret)
-	}
-	h.tokenA = issue(h.merchA, "prefixa")
-	h.tokenB = issue(h.merchB, "prefixb")
+	h.addMerchant(h.merchA, identitydomain.MerchantActive)
+	h.addMerchant(h.merchB, identitydomain.MerchantActive)
+	h.tokenA = h.issueKey(h.merchA, identitydomain.APIKeySecret, "prefixa")
+	h.tokenB = h.issueKey(h.merchB, identitydomain.APIKeySecret, "prefixb")
 
-	auth := identityhttp.RequireAPIKey(identityapp.NewAuthenticateAPIKeyUseCase(keys, merchants, acceptAllHasher{}, stubClock{}))
-	store := &memIdempotencyStore{records: map[string]*idempotency.Record{}}
+	// The real access middleware, as apps/api mounts it. No access-token use
+	// case: these tests authenticate with API keys only.
+	auth := identityhttp.NewAuthenticator(
+		identityapp.NewAuthenticateAPIKeyUseCase(h.keys, h.merchants, acceptAllHasher{}, stubClock{}), nil, stubClock{})
 
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
@@ -223,11 +228,32 @@ func newHarness(t *testing.T) *harness {
 		AuthorizePayment:    application.NewAuthorizePaymentUseCase(h.repo, h.acquirer, application.SystemClock{}, seqIDs{}),
 		CapturePayment:      application.NewCapturePaymentUseCase(h.repo, application.SystemClock{}, seqIDs{}),
 		Repo:                h.repo,
-		AuthRequired:        auth,
-		IdempotencyMW:       idempotency.Middleware(store, "create_payment_intent"),
+		RequireAccess:       auth.RequireAccess,
+		IdempotencyMW:       idempotency.Middleware(h.idemStore, "create_payment_intent"),
 	})
 	h.router = r
 	return h
+}
+
+func (h *harness) addMerchant(id uuid.UUID, status identitydomain.MerchantStatus) {
+	h.merchants.byID[id] = identitydomain.Merchant{ID: id, Status: status}
+}
+
+// issueKey stores an active key of the kind for the merchant and returns its
+// token. Scopes apply to a restricted key.
+func (h *harness) issueKey(merchantID uuid.UUID, kind identitydomain.APIKeyKind, prefix string, scopes ...string) string {
+	h.keys.byPrefix[prefix] = identitydomain.APIKey{
+		ID: uuid.New(), MerchantID: merchantID, Kind: kind, Prefix: prefix,
+		Status: identitydomain.APIKeyActive, Scopes: scopes,
+	}
+	switch kind {
+	case identitydomain.APIKeyPublishable:
+		return identitydomain.PublishableTokenScheme + "_" + prefix
+	case identitydomain.APIKeyRestricted:
+		return identitydomain.RestrictedTokenScheme + "_" + prefix + "." + fakeAPIKeySecret
+	default:
+		return identitydomain.FormatToken(prefix, fakeAPIKeySecret)
+	}
 }
 
 func (h *harness) do(method, path, token, idemKey, body string) *httptest.ResponseRecorder {
@@ -467,5 +493,190 @@ func TestCreate_MissingIdempotencyKey_Returns400(t *testing.T) {
 	rec := h.do(http.MethodPost, "/v1/payment-intents", h.tokenA, "", createBody)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400", rec.Code)
+	}
+}
+
+// ---------- phase 08: principal, permissions and merchant status ----------
+
+const (
+	insufficientScopeTitle = "insufficient_scope"
+	merchantNotActiveTitle = "merchant_not_active"
+)
+
+// paymentCall is one request to a payment route on the intent id.
+type paymentCall struct {
+	name, method, suffix string
+	// collection is true for the routes on /v1/payment-intents itself.
+	collection bool
+}
+
+var paymentCalls = []paymentCall{
+	{name: "list", method: http.MethodGet, collection: true},
+	{name: "create", method: http.MethodPost, collection: true},
+	{name: "get", method: http.MethodGet},
+	{name: "authorize", method: http.MethodPost, suffix: "/authorize"},
+	{name: "capture", method: http.MethodPost, suffix: "/capture"},
+}
+
+func (h *harness) call(c paymentCall, token, intentID string) *httptest.ResponseRecorder {
+	if c.collection {
+		key, body := "", ""
+		if c.method == http.MethodPost {
+			key, body = testIdempotencyKey, createBody
+		}
+		return h.do(c.method, "/v1/payment-intents", token, key, body)
+	}
+	return h.do(c.method, "/v1/payment-intents/"+intentID+c.suffix, token, "", "")
+}
+
+// requireNoSideEffect fails when a refused request reached the use cases, the
+// acquirer or the idempotency store.
+func (h *harness) requireNoSideEffect(t *testing.T, intentsBefore, outboxBefore int) {
+	t.Helper()
+	if len(h.repo.intents) != intentsBefore || h.repo.outbox != outboxBefore {
+		t.Errorf("refused request wrote: %d intents (was %d), %d outbox rows (was %d)",
+			len(h.repo.intents), intentsBefore, h.repo.outbox, outboxBefore)
+	}
+	if h.acquirer.calls != 0 {
+		t.Errorf("refused request reached the acquirer %d times", h.acquirer.calls)
+	}
+}
+
+// The five payment routes declare the permissions of plan assumption A4, are
+// tenant-scoped and stay closed to a merchant that is not active.
+func TestRoutes_DeclarePaymentPermissions(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]identitydomain.Permission{
+		"GET /v1/payment-intents":                 identitydomain.PermPaymentsRead,
+		"POST /v1/payment-intents":                identitydomain.PermPaymentsWrite,
+		"GET /v1/payment-intents/{id}":            identitydomain.PermPaymentsRead,
+		"POST /v1/payment-intents/{id}/authorize": identitydomain.PermPaymentsWrite,
+		"POST /v1/payment-intents/{id}/capture":   identitydomain.PermPaymentsCapture,
+	}
+	routes := httpapi.Routes()
+	if len(routes) != len(want) {
+		t.Fatalf("Routes() has %d routes, want %d", len(routes), len(want))
+	}
+	for _, spec := range routes {
+		permission, ok := want[spec.Key()]
+		if !ok {
+			t.Errorf("unexpected route %s", spec.Key())
+			continue
+		}
+		if err := spec.Validate(); err != nil {
+			t.Errorf("%s: %v", spec.Key(), err)
+		}
+		if spec.Access != httproute.Merchant(string(permission)) {
+			t.Errorf("%s declares %s, want %s", spec.Key(), spec.Access, permission)
+		}
+		if spec.TenantScope != httproute.ScopeTenant || spec.AllowPendingMerchant || spec.RequireStepUp {
+			t.Errorf("%s must be tenant-scoped, closed to pending merchants and without step-up: %+v", spec.Key(), spec)
+		}
+	}
+}
+
+// AC4 and KEY5: a restricted key calls only the routes its scopes name. A
+// refusal answers 403 insufficient_scope before any side effect.
+func TestRestrictedKey_CallsOnlyItsScopes(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		scopes  []string
+		allowed []string
+	}{
+		"payments.read":                    {[]string{"payments.read"}, []string{"list", "get"}},
+		"payments.write":                   {[]string{"payments.write"}, []string{"create", "authorize"}},
+		"payments.capture":                 {[]string{"payments.capture"}, []string{"capture"}},
+		"no scope":                         {nil, nil},
+		"a scope that is not a permission": {[]string{"payments.*", "*"}, nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			id, _ := h.createIntent(t, h.tokenA, sharedIdempotencyKey, createBody)
+			h.do(http.MethodPost, "/v1/payment-intents/"+id+"/authorize", h.tokenA, "", "")
+			restricted := h.issueKey(h.merchA, identitydomain.APIKeyRestricted, "prefixrestricted", tc.scopes...)
+
+			for _, c := range paymentCalls {
+				rec := h.call(c, restricted, id)
+				if slices.Contains(tc.allowed, c.name) {
+					if rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+						t.Errorf("%s: status %d, want the route to run; body=%s", c.name, rec.Code, rec.Body)
+					}
+					continue
+				}
+				if rec.Code != http.StatusForbidden || problemTitle(t, rec) != insufficientScopeTitle {
+					t.Errorf("%s: status %d body=%s, want 403 %s", c.name, rec.Code, rec.Body, insufficientScopeTitle)
+				}
+			}
+		})
+	}
+}
+
+// AC4, KEY6 and owner decision Q4: a publishable key authenticates but cannot
+// call any payment route.
+func TestPublishableKey_CannotCallPaymentRoutes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	publishable := h.issueKey(h.merchA, identitydomain.APIKeyPublishable, "prefixpublishable")
+	id := uuid.NewString()
+
+	for _, c := range paymentCalls {
+		rec := h.call(c, publishable, id)
+		if rec.Code != http.StatusForbidden || problemTitle(t, rec) != insufficientScopeTitle {
+			t.Errorf("%s: status %d body=%s, want 403 %s", c.name, rec.Code, rec.Body, insufficientScopeTitle)
+		}
+	}
+	h.requireNoSideEffect(t, 0, 0)
+	if len(h.idemStore.records) != 0 {
+		t.Errorf("a refused create reserved %d idempotency keys", len(h.idemStore.records))
+	}
+}
+
+// P3 and AC1: a pending or suspended merchant answers 403 merchant_not_active
+// on every payment route, before the idempotency key is reserved.
+func TestMerchantNotActive_PaymentRoutesAnswer403(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []identitydomain.MerchantStatus{identitydomain.MerchantPending, identitydomain.MerchantSuspended} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			merchant := uuid.New()
+			h.addMerchant(merchant, status)
+			token := h.issueKey(merchant, identitydomain.APIKeySecret, "prefixinactive")
+			id := uuid.NewString()
+
+			for _, c := range paymentCalls {
+				rec := h.call(c, token, id)
+				if rec.Code != http.StatusForbidden || problemTitle(t, rec) != merchantNotActiveTitle {
+					t.Errorf("%s: status %d body=%s, want 403 %s", c.name, rec.Code, rec.Body, merchantNotActiveTitle)
+				}
+			}
+			h.requireNoSideEffect(t, 0, 0)
+			if len(h.idemStore.records) != 0 {
+				t.Errorf("a refused create reserved %d idempotency keys", len(h.idemStore.records))
+			}
+		})
+	}
+}
+
+// Once the platform approves the merchant, the same key works: the status is
+// read on every request.
+func TestMerchantApproved_PaymentRoutesOpen(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	merchant := uuid.New()
+	h.addMerchant(merchant, identitydomain.MerchantPending)
+	token := h.issueKey(merchant, identitydomain.APIKeySecret, "prefixapproved")
+
+	if rec := h.do(http.MethodPost, "/v1/payment-intents", token, testIdempotencyKey, createBody); rec.Code != http.StatusForbidden {
+		t.Fatalf("pending: status %d, want 403", rec.Code)
+	}
+	h.addMerchant(merchant, identitydomain.MerchantActive)
+	if rec := h.do(http.MethodPost, "/v1/payment-intents", token, testIdempotencyKey, createBody); rec.Code != http.StatusCreated {
+		t.Fatalf("approved: status %d, want 201; body=%s", rec.Code, rec.Body)
 	}
 }

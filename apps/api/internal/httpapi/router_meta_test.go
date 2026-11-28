@@ -1,7 +1,6 @@
 package httpapi_test
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,182 +9,70 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/iris-gate/iris-gate/apps/api/internal/httpapi"
-	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
-	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
-	paymentsapp "github.com/iris-gate/iris-gate/libs/payments/application"
-	paymentshttp "github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
+	identitydomain "github.com/iris-gate/iris-gate/libs/identity/domain"
+	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
-type nopPaymentIntentRepo struct {
-	paymentsapp.PaymentIntentRepo
+// These tests cover CheckRoutes itself, on small routers and registries built
+// for each case.
+
+const (
+	testProbeReason   = "test probe, no tenant context"
+	notMountedMessage = " is declared in the route registry but not mounted; mount it or remove its RouteSpec"
+	notDeclaredSuffix = " is mounted but not declared; add its RouteSpec to the Routes() of its context"
+)
+
+func tenantRoute(method, pattern string) httproute.RouteSpec {
+	return httproute.RouteSpec{
+		Method:      method,
+		Pattern:     pattern,
+		TenantScope: httproute.ScopeTenant,
+		Access:      httproute.Merchant(string(identitydomain.PermPaymentsRead)),
+	}
 }
 
-func nopMiddleware(next http.Handler) http.Handler {
-	return next
+func probeRoute(pattern string) httproute.RouteSpec {
+	return httproute.RouteSpec{
+		Method:      http.MethodGet,
+		Pattern:     pattern,
+		TenantScope: httproute.ScopePublic,
+		ScopeReason: testProbeReason,
+		Access:      httproute.Public(),
+	}
 }
 
-func nopHandler(http.ResponseWriter, *http.Request) {}
-
-func newFullTestRouter(t *testing.T) chi.Routes {
+func checkRoutes(t *testing.T, routes chi.Routes, specs ...httproute.RouteSpec) []string {
 	t.Helper()
-
-	h := httpapi.NewRouter(httpapi.Mounters{
-		Identity: identityhttp.Deps{
-			Authenticate: &identityapp.AuthenticateAPIKeyUseCase{},
-		},
-		Payments: paymentshttp.Deps{
-			CreatePaymentIntent: &paymentsapp.CreatePaymentIntentUseCase{},
-			AuthorizePayment:    &paymentsapp.AuthorizePaymentUseCase{},
-			CapturePayment:      &paymentsapp.CapturePaymentUseCase{},
-			Repo:                nopPaymentIntentRepo{},
-			AuthRequired:        nopMiddleware,
-			IdempotencyMW:       nopMiddleware,
-		},
-	})
-
-	routes, ok := h.(chi.Routes)
-	if !ok {
-		t.Fatalf("NewRouter returned %T, want chi.Routes", h)
-	}
-	return routes
-}
-
-type routeKey struct {
-	method  string
-	pattern string
-}
-
-func (k routeKey) String() string {
-	return k.method + " " + k.pattern
-}
-
-func normalizeRouteKey(method, pattern string) routeKey {
-	// chi.Walk preserves the exact registered pattern (including trailing slashes
-	// and {param} placeholders), so only surrounding whitespace and method case
-	// are normalized here.
-	return routeKey{
-		method:  strings.ToUpper(strings.TrimSpace(method)),
-		pattern: strings.TrimSpace(pattern),
-	}
-}
-
-func walkRoutes(r chi.Routes) ([]routeKey, error) {
-	seen := make(map[routeKey]struct{})
-	var out []routeKey
-
-	err := chi.Walk(r, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		k := normalizeRouteKey(method, route)
-		if _, ok := seen[k]; ok {
-			return nil
-		}
-		seen[k] = struct{}{}
-		out = append(out, k)
-		return nil
-	})
+	registry, err := httproute.NewRegistry(specs...)
 	if err != nil {
-		return nil, fmt.Errorf("walk chi routes: %w", err)
+		t.Fatalf("NewRegistry: %v", err)
 	}
-
-	slices.SortFunc(out, compareRouteKeys)
-	return out, nil
-}
-
-func compareRouteKeys(a, b routeKey) int {
-	if c := strings.Compare(a.pattern, b.pattern); c != 0 {
-		return c
-	}
-	return strings.Compare(a.method, b.method)
-}
-
-func checkRouteRegistry(r chi.Routes, entries []routeEntry) ([]string, error) {
-	mounted, err := walkRoutes(r)
+	problems, err := httpapi.CheckRoutes(routes, registry)
 	if err != nil {
-		return nil, err
+		t.Fatalf("CheckRoutes: %v", err)
 	}
-
-	mountedSet := make(map[routeKey]struct{}, len(mounted))
-	for _, k := range mounted {
-		mountedSet[k] = struct{}{}
-	}
-
-	registrySet := make(map[routeKey]struct{}, len(entries))
-	var problems []string
-
-	for _, e := range entries {
-		k := normalizeRouteKey(e.Method, e.Pattern)
-		if k.method == "" || k.pattern == "" {
-			problems = append(problems, fmt.Sprintf("route registry entry %q %q must have non-empty method and pattern in route_registry_test.go", e.Method, e.Pattern))
-			continue
-		}
-
-		if _, dup := registrySet[k]; dup {
-			problems = append(problems, fmt.Sprintf("duplicate route registry entry %s in route_registry_test.go", k))
-			continue
-		}
-		registrySet[k] = struct{}{}
-
-		switch e.Scope {
-		case merchantScoped:
-			if strings.TrimSpace(e.Reason) != "" {
-				problems = append(problems, fmt.Sprintf("route %s is merchantScoped and must have an empty reason in route_registry_test.go", k))
-			}
-		case notTenantScoped:
-			if strings.TrimSpace(e.Reason) == "" {
-				problems = append(problems, fmt.Sprintf("route %s is marked notTenantScoped without a reason in route_registry_test.go", k))
-			}
-		default:
-			problems = append(problems, fmt.Sprintf("route %s has unknown scope %d in route_registry_test.go", k, e.Scope))
-		}
-
-		if _, ok := mountedSet[k]; !ok {
-			problems = append(problems, fmt.Sprintf("stale route registry entry %s is not mounted on the router; remove it from route_registry_test.go", k))
-		}
-	}
-
-	for _, k := range mounted {
-		if _, ok := registrySet[k]; !ok {
-			problems = append(problems, fmt.Sprintf("route %s is not classified. Add it to tenantRoutes (merchant-scoped) or notTenantScoped (with a reason) in route_registry_test.go", k))
-		}
-	}
-
-	return problems, nil
+	return problems
 }
 
-func TestRouterRoutesAreClassified(t *testing.T) {
-	t.Parallel()
+func notDeclared(key string) string { return "route " + key + notDeclaredSuffix }
 
-	problems, err := checkRouteRegistry(newFullTestRouter(t), routeRegistry)
-	if err != nil {
-		t.Fatalf("checkRouteRegistry error: %v", err)
-	}
-	if len(problems) > 0 {
-		t.Fatalf("route registry mismatches:\n- %s", strings.Join(problems, "\n- "))
-	}
-}
+func notMounted(key string) string { return "route " + key + notMountedMessage }
 
-func TestCheckRouteRegistry_UnclassifiedRoute(t *testing.T) {
+// REG1: a mounted route missing from the registry is reported.
+func TestCheckRoutes_UndeclaredRoute(t *testing.T) {
 	t.Parallel()
 
 	r := chi.NewRouter()
 	r.Get("/healthz", nopHandler)
 	r.Post("/v1/x", nopHandler)
 
-	reg := []routeEntry{
-		{Method: http.MethodGet, Pattern: "/healthz", Scope: notTenantScoped, Reason: "liveness"},
-	}
-
-	problems, err := checkRouteRegistry(r, reg)
-	if err != nil {
-		t.Fatalf("checkRouteRegistry error: %v", err)
-	}
-
-	want := "route POST /v1/x is not classified. Add it to tenantRoutes (merchant-scoped) or notTenantScoped (with a reason) in route_registry_test.go"
-	if !slices.Equal(problems, []string{want}) {
-		t.Fatalf("problems = %#v, want [%q]", problems, want)
+	problems := checkRoutes(t, r, probeRoute("/healthz"))
+	if want := []string{notDeclared("POST /v1/x")}; !slices.Equal(problems, want) {
+		t.Fatalf("problems = %#v, want %#v", problems, want)
 	}
 }
 
-func TestCheckRouteRegistry_NestedRouteAndGroup(t *testing.T) {
+func TestCheckRoutes_NestedRouteAndGroup(t *testing.T) {
 	t.Parallel()
 
 	r := chi.NewRouter()
@@ -197,54 +84,30 @@ func TestCheckRouteRegistry_NestedRouteAndGroup(t *testing.T) {
 		})
 	})
 
-	problems, err := checkRouteRegistry(r, nil)
-	if err != nil {
-		t.Fatalf("checkRouteRegistry error: %v", err)
+	problems := checkRoutes(t, r)
+	if want := []string{notDeclared("GET /v1/items/{id}")}; !slices.Equal(problems, want) {
+		t.Fatalf("undeclared nested problems = %#v, want %#v", problems, want)
 	}
-	want := "route GET /v1/items/{id} is not classified. Add it to tenantRoutes (merchant-scoped) or notTenantScoped (with a reason) in route_registry_test.go"
-	if !slices.Equal(problems, []string{want}) {
-		t.Fatalf("unclassified nested problems = %#v, want [%q]", problems, want)
-	}
-
-	reg := []routeEntry{
-		{Method: http.MethodGet, Pattern: "/v1/items/{id}", Scope: merchantScoped},
-	}
-	problems, err = checkRouteRegistry(r, reg)
-	if err != nil {
-		t.Fatalf("checkRouteRegistry error: %v", err)
-	}
-	if len(problems) != 0 {
-		t.Fatalf("classified nested problems = %#v, want none", problems)
+	if problems := checkRoutes(t, r, tenantRoute(http.MethodGet, "/v1/items/{id}")); len(problems) != 0 {
+		t.Fatalf("declared nested problems = %#v, want none", problems)
 	}
 }
 
-func TestCheckRouteRegistry_MethodsAndDuplicates(t *testing.T) {
+func TestCheckRoutes_Methods(t *testing.T) {
 	t.Parallel()
 
-	t.Run("same pattern with two methods requires both entries", func(t *testing.T) {
+	t.Run("same pattern with two methods requires both declarations", func(t *testing.T) {
 		t.Parallel()
 
 		r := chi.NewRouter()
 		r.Get("/v1/items", nopHandler)
 		r.Post("/v1/items", nopHandler)
 
-		reg := []routeEntry{
-			{Method: http.MethodGet, Pattern: "/v1/items", Scope: merchantScoped},
+		problems := checkRoutes(t, r, tenantRoute(http.MethodGet, "/v1/items"))
+		if want := []string{notDeclared("POST /v1/items")}; !slices.Equal(problems, want) {
+			t.Fatalf("problems = %#v, want %#v", problems, want)
 		}
-		problems, err := checkRouteRegistry(r, reg)
-		if err != nil {
-			t.Fatalf("checkRouteRegistry error: %v", err)
-		}
-		want := "route POST /v1/items is not classified. Add it to tenantRoutes (merchant-scoped) or notTenantScoped (with a reason) in route_registry_test.go"
-		if !slices.Equal(problems, []string{want}) {
-			t.Fatalf("problems = %#v, want [%q]", problems, want)
-		}
-
-		reg = append(reg, routeEntry{Method: http.MethodPost, Pattern: "/v1/items", Scope: merchantScoped})
-		problems, err = checkRouteRegistry(r, reg)
-		if err != nil {
-			t.Fatalf("checkRouteRegistry error: %v", err)
-		}
+		problems = checkRoutes(t, r, tenantRoute(http.MethodGet, "/v1/items"), tenantRoute(http.MethodPost, "/v1/items"))
 		if len(problems) != 0 {
 			t.Fatalf("problems = %#v, want none", problems)
 		}
@@ -257,77 +120,84 @@ func TestCheckRouteRegistry_MethodsAndDuplicates(t *testing.T) {
 		r.Get("/v1/dup", nopHandler)
 		r.Get("/v1/dup", nopHandler)
 
-		reg := []routeEntry{
-			{Method: http.MethodGet, Pattern: "/v1/dup", Scope: merchantScoped},
-		}
-		problems, err := checkRouteRegistry(r, reg)
-		if err != nil {
-			t.Fatalf("checkRouteRegistry error: %v", err)
-		}
-		if len(problems) != 0 {
+		if problems := checkRoutes(t, r, tenantRoute(http.MethodGet, "/v1/dup")); len(problems) != 0 {
 			t.Fatalf("problems = %#v, want none", problems)
 		}
 	})
 
-	t.Run("duplicate registry entry fails", func(t *testing.T) {
+	t.Run("route mounted through With and Method is seen", func(t *testing.T) {
 		t.Parallel()
 
 		r := chi.NewRouter()
-		r.Get("/v1/dup", nopHandler)
+		r.Use(nopMiddleware)
+		r.With(nopMiddleware).Method(http.MethodPatch, "/v1/items/{id}", http.HandlerFunc(nopHandler))
 
-		reg := []routeEntry{
-			{Method: http.MethodGet, Pattern: "/v1/dup", Scope: merchantScoped},
-			{Method: http.MethodGet, Pattern: "/v1/dup", Scope: merchantScoped},
-		}
-		problems, err := checkRouteRegistry(r, reg)
-		if err != nil {
-			t.Fatalf("checkRouteRegistry error: %v", err)
-		}
-		if len(problems) != 1 || !strings.Contains(problems[0], "duplicate") || !strings.Contains(problems[0], "GET /v1/dup") {
-			t.Fatalf("problems = %#v, want duplicate error for GET /v1/dup", problems)
+		if problems := checkRoutes(t, r, tenantRoute(http.MethodPatch, "/v1/items/{id}")); len(problems) != 0 {
+			t.Fatalf("problems = %#v, want none", problems)
 		}
 	})
 }
 
-func TestCheckRouteRegistry_ValidationErrors(t *testing.T) {
+func TestCheckRoutes_Mismatches(t *testing.T) {
 	t.Parallel()
 
+	unknownPermission := tenantRoute(http.MethodGet, "/v1/items")
+	unknownPermission.Access = httproute.Merchant("payments.everything")
+	platformWithMerchantPermission := httproute.RouteSpec{
+		Method: http.MethodGet, Pattern: "/v1/platform/items", TenantScope: httproute.ScopePlatform,
+		ScopeReason: testProbeReason, Access: httproute.Platform(string(identitydomain.PermPaymentsRead)),
+	}
+
 	cases := []struct {
-		name     string
-		setup    func(r chi.Router)
-		reg      []routeEntry
-		wantSubs []string
+		name  string
+		setup func(r chi.Router)
+		specs []httproute.RouteSpec
+		want  []string
 	}{
 		{
-			name: "stale entry",
-			setup: func(r chi.Router) {
-				r.Get("/healthz", nopHandler)
-			},
-			reg: []routeEntry{
-				{Method: http.MethodGet, Pattern: "/healthz", Scope: notTenantScoped, Reason: "liveness"},
-				{Method: http.MethodGet, Pattern: "/v1/removed", Scope: merchantScoped},
-			},
-			wantSubs: []string{"stale", "GET /v1/removed"},
+			name:  "stale declaration",
+			setup: func(r chi.Router) { r.Get("/healthz", nopHandler) },
+			specs: []httproute.RouteSpec{probeRoute("/healthz"), tenantRoute(http.MethodGet, "/v1/removed")},
+			want:  []string{notMounted("GET /v1/removed")},
 		},
 		{
-			name: "notTenantScoped without reason",
-			setup: func(r chi.Router) {
-				r.Get("/healthz", nopHandler)
-			},
-			reg: []routeEntry{
-				{Method: http.MethodGet, Pattern: "/healthz", Scope: notTenantScoped, Reason: "   "},
-			},
-			wantSubs: []string{"notTenantScoped", "without a reason", "GET /healthz"},
+			name:  "trailing slash mismatch fails against chi spelling",
+			setup: func(r chi.Router) { r.Get("/v1/trailing/", nopHandler) },
+			specs: []httproute.RouteSpec{tenantRoute(http.MethodGet, "/v1/trailing")},
+			want:  []string{notMounted("GET /v1/trailing"), notDeclared("GET /v1/trailing/")},
 		},
 		{
-			name: "trailing slash mismatch fails against chi spelling",
-			setup: func(r chi.Router) {
-				r.Get("/v1/trailing/", nopHandler)
-			},
-			reg: []routeEntry{
-				{Method: http.MethodGet, Pattern: "/v1/trailing", Scope: merchantScoped},
-			},
-			wantSubs: []string{"stale route registry entry GET /v1/trailing", "route GET /v1/trailing/ is not classified"},
+			name:  "trailing slash declared as mounted",
+			setup: func(r chi.Router) { r.With(nopMiddleware).Get("/v1/trailing/", nopHandler) },
+			specs: []httproute.RouteSpec{tenantRoute(http.MethodGet, "/v1/trailing/")},
+		},
+		{
+			name:  "merchant permission outside the matrix",
+			setup: func(r chi.Router) { r.Get("/v1/items", nopHandler) },
+			specs: []httproute.RouteSpec{unknownPermission},
+			want:  []string{`route GET /v1/items declares the unknown permission "payments.everything"; use one from the identity permission matrix`},
+		},
+		{
+			name:  "platform route naming a merchant permission",
+			setup: func(r chi.Router) { r.Get("/v1/platform/items", nopHandler) },
+			specs: []httproute.RouteSpec{platformWithMerchantPermission},
+			want:  []string{`route GET /v1/platform/items declares the unknown permission "platform:payments.read"; use one from the identity permission matrix`},
+		},
+		{
+			name:  "publishable permission is a known merchant-route permission",
+			setup: func(r chi.Router) { r.Post("/v1/tokens", nopHandler) },
+			specs: []httproute.RouteSpec{{
+				Method: http.MethodPost, Pattern: "/v1/tokens", TenantScope: httproute.ScopeTenant,
+				Access: httproute.Merchant(string(identitydomain.PermTokensCreate)),
+			}},
+		},
+		{
+			name:  "platform permission on a platform route",
+			setup: func(r chi.Router) { r.Get("/v1/platform/merchants", nopHandler) },
+			specs: []httproute.RouteSpec{{
+				Method: http.MethodGet, Pattern: "/v1/platform/merchants", TenantScope: httproute.ScopePlatform,
+				ScopeReason: testProbeReason, Access: httproute.Platform(string(identitydomain.PermPlatformMerchantsManage)),
+			}},
 		},
 	}
 
@@ -338,38 +208,10 @@ func TestCheckRouteRegistry_ValidationErrors(t *testing.T) {
 			r := chi.NewRouter()
 			tc.setup(r)
 
-			problems, err := checkRouteRegistry(r, tc.reg)
-			if err != nil {
-				t.Fatalf("checkRouteRegistry error: %v", err)
-			}
-			joined := strings.Join(problems, "\n")
-			for _, sub := range tc.wantSubs {
-				if !strings.Contains(joined, sub) {
-					t.Fatalf("problems = %#v, want substring %q", problems, sub)
-				}
+			problems := checkRoutes(t, r, tc.specs...)
+			if !slices.Equal(problems, tc.want) {
+				t.Fatalf("problems:\n%s\nwant:\n%s", strings.Join(problems, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
-	}
-}
-
-func TestCheckRouteRegistry_TrailingSlashAndMiddlewareMatch(t *testing.T) {
-	t.Parallel()
-
-	r := chi.NewRouter()
-	r.Use(nopMiddleware)
-	r.With(nopMiddleware).Get("/v1/trailing/", nopHandler)
-	r.With(nopMiddleware).Get("/v1/payment-intents/{id}", nopHandler)
-
-	reg := []routeEntry{
-		{Method: http.MethodGet, Pattern: "/v1/trailing/", Scope: merchantScoped},
-		{Method: http.MethodGet, Pattern: "/v1/payment-intents/{id}", Scope: merchantScoped},
-	}
-
-	problems, err := checkRouteRegistry(r, reg)
-	if err != nil {
-		t.Fatalf("checkRouteRegistry error: %v", err)
-	}
-	if len(problems) != 0 {
-		t.Fatalf("problems = %#v, want none", problems)
 	}
 }
