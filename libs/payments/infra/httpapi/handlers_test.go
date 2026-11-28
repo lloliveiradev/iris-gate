@@ -135,7 +135,9 @@ type memIdempotencyStore struct {
 
 func idemKey(m uuid.UUID, scope, key string) string { return m.String() + "|" + scope + "|" + key }
 
-func (s *memIdempotencyStore) Reserve(_ context.Context, m uuid.UUID, scope, key string, hash []byte) (*idempotency.Record, error) {
+// memIdempotencyStore ignores leases: these handler tests never let one
+// expire. The lease rules are covered in infra/idempotency and pgstore.
+func (s *memIdempotencyStore) Reserve(_ context.Context, m uuid.UUID, scope, key string, _ uuid.UUID, hash []byte) (*idempotency.Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := idemKey(m, scope, key)
@@ -147,7 +149,7 @@ func (s *memIdempotencyStore) Reserve(_ context.Context, m uuid.UUID, scope, key
 	return nil, nil
 }
 
-func (s *memIdempotencyStore) Complete(_ context.Context, m uuid.UUID, scope, key string, status int, body []byte) error {
+func (s *memIdempotencyStore) Complete(_ context.Context, m uuid.UUID, scope, key string, _ uuid.UUID, status int, body []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec := s.records[idemKey(m, scope, key)]
@@ -155,7 +157,7 @@ func (s *memIdempotencyStore) Complete(_ context.Context, m uuid.UUID, scope, ke
 	return nil
 }
 
-func (s *memIdempotencyStore) Release(_ context.Context, m uuid.UUID, scope, key string) error {
+func (s *memIdempotencyStore) Release(_ context.Context, m uuid.UUID, scope, key string, _ uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := idemKey(m, scope, key)

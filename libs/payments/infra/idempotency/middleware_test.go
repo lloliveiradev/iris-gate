@@ -124,24 +124,56 @@ func authenticateAs(merchantID uuid.UUID) (auth func(http.Handler) http.Handler,
 
 // ---------- in-memory store ----------
 
-// memStore is an in-memory Store. Reserve is atomic under mu, like the
-// Postgres INSERT ... ON CONFLICT. Every call fails on a done context, as a
+// fakeClock is a manual clock for lease ages.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// leasedRecord is a stored record plus the lease that holds it.
+type leasedRecord struct {
+	idempotency.Record
+	lease    uuid.UUID
+	leasedAt time.Time
+}
+
+// memStore is an in-memory Store with the Postgres store's lease rules.
+// Reserve is atomic under mu, like the Postgres INSERT ... ON CONFLICT and
+// the conditional takeover UPDATE. Every call fails on a done context, as a
 // database driver would.
 type memStore struct {
 	mu           sync.Mutex
-	records      map[string]idempotency.Record
+	clock        *fakeClock
+	records      map[string]leasedRecord
 	reserveCalls int
 	reserveErr   error
 	completeErr  error
 }
 
-func newMemStore() *memStore { return &memStore{records: map[string]idempotency.Record{}} }
+func newMemStore() *memStore {
+	return &memStore{
+		clock:   &fakeClock{now: time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)},
+		records: map[string]leasedRecord{},
+	}
+}
 
 func recordKey(merchantID uuid.UUID, scope, key string) string {
 	return merchantID.String() + "|" + scope + "|" + key
 }
 
-func (s *memStore) Reserve(ctx context.Context, merchantID uuid.UUID, scope, key string, requestHash []byte) (*idempotency.Record, error) {
+func (s *memStore) Reserve(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID, requestHash []byte) (*idempotency.Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -152,14 +184,23 @@ func (s *memStore) Reserve(ctx context.Context, merchantID uuid.UUID, scope, key
 		return nil, s.reserveErr
 	}
 	k := recordKey(merchantID, scope, key)
+	now := s.clock.Now()
 	if rec, ok := s.records[k]; ok {
-		return &rec, nil
+		stale := rec.InProgress && bytes.Equal(rec.RequestHash, requestHash) &&
+			!now.Before(rec.leasedAt.Add(idempotency.LeaseTTL))
+		if !stale {
+			out := rec.Record
+			return &out, nil
+		}
 	}
-	s.records[k] = idempotency.Record{RequestHash: bytes.Clone(requestHash), InProgress: true}
+	s.records[k] = leasedRecord{
+		Record: idempotency.Record{RequestHash: bytes.Clone(requestHash), InProgress: true},
+		lease:  lease, leasedAt: now,
+	}
 	return nil, nil
 }
 
-func (s *memStore) Complete(ctx context.Context, merchantID uuid.UUID, scope, key string, status int, body []byte) error {
+func (s *memStore) Complete(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID, status int, body []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -170,7 +211,7 @@ func (s *memStore) Complete(ctx context.Context, merchantID uuid.UUID, scope, ke
 	}
 	k := recordKey(merchantID, scope, key)
 	rec, ok := s.records[k]
-	if !ok || !rec.InProgress {
+	if !ok || !rec.InProgress || rec.lease != lease {
 		return errNoReservation
 	}
 	rec.InProgress, rec.ResponseStatus, rec.ResponseBody = false, status, bytes.Clone(body)
@@ -178,14 +219,14 @@ func (s *memStore) Complete(ctx context.Context, merchantID uuid.UUID, scope, ke
 	return nil
 }
 
-func (s *memStore) Release(ctx context.Context, merchantID uuid.UUID, scope, key string) error {
+func (s *memStore) Release(ctx context.Context, merchantID uuid.UUID, scope, key string, lease uuid.UUID) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := recordKey(merchantID, scope, key)
-	if rec, ok := s.records[k]; ok && rec.InProgress {
+	if rec, ok := s.records[k]; ok && rec.InProgress && rec.lease == lease {
 		delete(s.records, k)
 	}
 	return nil
@@ -203,7 +244,7 @@ func (s *memStore) record(merchantID uuid.UUID) (idempotency.Record, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.records[recordKey(merchantID, testScope, testKey)]
-	return rec, ok
+	return rec.Record, ok
 }
 
 // ---------- handlers ----------
@@ -380,15 +421,15 @@ func requireReplay(t *testing.T, rec *httptest.ResponseRecorder) {
 
 type unreachableStore struct{}
 
-func (unreachableStore) Reserve(context.Context, uuid.UUID, string, string, []byte) (*idempotency.Record, error) {
+func (unreachableStore) Reserve(context.Context, uuid.UUID, string, string, uuid.UUID, []byte) (*idempotency.Record, error) {
 	panic("store must not be reserved without a principal")
 }
 
-func (unreachableStore) Complete(context.Context, uuid.UUID, string, string, int, []byte) error {
+func (unreachableStore) Complete(context.Context, uuid.UUID, string, string, uuid.UUID, int, []byte) error {
 	panic("store must not be completed without a principal")
 }
 
-func (unreachableStore) Release(context.Context, uuid.UUID, string, string) error {
+func (unreachableStore) Release(context.Context, uuid.UUID, string, string, uuid.UUID) error {
 	panic("store must not be released without a principal")
 }
 
@@ -749,5 +790,169 @@ func TestMiddleware_ResponseOverLimit_KeepsKeyReservedAndReturns500(t *testing.T
 	requireProblem(t, h.post(context.Background(), requestBody), http.StatusConflict, inProgressTitle)
 	if n := next.calls.Load(); n != 1 {
 		t.Fatalf("handler calls = %d, want 1", n)
+	}
+}
+
+// ---------- lease takeover ----------
+
+// previousHolderBody is what the first call of a gatedHandler answers, so its
+// response is told apart from the new holder's handlerBody.
+const previousHolderBody = `{"id":"pi_previous_holder"}`
+
+// gatedCalls is how many calls a gatedHandler can hold: the previous holder
+// and the request that takes its lease over.
+const gatedCalls = 2
+
+// gatedHandler holds each call until its own gate opens. Call n (from 1)
+// signals n on entered, waits on gates[n-1], then answers statuses[n-1]: the
+// first call with previousHolderBody, later ones with handlerBody.
+type gatedHandler struct {
+	entered  chan int32
+	gates    [gatedCalls]chan struct{}
+	statuses [gatedCalls]int
+	calls    atomic.Int32
+}
+
+func newGatedHandler(statuses [gatedCalls]int) *gatedHandler {
+	h := &gatedHandler{entered: make(chan int32, gatedCalls), statuses: statuses}
+	for i := range h.gates {
+		h.gates[i] = make(chan struct{})
+	}
+	return h
+}
+
+func (h *gatedHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	n := h.calls.Add(1)
+	if n > gatedCalls {
+		panic("gatedHandler called more often than it has gates")
+	}
+	h.entered <- n
+	<-h.gates[n-1]
+	body := handlerBody
+	if n == 1 {
+		body = previousHolderBody
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(h.statuses[n-1])
+	_, _ = io.WriteString(w, body)
+}
+
+// startGated sends requestBody and returns once its handler call n runs.
+// The returned channel yields the response after gates[n-1] opens.
+func startGated(t *testing.T, h *harness, next *gatedHandler, wantCall int32) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- h.post(context.Background(), requestBody) }()
+	if n := receive(t, next.entered); n != wantCall {
+		t.Fatalf("handler call = %d, want %d", n, wantCall)
+	}
+	return done
+}
+
+func TestMiddleware_ActiveReservation_IsNotTakenOverBeforeLeaseTTL(t *testing.T) {
+	t.Parallel()
+	next := newBlockingHandler()
+	h := newHarness(next)
+
+	finish := startInFlight(t, h, next)
+	h.store.clock.advance(idempotency.LeaseTTL - time.Nanosecond)
+	requireProblem(t, h.post(context.Background(), requestBody), http.StatusConflict, inProgressTitle)
+
+	requireOriginal(t, finish())
+	if n := next.calls.Load(); n != 1 {
+		t.Fatalf("handler calls = %d, want 1", n)
+	}
+}
+
+func TestMiddleware_StaleReservationWithOtherBody_Returns409Conflict(t *testing.T) {
+	t.Parallel()
+	next := newBlockingHandler()
+	h := newHarness(next)
+
+	finish := startInFlight(t, h, next)
+	h.store.clock.advance(idempotency.LeaseTTL)
+	requireProblem(t, h.post(context.Background(), otherBody), http.StatusConflict, conflictTitle)
+
+	requireOriginal(t, finish())
+	if n := next.calls.Load(); n != 1 {
+		t.Fatalf("handler calls = %d, want 1", n)
+	}
+}
+
+// TestMiddleware_StaleReservation_IsTakenOverAndFencesPreviousHolder parks a
+// previous holder in its handler past LeaseTTL, lets a retry take the lease
+// over and park too, then lets the previous holder settle first. Whether it
+// succeeded (Complete) or failed (Release), it must leave the new holder's
+// reservation alone, and the new holder's response is the one stored.
+func TestMiddleware_StaleReservation_IsTakenOverAndFencesPreviousHolder(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		previousStatus int
+	}{
+		{name: "previous holder succeeds: its Complete is fenced", previousStatus: http.StatusCreated},
+		{name: "previous holder fails: its Release is fenced", previousStatus: http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			next := newGatedHandler([gatedCalls]int{tc.previousStatus, http.StatusCreated})
+			h := newHarness(next)
+
+			previous := startGated(t, h, next, 1)
+			h.store.clock.advance(idempotency.LeaseTTL)
+			current := startGated(t, h, next, 2)
+
+			close(next.gates[0])
+			if rec := receive(t, previous); rec.Code != tc.previousStatus || rec.Body.String() != previousHolderBody {
+				t.Fatalf("previous holder = %d %q, want its own %d %q", rec.Code, rec.Body.String(), tc.previousStatus, previousHolderBody)
+			}
+			if rec, ok := h.store.record(h.merchant); !ok || !rec.InProgress || rec.ResponseStatus != 0 {
+				t.Fatalf("record after the previous holder settled = %+v (found %v), want the new holder's reservation", rec, ok)
+			}
+			requireProblem(t, h.post(context.Background(), requestBody), http.StatusConflict, inProgressTitle)
+
+			close(next.gates[1])
+			requireOriginal(t, receive(t, current))
+			requireReplay(t, h.post(context.Background(), requestBody))
+			if n := next.calls.Load(); n != gatedCalls {
+				t.Fatalf("handler calls = %d, want %d", n, gatedCalls)
+			}
+		})
+	}
+}
+
+func TestMiddleware_CompletedRecord_IsNeverTakenOver(t *testing.T) {
+	t.Parallel()
+	next := &countingHandler{status: http.StatusCreated}
+	h := newHarness(next)
+
+	requireOriginal(t, h.post(context.Background(), requestBody))
+	h.store.clock.advance(2 * idempotency.LeaseTTL)
+	requireReplay(t, h.post(context.Background(), requestBody))
+	if n := next.calls.Load(); n != 1 {
+		t.Fatalf("handler calls = %d, want 1", n)
+	}
+}
+
+// TestMiddleware_CompleteFails_RetryAfterLeaseTTL_RunsHandlerAgain pins the
+// trade-off of the lease: a reservation whose Complete failed blocks retries
+// only until LeaseTTL, after which a retry runs the handler again.
+func TestMiddleware_CompleteFails_RetryAfterLeaseTTL_RunsHandlerAgain(t *testing.T) {
+	t.Parallel()
+	next := &countingHandler{status: http.StatusCreated}
+	h := newHarness(next)
+	h.store.completeErr = errStoreDown
+
+	requireOriginal(t, h.post(context.Background(), requestBody))
+	h.store.mu.Lock()
+	h.store.completeErr = nil
+	h.store.mu.Unlock()
+	h.store.clock.advance(idempotency.LeaseTTL)
+
+	requireOriginal(t, h.post(context.Background(), requestBody))
+	requireReplay(t, h.post(context.Background(), requestBody))
+	if n := next.calls.Load(); n != 2 {
+		t.Fatalf("handler calls = %d, want 2", n)
 	}
 }
