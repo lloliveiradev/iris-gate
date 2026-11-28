@@ -290,8 +290,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccessToken'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /v1/auth/switch-merchant:
     post:
