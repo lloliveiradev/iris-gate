@@ -71,13 +71,74 @@ func TestRefresh_S2_ParallelRefreshesShareOneRotation(t *testing.T) {
 	results := refreshInParallel(t, rig, s1.RefreshToken, func() {
 		// Every caller has started; keep the first rotation open a moment so
 		// the others join it, then let it commit.
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 		close(release)
 	})
 
 	requireConverged(t, results)
 	if n := rig.store.rowCount(); n != 2 {
 		t.Errorf("%d refresh tokens stored, want T1 and one T2", n)
+	}
+	// One transaction: every caller joined the single flight. A second one
+	// would mean a caller got T2 from the grace cache instead, which hides a
+	// broken single flight in this process.
+	if n := rig.store.transactionCount(); n != 1 {
+		t.Errorf("%d store transactions, want 1", n)
+	}
+	rig.requireFamilyIntact(s1)
+}
+
+// TestRefresh_LeaderCancelDoesNotFailTheFlight checks that the caller that
+// started a rotation can go away: it returns at once, a caller that joined
+// the flight still gets the successor, and the committed rotation still
+// reaches the grace cache.
+func TestRefresh_LeaderCancelDoesNotFailTheFlight(t *testing.T) {
+	rig := newSessionRig(t)
+	s1 := rig.signIn()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var holdFirst sync.Once
+	rig.store.inTx = func() {
+		holdFirst.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := rig.refresh.Execute(leaderCtx, application.RefreshSessionInput{RefreshToken: s1.RefreshToken})
+		leaderErr <- err
+	}()
+	<-entered
+
+	waiter := make(chan refreshResult, 1)
+	go func() {
+		s, err := rig.refreshWith(s1.RefreshToken)
+		waiter <- refreshResult{session: s, err: err}
+	}()
+	// Let the waiter join the flight that is held open.
+	time.Sleep(20 * time.Millisecond)
+
+	cancelLeader()
+	if err := <-leaderErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err = %v, want context.Canceled", err)
+	}
+	close(release)
+
+	got := <-waiter
+	if got.err != nil {
+		t.Fatalf("waiter err = %v, want the successor", got.err)
+	}
+	if got.session.RefreshToken == s1.RefreshToken || got.session.SessionID != s1.SessionID {
+		t.Fatalf("waiter session = %v, want the successor of %v", got.session, s1)
+	}
+	t1, _ := rig.store.byHash(application.HashRefreshToken(s1.RefreshToken))
+	cached, ok := rig.cache.Get(t1.ID, rig.clock.Now())
+	if !ok || cached.RefreshToken != got.session.RefreshToken {
+		t.Fatalf("grace cache = %v, %v; want the committed successor", cached, ok)
 	}
 	rig.requireFamilyIntact(s1)
 }

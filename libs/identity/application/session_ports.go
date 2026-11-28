@@ -70,8 +70,9 @@ type RefreshTokenFamilyRevoker interface {
 // transaction.
 type RefreshTokenRotationStore interface {
 	RefreshTokenCreator
-	// GetByTokenHashForUpdate loads the token and locks its row until the
-	// transaction ends (SELECT ... FOR UPDATE). It returns
+	// GetByTokenHashForUpdate loads the token and, until the transaction
+	// ends, locks its session against concurrent revocation of the family or
+	// the user, then its row (SELECT ... FOR UPDATE). It returns
 	// domain.ErrRefreshTokenNotFound when no token has the hash.
 	GetByTokenHashForUpdate(ctx context.Context, tokenHash string) (domain.RefreshToken, error)
 	// MarkRotated records t.ReplacedBy and t.RotatedAt on a token that was
@@ -102,8 +103,9 @@ type SessionTransactor interface {
 // by the id of the rotated token. The plaintext refresh token it holds is
 // never written to the database or logs.
 type RefreshGraceCache interface {
-	// Put keeps s until expiresAt.
-	Put(rotatedTokenID uuid.UUID, s SessionTokens, expiresAt time.Time)
+	// Put keeps s until expiresAt. now is the caller's clock; the cache reads
+	// none, and uses it to drop entries that have expired.
+	Put(rotatedTokenID uuid.UUID, s SessionTokens, expiresAt, now time.Time)
 	// Get returns the entry while now is not after its expiry, matching
 	// domain.RefreshToken.State, which keeps a token in grace up to and
 	// including the end of the window.

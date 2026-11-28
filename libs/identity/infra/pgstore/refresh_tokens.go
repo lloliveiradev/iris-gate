@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
@@ -42,9 +43,30 @@ func (r *RefreshTokensRepo) GetByTokenHash(ctx context.Context, tokenHash string
 }
 
 // GetByTokenHashForUpdate loads a refresh token by the hash of the token and
-// locks its row until the caller's transaction ends, so two refreshes of the
-// same token run one after the other (ADR-0005). Call it on a transaction.
+// locks, until the caller's transaction ends, its session (the user lock
+// shared, the family lock exclusive) and then its row, so two refreshes of
+// the same token run one after the other (ADR-0005) and no revocation of the
+// family or the user runs between the read and the commit. It must run on a
+// pgx.Tx; any other db answers errSessionLockNeedsTx.
 func (r *RefreshTokensRepo) GetByTokenHashForUpdate(ctx context.Context, tokenHash string) (domain.RefreshToken, error) {
+	tx, ok := r.db.(pgx.Tx)
+	if !ok {
+		return domain.RefreshToken{}, errSessionLockNeedsTx
+	}
+	// user_id and family_id never change, so the unlocked read names the
+	// right locks; the locked read below sees every commit made before them.
+	const owner = `SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = $1`
+	var userID, familyID uuid.UUID
+	err := tx.QueryRow(ctx, owner, tokenHash).Scan(&userID, &familyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.RefreshToken{}, domain.ErrRefreshTokenNotFound
+	}
+	if err != nil {
+		return domain.RefreshToken{}, fmt.Errorf("find refresh token session: %w", err)
+	}
+	if err := lockFamily(ctx, tx, userID, familyID); err != nil {
+		return domain.RefreshToken{}, err
+	}
 	const q = `SELECT ` + refreshTokenColumns + ` FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE`
 	return r.get(ctx, q, tokenHash)
 }
@@ -69,24 +91,97 @@ func (r *RefreshTokensRepo) MarkRotated(ctx context.Context, t domain.RefreshTok
 }
 
 // RevokeFamily revokes every unrevoked token of the user's family. Tokens
-// already revoked keep their revoked_at.
+// already revoked keep their revoked_at. It takes the family's session locks
+// first, so it waits for a rotation in flight and then revokes its successor
+// too. On a pool it runs in its own transaction; on a pgx.Tx, inside it.
 func (r *RefreshTokensRepo) RevokeFamily(ctx context.Context, userID, familyID uuid.UUID, at time.Time) error {
 	const q = `UPDATE refresh_tokens SET revoked_at = $3
 		WHERE family_id = $2 AND user_id = $1 AND revoked_at IS NULL`
-	if _, err := r.db.Exec(ctx, q, userID, familyID, at); err != nil {
+	err := r.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockFamily(ctx, tx, userID, familyID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, q, userID, familyID, at)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("revoke refresh token family: %w", err)
 	}
 	return nil
 }
 
 // RevokeAllByUser revokes every unrevoked token of every family of the user,
-// ending all the user's sessions (password change and reset, task 08.7).
+// ending all the user's sessions (password change and reset, task 08.7). It
+// takes the user lock exclusively first, so it waits for every rotation of
+// the user in flight and then revokes their successors too.
 func (r *RefreshTokensRepo) RevokeAllByUser(ctx context.Context, userID uuid.UUID, at time.Time) error {
 	const q = `UPDATE refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`
-	if _, err := r.db.Exec(ctx, q, userID, at); err != nil {
+	err := r.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockExclusiveSQL, advisoryLockKey(userLockNamespace, userID)); err != nil {
+			return fmt.Errorf("lock user sessions: %w", err)
+		}
+		_, err := tx.Exec(ctx, q, userID, at)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("revoke refresh tokens of user: %w", err)
 	}
 	return nil
+}
+
+// Session locks. Every mutation of a refresh-token session takes, in this
+// order and until its transaction ends: the user lock (shared to change one
+// family, exclusive to change every family of the user), then the family lock
+// (exclusive), then row locks. Under READ COMMITTED an UPDATE does not see a
+// row inserted by a transaction it waited for, so without these locks a
+// revocation racing a rotation would leave the successor alive; and with one
+// fixed order two mutations never wait on each other in a cycle (no 40P01).
+const (
+	userLockNamespace   = "identity.refresh_tokens.user"
+	familyLockNamespace = "identity.refresh_tokens.family"
+	lockSharedSQL       = `SELECT pg_advisory_xact_lock_shared($1)`
+	lockExclusiveSQL    = `SELECT pg_advisory_xact_lock($1)`
+)
+
+// errSessionLockNeedsTx answers a session lock asked outside a transaction,
+// where a transaction-scoped advisory lock would be released at once.
+var errSessionLockNeedsTx = errors.New("refresh token session lock needs a transaction")
+
+// advisoryLockKey is the bigint key of a session lock: the first 8 bytes, big
+// endian, of SHA-256("<namespace>:<id>"). It is the same in every process and
+// release; the namespace keeps a user and a family with equal ids apart, and a
+// collision only makes two unrelated sessions wait for each other.
+func advisoryLockKey(namespace string, id uuid.UUID) int64 {
+	sum := sha256.Sum256([]byte(namespace + ":" + id.String()))
+	var key int64
+	for _, b := range sum[:8] {
+		key = key<<8 | int64(b)
+	}
+	return key
+}
+
+// lockFamily takes the user lock shared, then the family lock exclusive.
+func lockFamily(ctx context.Context, tx pgx.Tx, userID, familyID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, lockSharedSQL, advisoryLockKey(userLockNamespace, userID)); err != nil {
+		return fmt.Errorf("lock user sessions: %w", err)
+	}
+	if _, err := tx.Exec(ctx, lockExclusiveSQL, advisoryLockKey(familyLockNamespace, familyID)); err != nil {
+		return fmt.Errorf("lock refresh token family: %w", err)
+	}
+	return nil
+}
+
+// inTx runs fn on the caller's transaction, or on a new one when the repo was
+// built on a pool.
+func (r *RefreshTokensRepo) inTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	switch db := r.db.(type) {
+	case pgx.Tx:
+		return fn(db)
+	case TxBeginner:
+		return pgx.BeginFunc(ctx, db, fn)
+	default:
+		return errSessionLockNeedsTx
+	}
 }
 
 func (r *RefreshTokensRepo) get(ctx context.Context, q, tokenHash string) (domain.RefreshToken, error) {

@@ -112,6 +112,40 @@ func TestMigration0008_BackfillsBeforeRequiringKindAndName(t *testing.T) {
 	}
 }
 
+// TestMigration0011_BackfillsAuthTimeBeforeRequiringIt checks that existing
+// refresh tokens get auth_time = created_at before the column becomes NOT
+// NULL, that a platform row may not carry a merchant, and that the migration
+// only adds: no grant, no deleted row, no dropped column.
+func TestMigration0011_BackfillsAuthTimeBeforeRequiringIt(t *testing.T) {
+	t.Parallel()
+	sql := strings.Join(statements(readMigration(t, migration0011)), "\n")
+
+	const (
+		backfill = "UPDATE refresh_tokens SET auth_time = created_at WHERE auth_time IS NULL;"
+		required = "ALTER TABLE refresh_tokens ALTER COLUMN auth_time SET NOT NULL;"
+	)
+	for _, want := range []string{
+		"ADD COLUMN merchant_id UUID REFERENCES merchants (id),",
+		"ADD COLUMN auth_time   TIMESTAMPTZ,",
+		"CHECK (audience = 'iris-dashboard' OR merchant_id IS NULL);",
+		backfill,
+		required,
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("migration lacks %q", want)
+		}
+	}
+	if strings.Index(sql, backfill) > strings.Index(sql, required) {
+		t.Error("existing rows must be backfilled before auth_time becomes NOT NULL")
+	}
+	if strings.Contains(sql, "GRANT ") {
+		t.Error("0011 must not grant any privilege")
+	}
+	if strings.Contains(sql, "DELETE FROM") || strings.Contains(sql, "DROP COLUMN") {
+		t.Error("0011 must not delete rows or drop columns")
+	}
+}
+
 // TestMigration0009_MakesAuditEventsAppendOnly checks that the migration that
 // creates audit_events revokes UPDATE and DELETE from the service roles and
 // grants nothing back.

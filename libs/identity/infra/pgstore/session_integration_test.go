@@ -340,6 +340,80 @@ func TestIntegration_RefreshTokens_RevokeFamilyAndAllByUser(t *testing.T) {
 	}
 }
 
+// TestIntegration_RefreshTokens_RevocationWaitsForRotation checks the session
+// locks: a revocation that starts while a rotation of T1 is open waits for it
+// and then revokes the successor T2 too, which a bare READ COMMITTED UPDATE
+// would miss.
+func TestIntegration_RefreshTokens_RevocationWaitsForRotation(t *testing.T) {
+	tests := []struct {
+		name   string
+		revoke func(ctx context.Context, repo *pgstore.RefreshTokensRepo, rt domain.RefreshToken, at time.Time) error
+	}{
+		{
+			name: "family",
+			revoke: func(ctx context.Context, repo *pgstore.RefreshTokensRepo, rt domain.RefreshToken, at time.Time) error {
+				return repo.RevokeFamily(ctx, rt.UserID, rt.FamilyID, at)
+			},
+		},
+		{
+			name: "user",
+			revoke: func(ctx context.Context, repo *pgstore.RefreshTokensRepo, rt domain.RefreshToken, at time.Time) error {
+				return repo.RevokeAllByUser(ctx, rt.UserID, at)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testContext(t)
+			pool := newRepositoryPool(ctx, t)
+			user, merchant := createUser(ctx, t, pool), createMerchant(ctx, t, pool)
+			current := newStoredRefreshToken(ctx, t, pool, user.ID, uuid.New(), merchant.ID)
+
+			rotation, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = rotation.Rollback(ctx) }()
+			repo := pgstore.NewRefreshTokensRepo(rotation)
+			locked, err := repo.GetByTokenHashForUpdate(ctx, current.TokenHash)
+			if err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+
+			revokedAt := testNow().Add(time.Minute)
+			done := make(chan error, 1)
+			go func() { done <- tt.revoke(ctx, pgstore.NewRefreshTokensRepo(pool), current, revokedAt) }()
+			select {
+			case err := <-done:
+				t.Fatalf("revocation ran while the rotation held the session (err = %v)", err)
+			case <-time.After(lockWait):
+			}
+
+			now := testNow()
+			next, err := locked.Rotate(uuid.New(), uniqueTokenHash(), now.Add(refreshTokenTTL), now)
+			if err != nil {
+				t.Fatalf("Rotate: %v", err)
+			}
+			if err := repo.Create(ctx, next); err != nil {
+				t.Fatalf("create successor: %v", err)
+			}
+			if err := repo.MarkRotated(ctx, locked); err != nil {
+				t.Fatalf("MarkRotated: %v", err)
+			}
+			if err := rotation.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+
+			if got := loadRefreshToken(ctx, t, pool, next.TokenHash); got.RevokedAt == nil {
+				t.Fatal("the successor committed during the revocation is still alive")
+			}
+		})
+	}
+}
+
 func TestIntegration_RefreshTokens_PlatformSessionHasNoMerchant(t *testing.T) {
 	ctx := testContext(t)
 	pool := newRepositoryPool(ctx, t)

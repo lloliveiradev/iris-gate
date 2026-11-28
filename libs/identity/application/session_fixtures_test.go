@@ -82,6 +82,10 @@ func (s *fakeSessionStore) InSessionTx(ctx context.Context, fn func(context.Cont
 	if s.inTx != nil {
 		s.inTx()
 	}
+	// A canceled context aborts the transaction, as it does in pgx.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	work := &fakeTxTokens{rows: maps.Clone(s.rows), failRead: s.failRead}
 	err := fn(ctx, application.SessionTx{
 		RefreshTokens: work,
@@ -140,6 +144,12 @@ func (s *fakeSessionStore) byHash(hash string) (domain.RefreshToken, bool) {
 		}
 	}
 	return domain.RefreshToken{}, false
+}
+
+func (s *fakeSessionStore) transactionCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.transactions
 }
 
 func (s *fakeSessionStore) rowCount() int {
@@ -365,7 +375,7 @@ func newFakeGraceCache() *fakeGraceCache {
 	return &fakeGraceCache{entries: make(map[uuid.UUID]graceEntry)}
 }
 
-func (c *fakeGraceCache) Put(id uuid.UUID, s application.SessionTokens, expiresAt time.Time) {
+func (c *fakeGraceCache) Put(id uuid.UUID, s application.SessionTokens, expiresAt, _ time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries[id] = graceEntry{session: s, expiresAt: expiresAt}

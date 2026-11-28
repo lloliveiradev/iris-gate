@@ -205,6 +205,16 @@ func TestLogin_RefusesWithoutOpeningASession(t *testing.T) {
 			want: domain.ErrValidation,
 		},
 	}
+	// Every credentials refusal reads exactly like a wrong password, so not
+	// even a printed error tells an account state apart.
+	_, err := newSessionRig(t).login.Execute(context.Background(), application.LoginInput{
+		Email: fixtureLoginEmail, Password: fakeWrongPassword, Audience: domain.AudienceDashboard,
+	})
+	if !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("wrong password err = %v, want ErrInvalidCredentials", err)
+	}
+	wantMessage := err.Error()
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rig := newSessionRig(t)
@@ -214,6 +224,9 @@ func TestLogin_RefusesWithoutOpeningASession(t *testing.T) {
 			_, err := rig.login.Execute(context.Background(), tt.in)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			if errors.Is(tt.want, domain.ErrInvalidCredentials) && err.Error() != wantMessage {
+				t.Errorf("message = %q, want %q as for a wrong password", err, wantMessage)
 			}
 			if n := rig.store.rowCount(); n != 0 {
 				t.Errorf("%d refresh tokens stored, want 0", n)

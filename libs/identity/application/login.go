@@ -17,9 +17,11 @@ import (
 // protects nothing and is not a credential.
 const timingParitySecret = "iris-gate-login-timing-parity"
 
-// reasonEmailOrPassword is the one reason for an unknown email, a user with no
-// password and a wrong password, so not even the wrapped message tells them
-// apart.
+// reasonEmailOrPassword is the one reason of every login refusal: unknown
+// email, no password, wrong password, and a right password on a user,
+// membership, merchant or staff record that may not hold the session. Not
+// even the wrapped message tells them apart, so a log or a caller printing
+// the error cannot enumerate accounts.
 const reasonEmailOrPassword = "email or password mismatch"
 
 // LoginInput is a sign-in attempt.
@@ -90,7 +92,7 @@ func (uc *LoginUseCase) Execute(ctx context.Context, in LoginInput) (SessionToke
 	}
 	merchantID, role, err := uc.scope(ctx, user.ID, in)
 	if errors.Is(err, errSessionNotAllowed) {
-		return SessionTokens{}, fmt.Errorf("%w: %w", domain.ErrInvalidCredentials, err)
+		return SessionTokens{}, rejectCredentials(reasonEmailOrPassword)
 	}
 	if err != nil {
 		return SessionTokens{}, err
@@ -118,7 +120,7 @@ func (uc *LoginUseCase) authenticate(ctx context.Context, email, password string
 		return domain.User{}, rejectCredentials(reasonEmailOrPassword)
 	}
 	if err := requireSessionUser(user); err != nil {
-		return domain.User{}, fmt.Errorf("%w: %w", domain.ErrInvalidCredentials, err)
+		return domain.User{}, rejectCredentials(reasonEmailOrPassword)
 	}
 	return user, nil
 }

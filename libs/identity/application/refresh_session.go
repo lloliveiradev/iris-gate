@@ -17,6 +17,11 @@ import (
 // (ADR-0005, section 3).
 const EventRefreshTokenReused = "refresh_token_reused"
 
+// refreshFlightTimeout bounds a shared rotation once no caller's context does.
+// It matches the API request timeout, so a stuck database still frees the
+// single-flight key.
+const refreshFlightTimeout = 30 * time.Second
+
 // RefreshSessionInput is the refresh token the client presents.
 type RefreshSessionInput struct {
 	RefreshToken string
@@ -77,14 +82,21 @@ func NewRefreshSessionUseCase(deps RefreshSessionDeps) (*RefreshSessionUseCase, 
 // domain.ErrSessionRevoked (family revoked), domain.ErrConcurrentRefresh
 // (retryable), or a wrapped infrastructure error.
 //
-// The caller that starts a rotation runs it with its own context; callers that
-// join it wait for that result or for their own context to end.
+// The shared rotation runs on a context detached from every caller and
+// bounded by refreshFlightTimeout, so the caller that started it can go away
+// without failing the callers that joined it or cutting a commit and its
+// grace-cache entry short. Each caller waits for the result or for its own
+// context to end.
 func (uc *RefreshSessionUseCase) Execute(ctx context.Context, in RefreshSessionInput) (SessionTokens, error) {
 	if in.RefreshToken == "" {
 		return SessionTokens{}, fmt.Errorf("%w: empty token", domain.ErrRefreshTokenInvalid)
 	}
 	hash := HashRefreshToken(in.RefreshToken)
-	results := uc.flight.DoChan(hash, func() (any, error) { return uc.refresh(ctx, hash) })
+	results := uc.flight.DoChan(hash, func() (any, error) {
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshFlightTimeout)
+		defer cancel()
+		return uc.refresh(flightCtx, hash)
+	})
 	select {
 	case <-ctx.Done():
 		return SessionTokens{}, fmt.Errorf("refresh session: %w", ctx.Err())
@@ -107,6 +119,9 @@ type refreshVerdict struct {
 	state   domain.RefreshTokenState
 	refusal error
 	rotated SessionTokens
+	// decidedAt is the instant state was classified at; settle reads the
+	// grace cache at that same instant.
+	decidedAt time.Time
 }
 
 func (uc *RefreshSessionUseCase) refresh(ctx context.Context, hash string) (SessionTokens, error) {
@@ -132,7 +147,7 @@ func (uc *RefreshSessionUseCase) decide(ctx context.Context, tx SessionTx, hash 
 		return refreshVerdict{}, fmt.Errorf("lock refresh token: %w", err)
 	}
 	now := uc.deps.Clock.Now()
-	verdict := refreshVerdict{token: token, state: token.State(now, uc.deps.GraceWindow)}
+	verdict := refreshVerdict{token: token, state: token.State(now, uc.deps.GraceWindow), decidedAt: now}
 
 	switch verdict.state {
 	case domain.RefreshTokenExpired:
@@ -171,13 +186,17 @@ func (uc *RefreshSessionUseCase) sessionRole(ctx context.Context, tx SessionTx, 
 	if err := requireSessionUser(user); err != nil {
 		return "", err
 	}
-	if token.Audience == domain.AudiencePlatform {
+	switch token.Audience {
+	case domain.AudiencePlatform:
 		return platformSessionRole(ctx, tx.Staff, token.UserID)
+	case domain.AudienceDashboard:
+		if token.MerchantID == uuid.Nil {
+			return "", sessionNotAllowed("dashboard session without a merchant")
+		}
+		return merchantSessionRole(ctx, tx.Memberships, tx.Merchants, token.MerchantID, token.UserID)
+	default:
+		return "", sessionNotAllowed("unknown audience")
 	}
-	if token.MerchantID == uuid.Nil {
-		return "", sessionNotAllowed("dashboard session without a merchant")
-	}
-	return merchantSessionRole(ctx, tx.Memberships, tx.Merchants, token.MerchantID, token.UserID)
 }
 
 // rotate writes the successor and marks token rotated. The access token keeps
@@ -247,13 +266,13 @@ func (uc *RefreshSessionUseCase) settle(ctx context.Context, v refreshVerdict) (
 		return SessionTokens{}, v.refusal
 	}
 	if v.state == domain.RefreshTokenInGrace {
-		cached, ok := uc.deps.Cache.Get(v.token.ID, uc.deps.Clock.Now())
+		cached, ok := uc.deps.Cache.Get(v.token.ID, v.decidedAt)
 		if !ok {
 			return SessionTokens{}, domain.ErrConcurrentRefresh
 		}
 		return cached, nil
 	}
-	uc.deps.Cache.Put(v.token.ID, v.rotated, v.token.RotatedAt.Add(uc.deps.GraceWindow))
+	uc.deps.Cache.Put(v.token.ID, v.rotated, v.token.RotatedAt.Add(uc.deps.GraceWindow), v.decidedAt)
 	return v.rotated, nil
 }
 
