@@ -84,14 +84,14 @@ Compose names the project `ig`. Containers are `ig-postgres`, `ig-kafka`, `ig-ka
 | API          | `8080`                                         | host process, not Compose                        |
 | dashboard    | `3000`                                         | host process, not Compose                        |
 
-Open the dashboard at [http://localhost:3000/en](http://localhost:3000/en). Create a merchant and an API key with the operator CLI, then sign in with that `irk_` token:
+Open the dashboard at [http://localhost:3000/en](http://localhost:3000/en). Create an active merchant and an API key with the operator CLI, then sign in with that `irk_` token:
 
 ```bash
-make irisctl ARGS="create-merchant --legal-name 'Acme Pagamentos LTDA' --document 12345678000100 --contact-email ops@acme.example.com"
+make irisctl ARGS="create-merchant --legal-name 'Acme Pagamentos LTDA' --document 12345678000100 --contact-email ops@acme.example.com --active"
 make irisctl ARGS="issue-api-key --merchant-id <merchant id from the previous output>"
 ```
 
-`issue-api-key` prints the secret once, on stdout. Copy it then; it is not stored. `make irisctl ARGS="revoke-api-key --id <key id>"` revokes a key. The API has no HTTP routes for these tasks.
+`--active` is for local/dev onboarding; without it, new merchants start `pending` and payment routes return `403 merchant_not_active`. `issue-api-key` prints the secret once, on stdout. Copy it then; it is not stored. `make irisctl ARGS="revoke-api-key --id <key id>"` revokes a key. The API has no HTTP routes for these tasks.
 
 ### Calls worth trying
 

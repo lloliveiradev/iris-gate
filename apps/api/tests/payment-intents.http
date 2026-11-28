@@ -17,12 +17,14 @@
 ### Idempotent-Replay header is set on cached responses.
 ### Cross-tenant access yields 404 (tenant isolation silently masks).
 ###
-### Prerequisite: create the bearer with irisctl (there is no identity HTTP
-### bootstrap). From the repo root:
+### Prerequisite: create an active merchant and bearer with irisctl (there is
+### no identity HTTP bootstrap). From the repo root:
 ###
-###   make irisctl ARGS="create-merchant --legal-name 'Acme' --document 12345678000100 --contact-email ops@acme.example.com"
+###   make irisctl ARGS="create-merchant --legal-name 'Acme' --document 12345678000100 --contact-email ops@acme.example.com --active"
 ###   make irisctl ARGS="issue-api-key --merchant-id <merchant id>"
 ###
+### `--active` is for local/dev onboarding; without it, new merchants start
+### pending and payment routes return 403 `merchant_not_active`.
 ### `issue-api-key` prints the secret once. Paste it into @api_key_token.
 ### =============================================================
 

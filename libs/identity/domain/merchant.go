@@ -81,3 +81,15 @@ func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time)
 		UpdatedAt:    now,
 	}, nil
 }
+
+// Approve moves a pending merchant to active and records when it was approved.
+// Any other status yields ErrInvalidStatusTransition.
+func (m *Merchant) Approve(at time.Time) error {
+	if m.Status != MerchantPending {
+		return fmt.Errorf("%w: cannot approve from %s", ErrInvalidStatusTransition, m.Status)
+	}
+	m.Status = MerchantActive
+	m.ApprovedAt = &at
+	m.UpdatedAt = at
+	return nil
+}

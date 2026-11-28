@@ -7,6 +7,9 @@ import "errors"
 var (
 	// ErrValidation is returned when an input breaks a domain rule.
 	ErrValidation = errors.New("validation")
+	// ErrInvalidStatusTransition is returned when a status transition is not
+	// allowed from the entity's current status.
+	ErrInvalidStatusTransition = errors.New("invalid status transition")
 
 	// ErrMerchantNotFound is returned when no merchant matches the lookup.
 	ErrMerchantNotFound = errors.New("merchant not found")
