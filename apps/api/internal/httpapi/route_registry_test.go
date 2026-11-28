@@ -13,6 +13,7 @@ import (
 	"github.com/iris-gate/iris-gate/apps/api/internal/httpapi"
 	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/tokens"
 	paymentsapp "github.com/iris-gate/iris-gate/libs/payments/application"
 	paymentshttp "github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
 	"github.com/iris-gate/iris-gate/libs/shared/httproute"
@@ -39,10 +40,15 @@ func nopMiddleware(next http.Handler) http.Handler {
 func nopHandler(http.ResponseWriter, *http.Request) {}
 
 // fullMounters wires every dependency a route needs to be mounted, behind
-// guard. The use cases are empty: tests that use it never reach a handler.
+// guard. The use cases are empty: tests that use it never reach a protected
+// handler. The JWKS has no key and answers an empty set.
 func fullMounters(guard httproute.Guard) httpapi.Mounters {
 	return httpapi.Mounters{
-		Identity: identityhttp.Deps{RequireAccess: guard},
+		Identity: identityhttp.Deps{
+			RequireAccess:  guard,
+			JWKS:           &tokens.KeySet{},
+			Reauthenticate: &identityapp.ReauthenticateUseCase{},
+		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: &paymentsapp.CreatePaymentIntentUseCase{},
 			AuthorizePayment:    &paymentsapp.AuthorizePaymentUseCase{},
@@ -197,7 +203,23 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				m.Identity = identityhttp.Deps{}
 				return m
 			}(),
-			missing: []string{"GET /v1/me"},
+			missing: []string{"GET /v1/me", "GET /.well-known/jwks.json", "POST /v1/auth/reauthenticate"},
+		},
+		"jwks not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.JWKS = nil
+				return m
+			}(),
+			missing: []string{"GET /.well-known/jwks.json"},
+		},
+		"reauthenticate not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.Reauthenticate = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/reauthenticate"},
 		},
 		"payments repository not wired": {
 			mounters: func() httpapi.Mounters {

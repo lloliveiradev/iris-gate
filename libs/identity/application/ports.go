@@ -99,7 +99,9 @@ type AccessTokenClaims struct {
 	UserID uuid.UUID
 	// MerchantID is uuid.Nil for a platform token.
 	MerchantID uuid.UUID
-	AuthTime   time.Time
+	// SessionID is the sid claim: the sign-in session the token belongs to.
+	SessionID string
+	AuthTime  time.Time
 }
 
 // TokenVerifier verifies access tokens (EdDSA JWTs in production). Verify
@@ -108,6 +110,30 @@ type AccessTokenClaims struct {
 // trusted.
 type TokenVerifier interface {
 	Verify(token string, audience domain.Audience) (AccessTokenClaims, error)
+}
+
+// AccessTokenRequest is what a new access token says about its user.
+type AccessTokenRequest struct {
+	UserID   uuid.UUID
+	Audience domain.Audience
+	// MerchantID is uuid.Nil for a platform token.
+	MerchantID uuid.UUID
+	// Role is the membership role (dashboard) or the platform role. It is
+	// informative only: authentication resolves permissions from the database.
+	Role      string
+	SessionID string
+	AuthTime  time.Time
+}
+
+// IssuedAccessToken is a signed access token and how long it lives.
+type IssuedAccessToken struct {
+	Token     string
+	ExpiresIn time.Duration
+}
+
+// AccessTokenIssuer signs access tokens (EdDSA JWTs in production).
+type AccessTokenIssuer interface {
+	Issue(req AccessTokenRequest) (IssuedAccessToken, error)
 }
 
 // Hasher hashes and verifies secrets (Argon2id in production).

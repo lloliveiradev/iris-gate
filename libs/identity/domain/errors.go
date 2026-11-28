@@ -27,6 +27,12 @@ var (
 	// trusted, or whose user, membership or staff record no longer stands.
 	ErrAccessTokenInvalid = errors.New("access token invalid")
 
+	// ErrInvalidCredentials is returned when a password does not prove the
+	// user: a wrong password, a user with no password, or a user who may not
+	// sign in (disabled or gone). The cases share one error so a caller cannot
+	// tell them apart.
+	ErrInvalidCredentials = errors.New("invalid credentials")
+
 	// ErrUserNotFound is returned when no user matches the lookup.
 	ErrUserNotFound = errors.New("user not found")
 	// ErrUserEmailExists is returned when a user with the same email exists.

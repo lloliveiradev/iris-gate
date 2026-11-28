@@ -13,6 +13,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	contracts "github.com/iris-gate/iris-gate/libs/contracts/generated/go/identity"
+	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
@@ -30,7 +31,7 @@ var RouteMe = httproute.RouteSpec{
 // Routes returns the declaration of every route Mount registers. apps/api
 // collects it into the route registry.
 func Routes() []httproute.RouteSpec {
-	return []httproute.RouteSpec{RouteMe}
+	return []httproute.RouteSpec{RouteMe, RouteJWKS, RouteReauthenticate}
 }
 
 // Deps groups what the handlers consume. Merchant and API key management are
@@ -39,6 +40,15 @@ type Deps struct {
 	// RequireAccess builds the access middleware of a route from its
 	// declaration (Authenticator.RequireAccess in production).
 	RequireAccess httproute.Guard
+	// JWKS publishes the public signing keys (*tokens.KeySet in production).
+	// Without it GET /.well-known/jwks.json is not mounted.
+	JWKS JWKSPublisher
+	// Reauthenticate serves step-up. Without it POST /v1/auth/reauthenticate
+	// is not mounted.
+	Reauthenticate *application.ReauthenticateUseCase
+	// Clock tells the JWKS handler which keys have expired. A nil clock falls
+	// back to the system clock.
+	Clock application.Clock
 }
 
 // Mount registers the Identity routes on r, each behind the access middleware
@@ -51,8 +61,19 @@ func Mount(r chi.Router, d Deps) {
 	if d.RequireAccess == nil {
 		return
 	}
+	clock := d.Clock
+	if clock == nil {
+		clock = application.SystemClock{}
+	}
 
 	r.With(d.RequireAccess(RouteMe)).Method(RouteMe.Method, RouteMe.Pattern, http.HandlerFunc(handleMe))
+	if d.JWKS != nil {
+		r.With(d.RequireAccess(RouteJWKS)).Method(RouteJWKS.Method, RouteJWKS.Pattern, handleJWKS(d.JWKS, clock))
+	}
+	if d.Reauthenticate != nil {
+		r.With(d.RequireAccess(RouteReauthenticate)).
+			Method(RouteReauthenticate.Method, RouteReauthenticate.Pattern, handleReauthenticate(d.Reauthenticate))
+	}
 }
 
 func handleMe(w http.ResponseWriter, r *http.Request) {

@@ -63,9 +63,11 @@ func TestAccessTokenVerifier_TrustedClaims(t *testing.T) {
 		want := application.AccessTokenClaims{
 			UserID:     uuid.MustParse(testSubject),
 			MerchantID: uuid.MustParse(testMerchantID),
+			SessionID:  testSessionID,
 			AuthTime:   testClaims().AuthTime,
 		}
-		if got.UserID != want.UserID || got.MerchantID != want.MerchantID || !got.AuthTime.Equal(want.AuthTime) {
+		if got.UserID != want.UserID || got.MerchantID != want.MerchantID || got.SessionID != want.SessionID ||
+			!got.AuthTime.Equal(want.AuthTime) {
 			t.Fatalf("claims = %+v, want %+v", got, want)
 		}
 	})
