@@ -149,11 +149,11 @@ func TestIntegration_IdempotencyKeyIsPerMerchantAndScope(t *testing.T) {
 	storeIdempotencyRecord(t, store, b, idempotencyScope, key, hashB)
 	storeIdempotencyRecord(t, store, a, "other_scope", key, hashOtherScope)
 
-	recA, err := store.Reserve(ctx, a, idempotencyScope, key, hashRetry)
+	recA, err := store.Reserve(ctx, a, idempotencyScope, key, uuid.New(), hashRetry)
 	if err != nil || recA == nil || recA.InProgress || !bytes.Equal(recA.RequestHash, hashA) {
 		t.Fatalf("A retry = %+v err=%v, want A's completed record", recA, err)
 	}
-	recB, err := store.Reserve(ctx, b, idempotencyScope, key, hashRetry)
+	recB, err := store.Reserve(ctx, b, idempotencyScope, key, uuid.New(), hashRetry)
 	if err != nil || recB == nil || recB.InProgress || !bytes.Equal(recB.RequestHash, hashB) {
 		t.Fatalf("B retry = %+v err=%v, want B's completed record", recB, err)
 	}
@@ -169,49 +169,50 @@ func TestIntegration_IdempotencyStore_ReservationLifecycle(t *testing.T) {
 	store := pgstore.NewIdempotencyStore(pool)
 	merchant := seedMerchant(t, pool)
 	key := uuid.NewString()
-	reserve := func(step string) *idempotency.Record {
+	firstLease, secondLease := uuid.New(), uuid.New()
+	reserve := func(step string, lease uuid.UUID) *idempotency.Record {
 		t.Helper()
-		rec, err := store.Reserve(ctx, merchant, idempotencyScope, key, idempotencyRequestHash)
+		rec, err := store.Reserve(ctx, merchant, idempotencyScope, key, lease, idempotencyRequestHash)
 		if err != nil {
 			t.Fatalf("%s: reserve: %v", step, err)
 		}
 		return rec
 	}
-	release := func(step string) {
+	release := func(step string, lease uuid.UUID) {
 		t.Helper()
-		if err := store.Release(ctx, merchant, idempotencyScope, key); err != nil {
+		if err := store.Release(ctx, merchant, idempotencyScope, key, lease); err != nil {
 			t.Fatalf("%s: release: %v", step, err)
 		}
 	}
 	wantStored := func(step string) {
 		t.Helper()
-		rec := reserve(step)
+		rec := reserve(step, uuid.New())
 		if rec == nil || rec.InProgress || rec.ResponseStatus != idempotencyResponseStatus ||
 			!bytes.Equal(rec.ResponseBody, idempotencyResponseBody) {
 			t.Fatalf("%s: record = %+v, want the stored %d response", step, rec, idempotencyResponseStatus)
 		}
 	}
 
-	if rec := reserve("first"); rec != nil {
+	if rec := reserve("first", firstLease); rec != nil {
 		t.Fatalf("first reserve = %+v, want the reservation (nil)", rec)
 	}
-	if rec := reserve("while held"); rec == nil || !rec.InProgress || !bytes.Equal(rec.RequestHash, idempotencyRequestHash) {
+	if rec := reserve("while held", uuid.New()); rec == nil || !rec.InProgress || !bytes.Equal(rec.RequestHash, idempotencyRequestHash) {
 		t.Fatalf("reserve while held = %+v, want an in-progress record with the request hash", rec)
 	}
 
-	release("after a failed handler")
-	if rec := reserve("after release"); rec != nil {
+	release("after a failed handler", firstLease)
+	if rec := reserve("after release", secondLease); rec != nil {
 		t.Fatalf("reserve after release = %+v, want a new reservation (nil)", rec)
 	}
 
-	if err := store.Complete(ctx, merchant, idempotencyScope, key, idempotencyResponseStatus, idempotencyResponseBody); err != nil {
+	if err := store.Complete(ctx, merchant, idempotencyScope, key, secondLease, idempotencyResponseStatus, idempotencyResponseBody); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	wantStored("after complete")
 
-	release("after complete")
+	release("after complete", secondLease)
 	wantStored("after a release of the completed record")
-	if err := store.Complete(ctx, merchant, idempotencyScope, key, http.StatusOK, idempotencyResponseBody); err == nil {
+	if err := store.Complete(ctx, merchant, idempotencyScope, key, secondLease, http.StatusOK, idempotencyResponseBody); err == nil {
 		t.Fatal("second complete succeeded, want an error: a stored response is never overwritten")
 	}
 	wantStored("after a second complete")
@@ -566,10 +567,11 @@ func seedIdempotencyRecord(t *testing.T, pool *pgxpool.Pool, merchantID uuid.UUI
 func storeIdempotencyRecord(t *testing.T, store *pgstore.IdempotencyStore, merchantID uuid.UUID, scope, key string, requestHash []byte) {
 	t.Helper()
 	ctx := context.Background()
-	if rec, err := store.Reserve(ctx, merchantID, scope, key, requestHash); err != nil || rec != nil {
+	lease := uuid.New()
+	if rec, err := store.Reserve(ctx, merchantID, scope, key, lease, requestHash); err != nil || rec != nil {
 		t.Fatalf("reserve idempotency key: record=%+v err=%v, want a new reservation", rec, err)
 	}
-	if err := store.Complete(ctx, merchantID, scope, key, idempotencyResponseStatus, idempotencyResponseBody); err != nil {
+	if err := store.Complete(ctx, merchantID, scope, key, lease, idempotencyResponseStatus, idempotencyResponseBody); err != nil {
 		t.Fatalf("complete idempotency record: %v", err)
 	}
 }
@@ -835,7 +837,7 @@ func TestIntegration_RLS_RepositoriesWorkAsIrisApp(t *testing.T) {
 	store := pgstore.NewIdempotencyStore(appPool)
 	key := uuid.NewString()
 	storeIdempotencyRecord(t, store, owner, idempotencyScope, key, idempotencyRequestHash)
-	if rec, err := store.Reserve(ctx, owner, idempotencyScope, key, idempotencyRequestHash); err != nil || rec == nil || rec.InProgress {
+	if rec, err := store.Reserve(ctx, owner, idempotencyScope, key, uuid.New(), idempotencyRequestHash); err != nil || rec == nil || rec.InProgress {
 		t.Errorf("owner retry = %+v err=%v, want the stored record", rec, err)
 	}
 	if n := countAsMerchant(t, appPool, other, selectIdempotencyByKeySQL, owner, idempotencyScope, key); n != 0 {
@@ -843,10 +845,11 @@ func TestIntegration_RLS_RepositoriesWorkAsIrisApp(t *testing.T) {
 	}
 
 	releasedKey := uuid.NewString()
-	if rec, err := store.Reserve(ctx, owner, idempotencyScope, releasedKey, idempotencyRequestHash); err != nil || rec != nil {
+	lease := uuid.New()
+	if rec, err := store.Reserve(ctx, owner, idempotencyScope, releasedKey, lease, idempotencyRequestHash); err != nil || rec != nil {
 		t.Fatalf("reserve: record=%+v err=%v, want a new reservation", rec, err)
 	}
-	if err := store.Release(ctx, owner, idempotencyScope, releasedKey); err != nil {
+	if err := store.Release(ctx, owner, idempotencyScope, releasedKey, lease); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	if n := countAsMerchant(t, appPool, owner, selectIdempotencyByKeySQL, owner, idempotencyScope, releasedKey); n != 0 {

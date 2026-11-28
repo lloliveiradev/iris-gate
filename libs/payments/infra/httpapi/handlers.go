@@ -16,7 +16,64 @@ import (
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
 	"github.com/iris-gate/iris-gate/libs/payments/application"
 	"github.com/iris-gate/iris-gate/libs/payments/domain"
+	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
+
+// Merchant permissions the payment routes require. The identity context owns
+// the permission matrix; apps/api refuses to start when a route names a
+// permission the matrix does not know.
+const (
+	permPaymentsRead    = "payments.read"
+	permPaymentsWrite   = "payments.write"
+	permPaymentsCapture = "payments.capture"
+)
+
+const (
+	paymentIntentsPattern = "/v1/payment-intents"
+	paymentIntentPattern  = paymentIntentsPattern + "/{id}"
+
+	// defaultListLimit and maxListLimit bound the list page size.
+	defaultListLimit = 50
+	maxListLimit     = 200
+)
+
+// Route declarations. Every payment route is scoped to the merchant of the
+// principal and closed to a merchant that is not active: none sets
+// AllowPendingMerchant, so a pending or suspended merchant answers 403
+// merchant_not_active.
+var (
+	// RouteListPaymentIntents declares GET /v1/payment-intents.
+	RouteListPaymentIntents = paymentRoute(http.MethodGet, paymentIntentsPattern, permPaymentsRead)
+	// RouteCreatePaymentIntent declares POST /v1/payment-intents.
+	RouteCreatePaymentIntent = paymentRoute(http.MethodPost, paymentIntentsPattern, permPaymentsWrite)
+	// RouteGetPaymentIntent declares GET /v1/payment-intents/{id}.
+	RouteGetPaymentIntent = paymentRoute(http.MethodGet, paymentIntentPattern, permPaymentsRead)
+	// RouteAuthorizePaymentIntent declares POST /v1/payment-intents/{id}/authorize.
+	RouteAuthorizePaymentIntent = paymentRoute(http.MethodPost, paymentIntentPattern+"/authorize", permPaymentsWrite)
+	// RouteCapturePaymentIntent declares POST /v1/payment-intents/{id}/capture.
+	RouteCapturePaymentIntent = paymentRoute(http.MethodPost, paymentIntentPattern+"/capture", permPaymentsCapture)
+)
+
+func paymentRoute(method, pattern, permission string) httproute.RouteSpec {
+	return httproute.RouteSpec{
+		Method:      method,
+		Pattern:     pattern,
+		TenantScope: httproute.ScopeTenant,
+		Access:      httproute.Merchant(permission),
+	}
+}
+
+// Routes returns the declaration of every route Mount registers. apps/api
+// collects it into the route registry.
+func Routes() []httproute.RouteSpec {
+	return []httproute.RouteSpec{
+		RouteListPaymentIntents,
+		RouteCreatePaymentIntent,
+		RouteGetPaymentIntent,
+		RouteAuthorizePaymentIntent,
+		RouteCapturePaymentIntent,
+	}
+}
 
 // Deps groups what the handlers consume.
 type Deps struct {
@@ -25,66 +82,72 @@ type Deps struct {
 	CapturePayment      *application.CapturePaymentUseCase
 	Repo                application.PaymentIntentRepo
 
-	// AuthRequired and IdempotencyMW are plugged in by the composition root
-	// (apps/api). IdempotencyMW reads the merchant set by AuthRequired.
-	AuthRequired  func(http.Handler) http.Handler
+	// RequireAccess and IdempotencyMW are plugged in by the composition root
+	// (apps/api). RequireAccess builds the access middleware of a route from
+	// its declaration and puts the principal in the context; IdempotencyMW
+	// reads the merchant it sets, so it always runs after it.
+	RequireAccess httproute.Guard
 	IdempotencyMW func(http.Handler) http.Handler
 }
 
-// Mount registers the routes on `r`.
+// Mount registers the routes of Routes on r, each behind the access
+// middleware of its declaration. POST /v1/payment-intents also runs the
+// idempotency middleware, after access: a caller that may not create an
+// intent never reserves a key.
 //
-//	GET  /v1/payment-intents               (auth)            — list
-//	POST /v1/payment-intents               (auth + idempotency) — create
-//	GET  /v1/payment-intents/{id}          (auth)            — detail
-//	POST /v1/payment-intents/{id}/authorize (auth)
-//	POST /v1/payment-intents/{id}/capture   (auth)
-//
-// No-op when CreatePaymentIntent or AuthRequired is nil.
+// A route whose dependency is nil is not mounted, and nothing is when
+// CreatePaymentIntent or RequireAccess is nil. apps/api refuses to start with
+// a declared route that is not mounted, so this never drops a route silently.
 func Mount(r chi.Router, d Deps) {
-	if d.CreatePaymentIntent == nil || d.AuthRequired == nil {
+	if d.CreatePaymentIntent == nil || d.RequireAccess == nil {
 		return
 	}
-
-	// POST /v1/payment-intents requires the idempotency middleware.
-	if d.IdempotencyMW != nil {
-		r.Group(func(r chi.Router) {
-			r.Use(d.AuthRequired)
-			r.Use(d.IdempotencyMW)
-			r.Post("/v1/payment-intents", handleCreatePaymentIntent(d.CreatePaymentIntent))
-		})
+	mount := func(spec httproute.RouteSpec, h http.Handler, extra ...func(http.Handler) http.Handler) {
+		r.With(d.RequireAccess(spec)).With(extra...).Method(spec.Method, spec.Pattern, h)
 	}
 
+	if d.IdempotencyMW != nil {
+		mount(RouteCreatePaymentIntent, handleCreatePaymentIntent(d.CreatePaymentIntent), d.IdempotencyMW)
+	}
 	// /authorize, /capture, GET list and GET detail are naturally idempotent or
 	// read-only.
-	r.Group(func(r chi.Router) {
-		r.Use(d.AuthRequired)
-		if d.AuthorizePayment != nil {
-			r.Post("/v1/payment-intents/{id}/authorize", handleAuthorize(d.AuthorizePayment))
-		}
-		if d.CapturePayment != nil {
-			r.Post("/v1/payment-intents/{id}/capture", handleCapture(d.CapturePayment))
-		}
-		if d.Repo != nil {
-			r.Get("/v1/payment-intents", handleListPaymentIntents(d.Repo))
-			r.Get("/v1/payment-intents/{id}", handleGetPaymentIntent(d.Repo))
-		}
-	})
+	if d.AuthorizePayment != nil {
+		mount(RouteAuthorizePaymentIntent, handleAuthorize(d.AuthorizePayment))
+	}
+	if d.CapturePayment != nil {
+		mount(RouteCapturePaymentIntent, handleCapture(d.CapturePayment))
+	}
+	if d.Repo != nil {
+		mount(RouteListPaymentIntents, handleListPaymentIntents(d.Repo))
+		mount(RouteGetPaymentIntent, handleGetPaymentIntent(d.Repo))
+	}
+}
+
+// merchantID returns the merchant of the authenticated principal, the only
+// source of the merchant a handler may use. It answers 401 when the access
+// middleware did not run.
+func merchantID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	principal, ok := identityhttp.PrincipalFromContext(r.Context())
+	if !ok || !principal.IsMerchant() {
+		problem(w, r, http.StatusUnauthorized, "no_principal", "merchant principal missing from context")
+		return uuid.Nil, false
+	}
+	return principal.MerchantID, true
 }
 
 func handleListPaymentIntents(repo application.PaymentIntentRepo) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		merchant, ok := identityhttp.MerchantFromContext(r.Context())
+		merchant, ok := merchantID(w, r)
 		if !ok {
-			problem(w, r, http.StatusUnauthorized, "no_principal", "merchant missing from context")
 			return
 		}
-		limit := 50
+		limit := defaultListLimit
 		if v := r.URL.Query().Get("limit"); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 200 {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= maxListLimit {
 				limit = n
 			}
 		}
-		items, err := repo.ListByMerchant(r.Context(), merchant.ID, limit)
+		items, err := repo.ListByMerchant(r.Context(), merchant, limit)
 		if err != nil {
 			mapError(w, r, err)
 			return
@@ -99,9 +162,8 @@ func handleListPaymentIntents(repo application.PaymentIntentRepo) http.HandlerFu
 
 func handleGetPaymentIntent(repo application.PaymentIntentRepo) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		merchant, ok := identityhttp.MerchantFromContext(r.Context())
+		merchant, ok := merchantID(w, r)
 		if !ok {
-			problem(w, r, http.StatusUnauthorized, "no_principal", "merchant missing from context")
 			return
 		}
 		id, err := parseIDParam(r, "id")
@@ -109,7 +171,7 @@ func handleGetPaymentIntent(repo application.PaymentIntentRepo) http.HandlerFunc
 			problem(w, r, http.StatusBadRequest, "invalid_id", err.Error())
 			return
 		}
-		pi, err := repo.GetByID(r.Context(), merchant.ID, id)
+		pi, err := repo.GetByID(r.Context(), merchant, id)
 		if err != nil {
 			mapError(w, r, err)
 			return
@@ -120,9 +182,8 @@ func handleGetPaymentIntent(repo application.PaymentIntentRepo) http.HandlerFunc
 
 func handleCreatePaymentIntent(uc *application.CreatePaymentIntentUseCase) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		merchant, ok := identityhttp.MerchantFromContext(r.Context())
+		merchant, ok := merchantID(w, r)
 		if !ok {
-			problem(w, r, http.StatusUnauthorized, "no_principal", "merchant missing from context")
 			return
 		}
 
@@ -144,7 +205,7 @@ func handleCreatePaymentIntent(uc *application.CreatePaymentIntentUseCase) http.
 		}
 
 		pi, err := uc.Execute(r.Context(), application.CreatePaymentIntentInput{
-			MerchantID:  merchant.ID,
+			MerchantID:  merchant,
 			Amount:      money,
 			CardToken:   body.CardToken,
 			Description: desc,
@@ -159,9 +220,8 @@ func handleCreatePaymentIntent(uc *application.CreatePaymentIntentUseCase) http.
 
 func handleAuthorize(uc *application.AuthorizePaymentUseCase) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		merchant, ok := identityhttp.MerchantFromContext(r.Context())
+		merchant, ok := merchantID(w, r)
 		if !ok {
-			problem(w, r, http.StatusUnauthorized, "no_principal", "merchant missing from context")
 			return
 		}
 		id, err := parseIDParam(r, "id")
@@ -169,7 +229,7 @@ func handleAuthorize(uc *application.AuthorizePaymentUseCase) http.HandlerFunc {
 			problem(w, r, http.StatusBadRequest, "invalid_id", err.Error())
 			return
 		}
-		pi, err := uc.Execute(r.Context(), merchant.ID, id)
+		pi, err := uc.Execute(r.Context(), merchant, id)
 		// A decline is a business outcome, not a failure: the contract answers
 		// 200 with the persisted `failed` intent.
 		if err != nil && !errors.Is(err, domain.ErrAcquirerRejected) {
@@ -182,9 +242,8 @@ func handleAuthorize(uc *application.AuthorizePaymentUseCase) http.HandlerFunc {
 
 func handleCapture(uc *application.CapturePaymentUseCase) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		merchant, ok := identityhttp.MerchantFromContext(r.Context())
+		merchant, ok := merchantID(w, r)
 		if !ok {
-			problem(w, r, http.StatusUnauthorized, "no_principal", "merchant missing from context")
 			return
 		}
 		id, err := parseIDParam(r, "id")
@@ -192,7 +251,7 @@ func handleCapture(uc *application.CapturePaymentUseCase) http.HandlerFunc {
 			problem(w, r, http.StatusBadRequest, "invalid_id", err.Error())
 			return
 		}
-		pi, err := uc.Execute(r.Context(), merchant.ID, id)
+		pi, err := uc.Execute(r.Context(), merchant, id)
 		if err != nil {
 			mapError(w, r, err)
 			return

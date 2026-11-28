@@ -3,6 +3,7 @@
 package pgstore_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/iris-gate/iris-gate/libs/payments/infra/idempotency"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/pgstore"
 	"github.com/iris-gate/iris-gate/libs/payments/testfixtures"
+	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
 // concurrentFirstRequests is how many first requests with one idempotency
@@ -59,7 +61,7 @@ const (
 	countOutboxByKeySQL     = `SELECT count(*) FROM outbox_messages WHERE topic = $1 AND msg_key = $2`
 )
 
-// ---------- identity stubs: the real RequireAPIKey, one in-memory principal ----------
+// ---------- identity stubs: the real access middleware, one in-memory principal ----------
 
 type oneAPIKey struct {
 	identityapp.APIKeyRepo
@@ -91,36 +93,42 @@ type acceptAnySecret struct{ identityapp.Hasher }
 
 func (acceptAnySecret) Verify(string, string) (bool, error) { return true, nil }
 
-// authenticateAs returns RequireAPIKey wired to stubs that know one active
-// merchant, and the bearer token that authenticates as it. The merchant row
-// itself must exist (seedMerchant): intents and idempotency records reference
-// it.
-func authenticateAs(merchantID uuid.UUID) (auth func(http.Handler) http.Handler, token string) {
+// authenticateAs returns the real access middleware wired to stubs that know
+// one active merchant with a secret key, and the bearer token that
+// authenticates as it. The merchant row itself must exist (seedMerchant):
+// intents and idempotency records reference it.
+func authenticateAs(merchantID uuid.UUID) (access httproute.Guard, token string) {
 	key := identitydomain.APIKey{
-		ID: uuid.New(), MerchantID: merchantID, Prefix: fakeAPIKeyPrefix, Status: identitydomain.APIKeyActive,
+		ID: uuid.New(), MerchantID: merchantID, Kind: identitydomain.APIKeySecret,
+		Prefix: fakeAPIKeyPrefix, Status: identitydomain.APIKeyActive,
 	}
 	merchant := identitydomain.Merchant{ID: merchantID, Status: identitydomain.MerchantActive}
 	uc := identityapp.NewAuthenticateAPIKeyUseCase(
 		oneAPIKey{key: key}, oneMerchant{merchant: merchant}, acceptAnySecret{}, identityapp.SystemClock{})
-	return identityhttp.RequireAPIKey(uc), identitydomain.FormatToken(fakeAPIKeyPrefix, fakeAPIKeySecret)
+	auth := identityhttp.NewAuthenticator(uc, nil, identityapp.SystemClock{})
+	return auth.RequireAccess, identitydomain.FormatToken(fakeAPIKeyPrefix, fakeAPIKeySecret)
 }
 
 // ---------- helpers ----------
 
 // newCreateIntentRouter mounts the create route as apps/api does (real
-// authentication middleware, idempotency middleware, handler, use case and
-// Postgres adapters), on db.
-func newCreateIntentRouter(db *pgxpool.Pool, auth func(http.Handler) http.Handler) http.Handler {
-	return newCreateIntentRouterWithRepo(db, pgstore.New(db), auth)
+// access middleware, idempotency middleware, handler, use case and Postgres
+// adapters), on db.
+func newCreateIntentRouter(db *pgxpool.Pool, access httproute.Guard) http.Handler {
+	return newCreateIntentRouterWithRepo(db, pgstore.New(db), access)
 }
 
-func newCreateIntentRouterWithRepo(db *pgxpool.Pool, repo application.PaymentIntentRepo, auth func(http.Handler) http.Handler) http.Handler {
+func newCreateIntentRouterWithRepo(db *pgxpool.Pool, repo application.PaymentIntentRepo, access httproute.Guard) http.Handler {
+	return newCreateIntentRouterWithStore(repo, pgstore.NewIdempotencyStore(db), access)
+}
+
+func newCreateIntentRouterWithStore(repo application.PaymentIntentRepo, store idempotency.Store, access httproute.Guard) http.Handler {
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
 		CreatePaymentIntent: application.NewCreatePaymentIntentUseCase(
 			repo, application.SystemClock{}, application.UUIDGen{}),
-		AuthRequired:  auth,
-		IdempotencyMW: idempotency.Middleware(pgstore.NewIdempotencyStore(db), idempotencyScope),
+		RequireAccess: access,
+		IdempotencyMW: idempotency.Middleware(store, idempotencyScope),
 	})
 	return r
 }
@@ -242,8 +250,8 @@ func TestIntegration_RLS_IdempotencyConcurrentFirstRequestsCreateOneIntent(t *te
 	pool := newPool(t)
 	appPool := newAppPool(t)
 	merchant := seedMerchant(t, pool)
-	auth, token := authenticateAs(merchant)
-	router := newCreateIntentRouter(appPool, auth)
+	access, token := authenticateAs(merchant)
+	router := newCreateIntentRouter(appPool, access)
 	key := uuid.NewString()
 
 	responses := postConcurrently(router, token, key, concurrentFirstRequests)
@@ -355,5 +363,351 @@ func TestIntegration_RLS_IdempotencyForcedOverlap(t *testing.T) {
 	}
 	if n := countRows(t, pool, countOutboxByKeySQL, application.TopicPaymentIntentCreatedV1, merchant.String()); n != 1 {
 		t.Errorf("created.v1 outbox rows = %d, want 1", n)
+	}
+}
+
+// ---------- lease takeover ----------
+
+// concurrentTakeovers is how many requests race to take one stale lease over
+// in TestIntegration_RLS_IdempotencyExpiredLease_ExactlyOneTakeover.
+const concurrentTakeovers = 16
+
+// countReservationsSQL counts the reservation rows (response_status = 0) of
+// one key.
+const countReservationsSQL = `SELECT count(*) FROM idempotency_records WHERE merchant_id = $1 AND scope = $2 AND key = $3 AND response_status = 0`
+
+var otherRequestHash = []byte("other-request-hash")
+
+// manualClock is an application.Clock the test moves by hand, so a lease
+// expires without sleeping. It starts at the current time truncated to the
+// microsecond precision of timestamptz, so stored and computed times compare
+// exactly.
+type manualClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newManualClock() *manualClock {
+	return &manualClock{now: time.Now().UTC().Truncate(time.Microsecond)}
+}
+
+func (c *manualClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *manualClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// leaseFixture is one merchant's key on an iris_app store driven by a manual
+// clock.
+type leaseFixture struct {
+	pool     *pgxpool.Pool
+	appPool  *pgxpool.Pool
+	clock    *manualClock
+	store    *pgstore.IdempotencyStore
+	merchant uuid.UUID
+	key      string
+}
+
+func newLeaseFixture(t *testing.T) *leaseFixture {
+	t.Helper()
+	pool := newPool(t)
+	appPool := newAppPool(t)
+	clock := newManualClock()
+	return &leaseFixture{
+		pool: pool, appPool: appPool, clock: clock,
+		store:    pgstore.NewIdempotencyStoreWithClock(appPool, clock),
+		merchant: seedMerchant(t, pool),
+		key:      uuid.NewString(),
+	}
+}
+
+func (f *leaseFixture) reserve(t *testing.T, lease uuid.UUID, requestHash []byte) *idempotency.Record {
+	t.Helper()
+	rec, err := f.store.Reserve(context.Background(), f.merchant, idempotencyScope, f.key, lease, requestHash)
+	if err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	return rec
+}
+
+func (f *leaseFixture) complete(lease uuid.UUID) error {
+	return f.store.Complete(context.Background(), f.merchant, idempotencyScope, f.key, lease,
+		idempotencyResponseStatus, idempotencyResponseBody)
+}
+
+func (f *leaseFixture) release(t *testing.T, lease uuid.UUID) {
+	t.Helper()
+	if err := f.store.Release(context.Background(), f.merchant, idempotencyScope, f.key, lease); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+}
+
+// reservations counts the key's reservation rows as iris_app, through RLS.
+func (f *leaseFixture) reservations(t *testing.T) int {
+	t.Helper()
+	return countAsMerchant(t, f.appPool, f.merchant, countReservationsSQL, f.merchant, idempotencyScope, f.key)
+}
+
+func requireInProgress(t *testing.T, rec *idempotency.Record, requestHash []byte) {
+	t.Helper()
+	if rec == nil || !rec.InProgress || !bytes.Equal(rec.RequestHash, requestHash) {
+		t.Fatalf("record = %+v, want an in-progress reservation with hash %q", rec, requestHash)
+	}
+}
+
+func requireStoredRecord(t *testing.T, rec *idempotency.Record) {
+	t.Helper()
+	if rec == nil || rec.InProgress || rec.ResponseStatus != idempotencyResponseStatus ||
+		!bytes.Equal(rec.ResponseBody, idempotencyResponseBody) {
+		t.Fatalf("record = %+v, want the stored %d response", rec, idempotencyResponseStatus)
+	}
+}
+
+// TestIntegration_RLS_IdempotencyActiveLease_IsNotTakenOver: as iris_app, a
+// reservation younger than LeaseTTL answers in progress, a stale one with a
+// different body answers its own hash (409 idempotency_conflict in the
+// middleware), and the holder still completes it.
+func TestIntegration_RLS_IdempotencyActiveLease_IsNotTakenOver(t *testing.T) {
+	f := newLeaseFixture(t)
+	holder := uuid.New()
+
+	if rec := f.reserve(t, holder, idempotencyRequestHash); rec != nil {
+		t.Fatalf("first reserve = %+v, want the reservation (nil)", rec)
+	}
+	f.clock.advance(idempotency.LeaseTTL - time.Microsecond)
+	requireInProgress(t, f.reserve(t, uuid.New(), idempotencyRequestHash), idempotencyRequestHash)
+
+	f.clock.advance(time.Microsecond)
+	requireInProgress(t, f.reserve(t, uuid.New(), otherRequestHash), idempotencyRequestHash)
+
+	if err := f.complete(holder); err != nil {
+		t.Fatalf("holder complete: %v, want the holder to keep its lease", err)
+	}
+	requireStoredRecord(t, f.reserve(t, uuid.New(), idempotencyRequestHash))
+}
+
+// TestIntegration_RLS_IdempotencyExpiredLease_ExactlyOneTakeover: as iris_app,
+// concurrentTakeovers requests race on a reservation older than LeaseTTL.
+// Exactly one takes the lease; every other one sees it in progress; only the
+// winner can complete it.
+func TestIntegration_RLS_IdempotencyExpiredLease_ExactlyOneTakeover(t *testing.T) {
+	f := newLeaseFixture(t)
+	if rec := f.reserve(t, uuid.New(), idempotencyRequestHash); rec != nil {
+		t.Fatalf("first reserve = %+v, want the reservation (nil)", rec)
+	}
+	f.clock.advance(idempotency.LeaseTTL)
+
+	leases := make([]uuid.UUID, concurrentTakeovers)
+	records := make([]*idempotency.Record, concurrentTakeovers)
+	errs := make([]error, concurrentTakeovers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range concurrentTakeovers {
+		leases[i] = uuid.New()
+		wg.Go(func() {
+			<-start
+			records[i], errs[i] = f.store.Reserve(context.Background(), f.merchant, idempotencyScope, f.key, leases[i], idempotencyRequestHash)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	winner := -1
+	for i := range concurrentTakeovers {
+		switch {
+		case errs[i] != nil:
+			t.Fatalf("takeover %d: %v", i, errs[i])
+		case records[i] == nil:
+			if winner >= 0 {
+				t.Fatalf("takeovers %d and %d both took the lease", winner, i)
+			}
+			winner = i
+		default:
+			requireInProgress(t, records[i], idempotencyRequestHash)
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no request took the stale lease over")
+	}
+	if n := f.reservations(t); n != 1 {
+		t.Fatalf("reservation rows = %d, want 1", n)
+	}
+
+	for i, lease := range leases {
+		if i != winner && f.complete(lease) == nil {
+			t.Fatalf("loser %d completed the winner's reservation", i)
+		}
+	}
+	if err := f.complete(leases[winner]); err != nil {
+		t.Fatalf("winner complete: %v", err)
+	}
+	requireStoredRecord(t, f.reserve(t, uuid.New(), idempotencyRequestHash))
+}
+
+// TestIntegration_RLS_IdempotencyCompletedRecord_IsNeverTakenOver: as
+// iris_app, a completed record older than LeaseTTL is replayed, never leased
+// again, and cannot be completed again.
+func TestIntegration_RLS_IdempotencyCompletedRecord_IsNeverTakenOver(t *testing.T) {
+	f := newLeaseFixture(t)
+	holder := uuid.New()
+	if rec := f.reserve(t, holder, idempotencyRequestHash); rec != nil {
+		t.Fatalf("first reserve = %+v, want the reservation (nil)", rec)
+	}
+	if err := f.complete(holder); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	f.clock.advance(2 * idempotency.LeaseTTL)
+
+	late := uuid.New()
+	requireStoredRecord(t, f.reserve(t, late, idempotencyRequestHash))
+	if f.complete(late) == nil {
+		t.Fatal("a late request completed a stored record")
+	}
+	f.release(t, late)
+	requireStoredRecord(t, f.reserve(t, uuid.New(), idempotencyRequestHash))
+}
+
+// TestIntegration_RLS_IdempotencyLatePreviousHolder_IsFenced: as iris_app, a
+// holder whose lease was taken over can neither release nor complete the new
+// holder's reservation, and the new holder's response is the one stored.
+func TestIntegration_RLS_IdempotencyLatePreviousHolder_IsFenced(t *testing.T) {
+	f := newLeaseFixture(t)
+	previous, current := uuid.New(), uuid.New()
+	if rec := f.reserve(t, previous, idempotencyRequestHash); rec != nil {
+		t.Fatalf("first reserve = %+v, want the reservation (nil)", rec)
+	}
+	f.clock.advance(idempotency.LeaseTTL)
+	if rec := f.reserve(t, current, idempotencyRequestHash); rec != nil {
+		t.Fatalf("takeover = %+v, want the lease (nil)", rec)
+	}
+
+	f.release(t, previous)
+	if n := f.reservations(t); n != 1 {
+		t.Fatalf("reservation rows after the previous holder's release = %d, want 1", n)
+	}
+	if f.complete(previous) == nil {
+		t.Fatal("the previous holder completed the new holder's reservation")
+	}
+	requireInProgress(t, f.reserve(t, uuid.New(), idempotencyRequestHash), idempotencyRequestHash)
+
+	if err := f.complete(current); err != nil {
+		t.Fatalf("new holder complete: %v", err)
+	}
+	requireStoredRecord(t, f.reserve(t, uuid.New(), idempotencyRequestHash))
+}
+
+// insertUnleasedReservationSQL inserts a reservation as it existed before
+// migration 0010: response_status = 0 and no lease_token.
+const insertUnleasedReservationSQL = `
+	INSERT INTO idempotency_records (merchant_id, scope, key, request_hash, response_status, response_body, created_at, lease_token)
+	VALUES ($1, $2, $3, $4, 0, '', $5, NULL)
+`
+
+// countLeasedReservationsSQL counts the key's reservation rows that hold a
+// lease_token.
+const countLeasedReservationsSQL = countReservationsSQL + ` AND lease_token IS NOT NULL`
+
+// TestIntegration_RLS_IdempotencyPreMigrationReservation_IsTakenOverAfterTTL:
+// as iris_app, a reservation written before migration 0010 (lease_token IS
+// NULL) cannot be completed or released under any lease. It answers in
+// progress until LeaseTTL; then a retry takes it over, sets a token and
+// completes it.
+func TestIntegration_RLS_IdempotencyPreMigrationReservation_IsTakenOverAfterTTL(t *testing.T) {
+	f := newLeaseFixture(t)
+	if _, err := execAsMerchant(f.appPool, f.merchant, insertUnleasedReservationSQL,
+		f.merchant, idempotencyScope, f.key, idempotencyRequestHash, f.clock.Now()); err != nil {
+		t.Fatalf("insert pre-migration reservation: %v", err)
+	}
+
+	stranger := uuid.New()
+	if f.complete(stranger) == nil {
+		t.Fatal("a request completed a reservation without a lease_token")
+	}
+	f.release(t, stranger)
+	if n := f.reservations(t); n != 1 {
+		t.Fatalf("reservation rows after release = %d, want 1", n)
+	}
+
+	f.clock.advance(idempotency.LeaseTTL - time.Microsecond)
+	requireInProgress(t, f.reserve(t, uuid.New(), idempotencyRequestHash), idempotencyRequestHash)
+
+	f.clock.advance(time.Microsecond)
+	current := uuid.New()
+	if rec := f.reserve(t, current, idempotencyRequestHash); rec != nil {
+		t.Fatalf("takeover = %+v, want the lease (nil)", rec)
+	}
+	if n := countAsMerchant(t, f.appPool, f.merchant, countLeasedReservationsSQL, f.merchant, idempotencyScope, f.key); n != 1 {
+		t.Fatalf("leased reservation rows after takeover = %d, want 1", n)
+	}
+	if err := f.complete(current); err != nil {
+		t.Fatalf("new holder complete: %v", err)
+	}
+	requireStoredRecord(t, f.reserve(t, uuid.New(), idempotencyRequestHash))
+}
+
+// TestIntegration_RLS_IdempotencyStaleLeaseTakeoverOverHTTP drives a takeover
+// through the real middleware and Postgres store as iris_app, with the
+// channel barrier of TestIntegration_RLS_IdempotencyForcedOverlap. The holder
+// is parked after Reserve; the clock passes LeaseTTL; a retry takes the lease
+// over and creates its intent. When the holder resumes, its Complete is
+// fenced: the response stored and replayed is the retry's, not the holder's.
+//
+// Two intents exist afterwards. That is the documented cost of a lease
+// takeover: the store cannot tell a crashed holder from a slow one past
+// LeaseTTL.
+func TestIntegration_RLS_IdempotencyStaleLeaseTakeoverOverHTTP(t *testing.T) {
+	f := newLeaseFixture(t)
+	auth, token := authenticateAs(f.merchant)
+	repo := newBlockingRepo(pgstore.New(f.appPool))
+	router := newCreateIntentRouterWithStore(repo, f.store, auth)
+
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(repo.release) }) }
+
+	holderDone := make(chan struct{})
+	var holder *httptest.ResponseRecorder
+	go func() {
+		defer close(holderDone)
+		holder = postCreateIntentBody(router, token, f.key, createIntentBody)
+	}()
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-holderDone:
+		case <-time.After(waitTimeout):
+		}
+	})
+
+	receive(t, repo.entered)
+	requireProblem(t, postCreateIntentBody(router, token, f.key, createIntentBody), http.StatusConflict, inProgressTitle)
+
+	f.clock.advance(idempotency.LeaseTTL)
+	takeover := postCreateIntentBody(router, token, f.key, createIntentBody)
+	if takeover.Code != http.StatusCreated || takeover.Header().Get(replayHeader) != "" {
+		t.Fatalf("takeover = %d %s replay=%q, want an original 201", takeover.Code, takeover.Body.String(), takeover.Header().Get(replayHeader))
+	}
+
+	release()
+	receive(t, holderDone)
+	if holder.Code != http.StatusCreated || holder.Body.String() == takeover.Body.String() {
+		t.Fatalf("holder = %d %s, want its own 201, distinct from the takeover's", holder.Code, holder.Body.String())
+	}
+
+	replay := postCreateIntentBody(router, token, f.key, createIntentBody)
+	if replay.Code != http.StatusCreated || replay.Header().Get(replayHeader) != "true" || replay.Body.String() != takeover.Body.String() {
+		t.Errorf("replay = %d %s replay=%q, want the takeover's 201 %s",
+			replay.Code, replay.Body.String(), replay.Header().Get(replayHeader), takeover.Body.String())
+	}
+	if calls := repo.calls.Load(); calls != 2 {
+		t.Errorf("CreateWithOutbox calls = %d, want 2", calls)
+	}
+	if n := countRows(t, f.pool, countMerchantIntentsSQL, f.merchant); n != 2 {
+		t.Errorf("payment intents = %d, want 2 (holder and takeover)", n)
 	}
 }

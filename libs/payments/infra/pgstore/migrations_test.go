@@ -90,3 +90,25 @@ func TestMigration0005_EnablesForcedRLSOnMerchantTables(t *testing.T) {
 		t.Error("outbox_messages has no merchant_id and must not get RLS")
 	}
 }
+
+// TestMigration0010_AddsNullableLeaseToken guards the lease-token migration
+// without a database: it only adds a nullable column, so it neither rewrites
+// nor deletes rows and leaves the 0005 policy alone. The behavior against
+// Postgres is covered by the integration tests.
+func TestMigration0010_AddsNullableLeaseToken(t *testing.T) {
+	t.Parallel()
+	body, err := fs.ReadFile(os.DirFS("migrations"), "0010_idempotency_lease_token.sql")
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	sql := string(body)
+
+	if !strings.Contains(sql, "ALTER TABLE idempotency_records ADD COLUMN lease_token UUID;") {
+		t.Error("migration lacks the nullable lease_token column")
+	}
+	for _, forbidden := range []string{"DELETE FROM", "DROP ", "NOT NULL", "POLICY", "ROW LEVEL SECURITY"} {
+		if strings.Contains(sql, forbidden) {
+			t.Errorf("0010 must be additive and leave RLS alone, found %q", forbidden)
+		}
+	}
+}
