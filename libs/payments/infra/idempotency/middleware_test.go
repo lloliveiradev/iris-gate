@@ -78,7 +78,7 @@ var (
 	errBodyRead = errors.New("connection reset by peer, internal-detail-xyz")
 )
 
-// ---------- identity stubs: the real RequireAPIKey, one in-memory principal ----------
+// ---------- identity stubs: the real authentication middleware, one in-memory principal ----------
 
 type oneAPIKey struct {
 	identityapp.APIKeyRepo
@@ -110,16 +110,19 @@ type acceptAnySecret struct{ identityapp.Hasher }
 
 func (acceptAnySecret) Verify(string, string) (bool, error) { return true, nil }
 
-// authenticateAs returns RequireAPIKey wired to stubs that know one active
-// merchant, and the bearer token that authenticates as it.
+// authenticateAs returns the real authentication middleware wired to stubs
+// that know one active merchant with a secret key, and the bearer token that
+// authenticates as it.
 func authenticateAs(merchantID uuid.UUID) (auth func(http.Handler) http.Handler, token string) {
 	key := identitydomain.APIKey{
-		ID: uuid.New(), MerchantID: merchantID, Prefix: fakeAPIKeyPrefix, Status: identitydomain.APIKeyActive,
+		ID: uuid.New(), MerchantID: merchantID, Kind: identitydomain.APIKeySecret,
+		Prefix: fakeAPIKeyPrefix, Status: identitydomain.APIKeyActive,
 	}
 	merchant := identitydomain.Merchant{ID: merchantID, Status: identitydomain.MerchantActive}
 	uc := identityapp.NewAuthenticateAPIKeyUseCase(
 		oneAPIKey{key: key}, oneMerchant{merchant: merchant}, acceptAnySecret{}, identityapp.SystemClock{})
-	return identityhttp.RequireAPIKey(uc), identitydomain.FormatToken(fakeAPIKeyPrefix, fakeAPIKeySecret)
+	authenticator := identityhttp.NewAuthenticator(uc, nil, identityapp.SystemClock{})
+	return authenticator.Authenticate, identitydomain.FormatToken(fakeAPIKeyPrefix, fakeAPIKeySecret)
 }
 
 // ---------- in-memory store ----------
@@ -326,7 +329,8 @@ type harness struct {
 	handler  http.Handler
 }
 
-// newHarness mounts the real RequireAPIKey and the middleware in front of next.
+// newHarness mounts the real authentication middleware and the idempotency
+// middleware in front of next.
 func newHarness(next http.Handler) *harness {
 	h := &harness{store: newMemStore(), merchant: uuid.New()}
 	auth, token := authenticateAs(h.merchant)

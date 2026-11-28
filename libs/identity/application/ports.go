@@ -91,6 +91,25 @@ type UserTokenRepo interface {
 	GetByTokenHash(ctx context.Context, purpose domain.UserTokenPurpose, tokenHash string) (domain.UserToken, error)
 }
 
+// AccessTokenClaims are the claims of a verified access token that
+// authentication trusts: who the user is, the merchant the session is scoped
+// to and when the password was last proved. The role claim is deliberately
+// absent: roles and permissions are resolved from the database per request.
+type AccessTokenClaims struct {
+	UserID uuid.UUID
+	// MerchantID is uuid.Nil for a platform token.
+	MerchantID uuid.UUID
+	AuthTime   time.Time
+}
+
+// TokenVerifier verifies access tokens (EdDSA JWTs in production). Verify
+// accepts only a token issued for the given audience, and returns an error
+// wrapping domain.ErrAccessTokenInvalid for any token that must not be
+// trusted.
+type TokenVerifier interface {
+	Verify(token string, audience domain.Audience) (AccessTokenClaims, error)
+}
+
 // Hasher hashes and verifies secrets (Argon2id in production).
 type Hasher interface {
 	Hash(secret string) (string, error)
