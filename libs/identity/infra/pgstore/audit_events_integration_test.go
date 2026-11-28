@@ -3,6 +3,7 @@
 package pgstore_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -315,6 +316,9 @@ func TestIntegration_AuditEvents_ListByMerchantIsScoped(t *testing.T) {
 		{"by action", application.AuditListFilter{Action: fixtureAuditAction}, []uuid.UUID{older.ID}},
 		{"platform action", application.AuditListFilter{Action: fixtureAuditStaff}, []uuid.UUID{}},
 		{"limit", application.AuditListFilter{Limit: 1}, []uuid.UUID{newer.ID}},
+		{"after cursor", application.AuditListFilter{After: &application.AuditCursor{OccurredAt: newer.OccurredAt, ID: newer.ID}}, []uuid.UUID{older.ID}},
+		{"after oldest cursor", application.AuditListFilter{After: &application.AuditCursor{OccurredAt: older.OccurredAt, ID: older.ID}}, []uuid.UUID{}},
+		{"peek next", application.AuditListFilter{Limit: 1, PeekNext: true}, []uuid.UUID{newer.ID, older.ID}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -335,4 +339,36 @@ func TestIntegration_AuditEvents_ListByMerchantIsScoped(t *testing.T) {
 			}
 		})
 	}
+
+	// Two rows with the same occurred_at are ordered by id DESC, and a cursor
+	// on the first one returns only the second: the (occurred_at, id) <
+	// tie-breaker. Postgres compares uuid bytewise, like bytes.Compare.
+	t.Run("same occurred_at tie-breaker", func(t *testing.T) {
+		merchantC := createMerchant(ctx, t, pool).ID
+		first := mustAppend(ctx, t, pool, repo, merchantAuditEvent(t, merchantC, fixtureAuditAction, nil))
+		tiedEvent := merchantAuditEvent(t, merchantC, fixtureAuditAction, nil)
+		tiedEvent.OccurredAt = first.OccurredAt
+		tied := mustAppend(ctx, t, pool, repo, tiedEvent)
+		high, low := first, tied
+		if bytes.Compare(high.ID[:], low.ID[:]) < 0 {
+			high, low = low, high
+		}
+
+		listed, err := repo.ListByMerchant(ctx, merchantC, application.AuditListFilter{})
+		if err != nil {
+			t.Fatalf("ListByMerchant: %v", err)
+		}
+		if got, want := chainIDs(listed), []uuid.UUID{high.ID, low.ID}; !slices.Equal(got, want) {
+			t.Fatalf("ids = %v, want %v", got, want)
+		}
+		after, err := repo.ListByMerchant(ctx, merchantC, application.AuditListFilter{
+			After: &application.AuditCursor{OccurredAt: high.OccurredAt, ID: high.ID},
+		})
+		if err != nil {
+			t.Fatalf("ListByMerchant after cursor: %v", err)
+		}
+		if got, want := chainIDs(after), []uuid.UUID{low.ID}; !slices.Equal(got, want) {
+			t.Fatalf("ids after cursor = %v, want %v", got, want)
+		}
+	})
 }

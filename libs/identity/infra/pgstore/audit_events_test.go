@@ -1,11 +1,15 @@
 package pgstore_test
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iris-gate/iris-gate/libs/identity/application"
@@ -76,4 +80,74 @@ func TestAuditEventsRepo_AppendRejectsMalformedEvent(t *testing.T) {
 			}
 		})
 	}
+}
+
+type recordingDB struct {
+	sql  string
+	args []any
+	err  error
+}
+
+func (db *recordingDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, db.err
+}
+
+func (db *recordingDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	db.sql = sql
+	db.args = args
+	return nil, db.err
+}
+
+func (db *recordingDB) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
+
+func TestAuditEventsRepo_ListByMerchantQueryShape(t *testing.T) {
+	t.Parallel()
+
+	sentinelErr := errors.New("stop after recording")
+	merchantID := uuid.New()
+	cursorID := uuid.New()
+	cursorAt := time.Date(2026, 11, 28, 15, 0, 0, 123456000, time.FixedZone("BRT", -3*3600))
+
+	t.Run("without cursor", func(t *testing.T) {
+		t.Parallel()
+		db := &recordingDB{err: sentinelErr}
+		repo := pgstore.NewAuditEventsRepo(db)
+		_, err := repo.ListByMerchant(t.Context(), merchantID, application.AuditListFilter{
+			Action:   "api_key.created",
+			Limit:    10,
+			PeekNext: true,
+		})
+		if !errors.Is(err, sentinelErr) {
+			t.Fatalf("err = %v, want sentinel", err)
+		}
+		if strings.Contains(db.sql, "(occurred_at, id) <") {
+			t.Errorf("unexpected cursor predicate in SQL: %s", db.sql)
+		}
+		if len(db.args) != 3 || db.args[0] != merchantID || db.args[1] != "api_key.created" || db.args[2] != 11 {
+			t.Fatalf("args = %#v, want [merchantID, action, 11]", db.args)
+		}
+	})
+
+	t.Run("with cursor", func(t *testing.T) {
+		t.Parallel()
+		db := &recordingDB{err: sentinelErr}
+		repo := pgstore.NewAuditEventsRepo(db)
+		_, err := repo.ListByMerchant(t.Context(), merchantID, application.AuditListFilter{
+			Action:   "api_key.created",
+			After:    &application.AuditCursor{OccurredAt: cursorAt, ID: cursorID},
+			Limit:    application.MaxAuditListLimit,
+			PeekNext: true,
+		})
+		if !errors.Is(err, sentinelErr) {
+			t.Fatalf("err = %v, want sentinel", err)
+		}
+		if !strings.Contains(db.sql, "(occurred_at, id) < ($3, $4)") {
+			t.Errorf("missing cursor predicate in SQL: %s", db.sql)
+		}
+		if len(db.args) != 5 || db.args[0] != merchantID || db.args[1] != "api_key.created" ||
+			!db.args[2].(time.Time).Equal(cursorAt.UTC()) || db.args[2].(time.Time).Location() != time.UTC ||
+			db.args[3] != cursorID || db.args[4] != application.MaxAuditListLimit+1 {
+			t.Fatalf("args = %#v", db.args)
+		}
+	})
 }

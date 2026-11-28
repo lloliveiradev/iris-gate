@@ -31,7 +31,7 @@ var RouteMe = httproute.RouteSpec{
 // Routes returns the declaration of every route Mount registers. apps/api
 // collects it into the route registry.
 func Routes() []httproute.RouteSpec {
-	return []httproute.RouteSpec{RouteMe, RouteJWKS, RouteReauthenticate}
+	return []httproute.RouteSpec{RouteMe, RouteJWKS, RouteReauthenticate, RouteListAuditEvents}
 }
 
 // Deps groups what the handlers consume. Merchant and API key management are
@@ -46,6 +46,9 @@ type Deps struct {
 	// Reauthenticate serves step-up. Without it POST /v1/auth/reauthenticate
 	// is not mounted.
 	Reauthenticate *application.ReauthenticateUseCase
+	// ListAuditEvents serves GET /v1/audit-events. Without it the route is not
+	// mounted.
+	ListAuditEvents *application.ListAuditEventsUseCase
 	// Clock tells the JWKS handler which keys have expired. A nil clock falls
 	// back to the system clock.
 	Clock application.Clock
@@ -73,6 +76,10 @@ func Mount(r chi.Router, d Deps) {
 	if d.Reauthenticate != nil {
 		r.With(d.RequireAccess(RouteReauthenticate)).
 			Method(RouteReauthenticate.Method, RouteReauthenticate.Pattern, handleReauthenticate(d.Reauthenticate))
+	}
+	if d.ListAuditEvents != nil {
+		r.With(d.RequireAccess(RouteListAuditEvents)).
+			Method(RouteListAuditEvents.Method, RouteListAuditEvents.Pattern, handleListAuditEvents(d.ListAuditEvents))
 	}
 }
 

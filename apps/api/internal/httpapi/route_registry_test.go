@@ -45,9 +45,10 @@ func nopHandler(http.ResponseWriter, *http.Request) {}
 func fullMounters(guard httproute.Guard) httpapi.Mounters {
 	return httpapi.Mounters{
 		Identity: identityhttp.Deps{
-			RequireAccess:  guard,
-			JWKS:           &tokens.KeySet{},
-			Reauthenticate: &identityapp.ReauthenticateUseCase{},
+			RequireAccess:   guard,
+			JWKS:            &tokens.KeySet{},
+			Reauthenticate:  &identityapp.ReauthenticateUseCase{},
+			ListAuditEvents: &identityapp.ListAuditEventsUseCase{},
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: &paymentsapp.CreatePaymentIntentUseCase{},
@@ -203,7 +204,7 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				m.Identity = identityhttp.Deps{}
 				return m
 			}(),
-			missing: []string{"GET /v1/me", "GET /.well-known/jwks.json", "POST /v1/auth/reauthenticate"},
+			missing: []string{"GET /v1/me", "GET /.well-known/jwks.json", "POST /v1/auth/reauthenticate", "GET /v1/audit-events"},
 		},
 		"jwks not wired": {
 			mounters: func() httpapi.Mounters {
@@ -220,6 +221,14 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/auth/reauthenticate"},
+		},
+		"list audit events not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ListAuditEvents = nil
+				return m
+			}(),
+			missing: []string{"GET /v1/audit-events"},
 		},
 		"payments repository not wired": {
 			mounters: func() httpapi.Mounters {
