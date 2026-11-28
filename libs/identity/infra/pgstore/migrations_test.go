@@ -8,15 +8,17 @@ import (
 	"testing"
 )
 
-// Phase 08 identity migrations (plan section 1 reserves 0006 to 0009).
+// Phase 08 identity migrations (plan section 1 reserves 0006 to 0009; 0011
+// adds the session scope of refresh tokens in task 08.6).
 const (
 	migration0006 = "0006_identity_users_and_tokens.sql"
 	migration0007 = "0007_identity_memberships_invitations_staff.sql"
 	migration0008 = "0008_identity_api_keys_kinds.sql"
 	migration0009 = "0009_identity_audit_events.sql"
+	migration0011 = "0011_identity_refresh_token_session_scope.sql"
 )
 
-var phase08Migrations = []string{migration0006, migration0007, migration0008, migration0009}
+var phase08Migrations = []string{migration0006, migration0007, migration0008, migration0009, migration0011}
 
 // uuidIDColumn matches the audit_events id column whatever the column spacing.
 var uuidIDColumn = regexp.MustCompile(`(?m)^id\s+UUID\s+PRIMARY KEY\s+DEFAULT\s+gen_random_uuid\(\),$`)
@@ -107,6 +109,40 @@ func TestMigration0008_BackfillsBeforeRequiringKindAndName(t *testing.T) {
 	}
 	if strings.Contains(sql, "DELETE FROM") || strings.Contains(sql, "DROP COLUMN") {
 		t.Error("0008 must not delete rows or drop columns")
+	}
+}
+
+// TestMigration0011_BackfillsAuthTimeBeforeRequiringIt checks that existing
+// refresh tokens get auth_time = created_at before the column becomes NOT
+// NULL, that a platform row may not carry a merchant, and that the migration
+// only adds: no grant, no deleted row, no dropped column.
+func TestMigration0011_BackfillsAuthTimeBeforeRequiringIt(t *testing.T) {
+	t.Parallel()
+	sql := strings.Join(statements(readMigration(t, migration0011)), "\n")
+
+	const (
+		backfill = "UPDATE refresh_tokens SET auth_time = created_at WHERE auth_time IS NULL;"
+		required = "ALTER TABLE refresh_tokens ALTER COLUMN auth_time SET NOT NULL;"
+	)
+	for _, want := range []string{
+		"ADD COLUMN merchant_id UUID REFERENCES merchants (id),",
+		"ADD COLUMN auth_time   TIMESTAMPTZ,",
+		"CHECK (audience = 'iris-dashboard' OR merchant_id IS NULL);",
+		backfill,
+		required,
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("migration lacks %q", want)
+		}
+	}
+	if strings.Index(sql, backfill) > strings.Index(sql, required) {
+		t.Error("existing rows must be backfilled before auth_time becomes NOT NULL")
+	}
+	if strings.Contains(sql, "GRANT ") {
+		t.Error("0011 must not grant any privilege")
+	}
+	if strings.Contains(sql, "DELETE FROM") || strings.Contains(sql, "DROP COLUMN") {
+		t.Error("0011 must not delete rows or drop columns")
 	}
 }
 

@@ -57,6 +57,21 @@ var (
 
 	// ErrRefreshTokenNotFound is returned when no refresh token matches the hash.
 	ErrRefreshTokenNotFound = errors.New("refresh token not found")
+	// ErrRefreshTokenInvalid is returned for a refresh token that is unknown,
+	// malformed or expired. Nothing is revoked.
+	ErrRefreshTokenInvalid = errors.New("refresh token invalid")
+	// ErrRefreshTokenReused is returned for a refresh token presented after it
+	// was revoked, or after it was rotated and the grace window passed. Its
+	// whole family has been revoked (ADR-0005).
+	ErrRefreshTokenReused = errors.New("refresh token reused")
+	// ErrSessionRevoked is returned when a refresh finds that the user is
+	// disabled, the membership was removed, the staff record is gone or the
+	// merchant is suspended. The family has been revoked.
+	ErrSessionRevoked = errors.New("session revoked")
+	// ErrConcurrentRefresh is returned when a refresh token rotated within the
+	// grace window is presented again and its successor is not in this
+	// process's grace cache. The family stays intact; the client may retry.
+	ErrConcurrentRefresh = errors.New("concurrent refresh")
 	// ErrUserTokenNotFound is returned when no user token of the purpose matches the hash.
 	ErrUserTokenNotFound = errors.New("user token not found")
 )

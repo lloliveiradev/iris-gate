@@ -10,46 +10,47 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// refreshTokenArgs are the NewRefreshToken arguments a test case changes.
-type refreshTokenArgs struct {
-	id        uuid.UUID
-	userID    uuid.UUID
-	familyID  uuid.UUID
-	audience  domain.Audience
-	tokenHash string
-	expiresAt time.Time
-}
+// fixtureGraceWindow is the ADR-0005 default grace window.
+const fixtureGraceWindow = 10 * time.Second
 
-func validRefreshTokenArgs() refreshTokenArgs {
-	return refreshTokenArgs{
-		id:        uuid.New(),
-		userID:    uuid.New(),
-		familyID:  uuid.New(),
-		audience:  domain.AudienceDashboard,
-		tokenHash: fixtureTokenHash,
-		expiresAt: fixtureExpiry,
+func validRefreshTokenParams() domain.RefreshTokenParams {
+	return domain.RefreshTokenParams{
+		ID:         uuid.New(),
+		UserID:     uuid.New(),
+		FamilyID:   uuid.New(),
+		Audience:   domain.AudienceDashboard,
+		MerchantID: uuid.New(),
+		TokenHash:  fixtureTokenHash,
+		AuthTime:   fixtureNow,
+		ExpiresAt:  fixtureExpiry,
 	}
-}
-
-func newRefreshToken(id uuid.UUID, a refreshTokenArgs) (domain.RefreshToken, error) {
-	return domain.NewRefreshToken(id, a.userID, a.familyID, a.audience, a.tokenHash, a.expiresAt, fixtureNow)
 }
 
 func TestNewRefreshToken(t *testing.T) {
 	t.Parallel()
 
-	args := validRefreshTokenArgs()
-	id := args.id
-	rt, err := newRefreshToken(id, args)
+	p := validRefreshTokenParams()
+	rt, err := domain.NewRefreshToken(p, fixtureNow)
 	if err != nil {
 		t.Fatalf("NewRefreshToken err = %v", err)
 	}
-	if rt.ID != id || rt.UserID != args.userID || rt.FamilyID != args.familyID || rt.Audience != args.audience ||
-		rt.TokenHash != args.tokenHash || !rt.ExpiresAt.Equal(args.expiresAt) || !rt.CreatedAt.Equal(fixtureNow) {
+	if rt.ID != p.ID || rt.UserID != p.UserID || rt.FamilyID != p.FamilyID || rt.Audience != p.Audience ||
+		rt.MerchantID != p.MerchantID || rt.TokenHash != p.TokenHash || !rt.AuthTime.Equal(p.AuthTime) ||
+		!rt.ExpiresAt.Equal(p.ExpiresAt) || !rt.CreatedAt.Equal(fixtureNow) {
 		t.Errorf("refresh token = %+v", rt)
 	}
 	if rt.ReplacedBy != nil || rt.RotatedAt != nil || rt.RevokedAt != nil {
 		t.Errorf("new token replaced by %v, rotated at %v, revoked at %v; want none", rt.ReplacedBy, rt.RotatedAt, rt.RevokedAt)
+	}
+}
+
+func TestNewRefreshToken_PlatformHasNoMerchant(t *testing.T) {
+	t.Parallel()
+
+	p := validRefreshTokenParams()
+	p.Audience, p.MerchantID = domain.AudiencePlatform, uuid.Nil
+	if _, err := domain.NewRefreshToken(p, fixtureNow); err != nil {
+		t.Fatalf("NewRefreshToken err = %v", err)
 	}
 }
 
@@ -58,23 +59,92 @@ func TestNewRefreshToken_Invalid(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		mutate func(*refreshTokenArgs)
+		mutate func(*domain.RefreshTokenParams)
 	}{
-		{"nil id", func(a *refreshTokenArgs) { a.id = uuid.Nil }},
-		{"no user", func(a *refreshTokenArgs) { a.userID = uuid.Nil }},
-		{"no family", func(a *refreshTokenArgs) { a.familyID = uuid.Nil }},
-		{"unknown audience", func(a *refreshTokenArgs) { a.audience = "iris-checkout" }},
-		{"no token hash", func(a *refreshTokenArgs) { a.tokenHash = "" }},
-		{"already expired", func(a *refreshTokenArgs) { a.expiresAt = fixtureNow.Add(-time.Second) }},
+		{"nil id", func(p *domain.RefreshTokenParams) { p.ID = uuid.Nil }},
+		{"no user", func(p *domain.RefreshTokenParams) { p.UserID = uuid.Nil }},
+		{"no family", func(p *domain.RefreshTokenParams) { p.FamilyID = uuid.Nil }},
+		{"unknown audience", func(p *domain.RefreshTokenParams) { p.Audience = "iris-checkout" }},
+		{"dashboard without merchant", func(p *domain.RefreshTokenParams) { p.MerchantID = uuid.Nil }},
+		{"platform with merchant", func(p *domain.RefreshTokenParams) { p.Audience = domain.AudiencePlatform }},
+		{"no token hash", func(p *domain.RefreshTokenParams) { p.TokenHash = "" }},
+		{"no auth time", func(p *domain.RefreshTokenParams) { p.AuthTime = time.Time{} }},
+		{"auth time in the future", func(p *domain.RefreshTokenParams) { p.AuthTime = fixtureNow.Add(time.Second) }},
+		{"already expired", func(p *domain.RefreshTokenParams) { p.ExpiresAt = fixtureNow.Add(-time.Second) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			args := validRefreshTokenArgs()
-			tt.mutate(&args)
-			if _, err := newRefreshToken(args.id, args); !errors.Is(err, domain.ErrValidation) {
+			p := validRefreshTokenParams()
+			tt.mutate(&p)
+			if _, err := domain.NewRefreshToken(p, fixtureNow); !errors.Is(err, domain.ErrValidation) {
 				t.Fatalf("err = %v, want ErrValidation", err)
 			}
 		})
+	}
+}
+
+func TestRefreshToken_State(t *testing.T) {
+	t.Parallel()
+
+	rotatedAt := fixtureNow
+	replacement := uuid.New()
+	rotated := func(rt *domain.RefreshToken) { rt.ReplacedBy, rt.RotatedAt = &replacement, &rotatedAt }
+
+	tests := []struct {
+		name   string
+		mutate func(*domain.RefreshToken)
+		at     time.Time
+		want   domain.RefreshTokenState
+	}{
+		{"fresh", func(*domain.RefreshToken) {}, fixtureNow, domain.RefreshTokenFresh},
+		{"expired", func(*domain.RefreshToken) {}, fixtureExpiry, domain.RefreshTokenExpired},
+		{"rotated, inside the window", rotated, fixtureNow.Add(fixtureGraceWindow), domain.RefreshTokenInGrace},
+		{"rotated, past the window", rotated, fixtureNow.Add(fixtureGraceWindow + time.Nanosecond), domain.RefreshTokenReused},
+		{"rotated without a timestamp", func(rt *domain.RefreshToken) { rt.ReplacedBy = &replacement }, fixtureNow, domain.RefreshTokenReused},
+		{"revoked", func(rt *domain.RefreshToken) { rt.RevokedAt = &rotatedAt }, fixtureNow, domain.RefreshTokenReused},
+		{"rotated then revoked, inside the window", func(rt *domain.RefreshToken) {
+			rotated(rt)
+			rt.RevokedAt = &rotatedAt
+		}, fixtureNow, domain.RefreshTokenReused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rt, err := domain.NewRefreshToken(validRefreshTokenParams(), fixtureNow)
+			if err != nil {
+				t.Fatalf("NewRefreshToken: %v", err)
+			}
+			tt.mutate(&rt)
+			if got := rt.State(tt.at, fixtureGraceWindow); got != tt.want {
+				t.Errorf("State = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRefreshToken_Rotate(t *testing.T) {
+	t.Parallel()
+
+	current, err := domain.NewRefreshToken(validRefreshTokenParams(), fixtureNow)
+	if err != nil {
+		t.Fatalf("NewRefreshToken: %v", err)
+	}
+	at := fixtureNow.Add(time.Minute)
+	nextID := uuid.New()
+	next, err := current.Rotate(nextID, fixtureTokenHash+"-next", fixtureExpiry.Add(time.Hour), at)
+	if err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if next.ID != nextID || next.FamilyID != current.FamilyID || next.UserID != current.UserID ||
+		next.MerchantID != current.MerchantID || next.Audience != current.Audience || !next.AuthTime.Equal(current.AuthTime) {
+		t.Errorf("successor = %+v", next)
+	}
+	if current.ReplacedBy == nil || *current.ReplacedBy != nextID || current.RotatedAt == nil || !current.RotatedAt.Equal(at) {
+		t.Errorf("rotated token replaced by %v at %v", current.ReplacedBy, current.RotatedAt)
+	}
+
+	if _, err := current.Rotate(uuid.New(), fixtureTokenHash+"-again", fixtureExpiry.Add(time.Hour), at); !errors.Is(err, domain.ErrInvalidStatusTransition) {
+		t.Fatalf("second Rotate err = %v, want ErrInvalidStatusTransition", err)
 	}
 }

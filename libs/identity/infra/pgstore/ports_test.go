@@ -15,4 +15,8 @@ var (
 	_ application.PlatformStaffRepo = (*pgstore.PlatformStaffRepo)(nil)
 	_ application.RefreshTokenRepo  = (*pgstore.RefreshTokensRepo)(nil)
 	_ application.UserTokenRepo     = (*pgstore.UserTokensRepo)(nil)
+
+	_ application.RefreshTokenRotationStore = (*pgstore.RefreshTokensRepo)(nil)
+	_ application.RefreshTokenFamilyRevoker = (*pgstore.RefreshTokensRepo)(nil)
+	_ application.SessionTransactor         = (*pgstore.SessionTransactor)(nil)
 )

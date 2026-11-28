@@ -252,7 +252,7 @@ Area labels follow `AGENTS.md`: `identity`, `api`, `core`, `security`, `contract
 - **Goal:** Implement `POST /v1/auth/login`, `POST /v1/auth/refresh` (with single-flight rotation, benign-race grace window, and family reuse revocation), and `POST /v1/auth/logout`.
 - **Labels:** `identity`, `api`, `security`.
 - **Dependencies:** `08.1`, `08.2`, `08.3`, `08.5`.
-- **Migration number:** None (uses `0006` `refresh_tokens`).
+- **Migration number:** `0011` (adds `refresh_tokens.merchant_id` and `auth_time` to the `0006` table: a refresh must re-check the session's own membership, re-issue `mid`, and keep the sign-in `auth_time` so it never satisfies step-up).
 - **Estimated size:** M (4–5 h).
 - **Files:**
   - `libs/identity/application/login.go`, `refresh_session.go`, `logout.go` + unit tests

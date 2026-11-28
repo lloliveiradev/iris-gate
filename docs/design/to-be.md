@@ -517,7 +517,9 @@ erDiagram
     uuid user_id
     uuid family_id
     text audience "iris-dashboard | iris-platform"
+    uuid merchant_id "dashboard session scope, 08.6"
     text token_hash UK
+    timestamptz auth_time "sign-in time, kept on rotation"
     uuid replaced_by
     timestamptz rotated_at "ADR-0005 grace window"
     timestamptz expires_at

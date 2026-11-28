@@ -76,12 +76,14 @@ func newRepositoryPool(ctx context.Context, t *testing.T) *pgxpool.Pool {
 		t.Fatalf("connect as iris_app: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	// refresh_tokens.auth_time is the last identity migration (0011).
 	var migrated bool
-	if err := pool.QueryRow(ctx, `SELECT to_regclass('audit_events') IS NOT NULL`).Scan(&migrated); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_name = 'refresh_tokens' AND column_name = 'auth_time')`).Scan(&migrated); err != nil {
 		t.Fatalf("check migrations: %v", err)
 	}
 	if !migrated {
-		t.Fatalf("%s points at a database without migration 0009; run make migrate", appDatabaseURLEnv)
+		t.Fatalf("%s points at a database without migration 0011; run make migrate", appDatabaseURLEnv)
 	}
 	return pool
 }
@@ -277,12 +279,15 @@ func TestIntegration_RefreshTokens_CreateAndLoadByHash(t *testing.T) {
 	pool := newRepositoryPool(ctx, t)
 	repo := pgstore.NewRefreshTokensRepo(pool)
 	user := createUser(ctx, t, pool)
+	merchant := createMerchant(ctx, t, pool)
 	familyID, now := uuid.New(), testNow()
 
 	newToken := func() domain.RefreshToken {
 		t.Helper()
-		rt, err := domain.NewRefreshToken(uuid.New(), user.ID, familyID, domain.AudienceDashboard,
-			uniqueTokenHash(), now.Add(refreshTokenTTL), now)
+		rt, err := domain.NewRefreshToken(domain.RefreshTokenParams{
+			ID: uuid.New(), UserID: user.ID, FamilyID: familyID, Audience: domain.AudienceDashboard,
+			MerchantID: merchant.ID, TokenHash: uniqueTokenHash(), AuthTime: now, ExpiresAt: now.Add(refreshTokenTTL),
+		}, now)
 		if err != nil {
 			t.Fatalf("NewRefreshToken: %v", err)
 		}
