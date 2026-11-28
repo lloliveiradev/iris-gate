@@ -40,6 +40,7 @@ const (
 // Wire values the middleware answers with.
 const (
 	replayHeader         = "Idempotent-Replay"
+	problemContentType   = "application/problem+json"
 	conflictTitle        = "idempotency_conflict"
 	inProgressTitle      = "idempotency_in_progress"
 	invalidKeyTitle      = "invalid_idempotency_key"
@@ -341,24 +342,23 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
-func problemTitle(t *testing.T, rec *httptest.ResponseRecorder) string {
-	t.Helper()
-	var problem struct {
-		Title string `json:"title"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
-		t.Fatalf("decode problem %q: %v", rec.Body.String(), err)
-	}
-	return problem.Title
-}
-
 func requireProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, title string) {
 	t.Helper()
 	if rec.Code != status {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, status, rec.Body.String())
 	}
-	if got := problemTitle(t, rec); got != title {
-		t.Fatalf("title = %q, want %q", got, title)
+	if ct := rec.Header().Get("Content-Type"); ct != problemContentType {
+		t.Fatalf("Content-Type = %q, want %q", ct, problemContentType)
+	}
+	var problem struct {
+		Title  string `json:"title"`
+		Status int    `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("decode problem %q: %v", rec.Body.String(), err)
+	}
+	if problem.Title != title || problem.Status != status {
+		t.Fatalf("problem = {title:%q status:%d}, want {title:%q status:%d}", problem.Title, problem.Status, title, status)
 	}
 }
 
