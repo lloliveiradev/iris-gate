@@ -1,0 +1,18 @@
+package pgstore_test
+
+import (
+	"github.com/iris-gate/iris-gate/libs/identity/application"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
+)
+
+// Every adapter implements its application port.
+var (
+	_ application.MerchantRepo      = pgstore.MerchantsRepo{}
+	_ application.APIKeyRepo        = pgstore.APIKeysRepo{}
+	_ application.UserRepo          = (*pgstore.UsersRepo)(nil)
+	_ application.MembershipRepo    = (*pgstore.MembershipsRepo)(nil)
+	_ application.InvitationRepo    = (*pgstore.InvitationsRepo)(nil)
+	_ application.PlatformStaffRepo = (*pgstore.PlatformStaffRepo)(nil)
+	_ application.RefreshTokenRepo  = (*pgstore.RefreshTokensRepo)(nil)
+	_ application.UserTokenRepo     = (*pgstore.UserTokensRepo)(nil)
+)

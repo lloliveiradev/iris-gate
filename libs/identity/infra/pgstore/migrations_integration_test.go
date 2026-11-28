@@ -175,45 +175,38 @@ func embeddedMigrations(t *testing.T) []string {
 	return names
 }
 
-// seedMerchant inserts a merchant through the phase 07 repository method.
-func seedMerchant(ctx context.Context, t *testing.T, repo *pgstore.Repo) uuid.UUID {
+// seedMerchant inserts a merchant with the phase 07 columns only, as the phase
+// 07 insert did, so it works before and after 0006. The repository now writes
+// the phase 08 columns as well.
+func seedMerchant(ctx context.Context, t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
-	now := time.Now().UTC()
-	m := domain.Merchant{
-		ID:           uuid.New(),
-		LegalName:    fixtureLegalName,
-		Document:     fixtureDocument,
-		ContactEmail: fixtureContactEmail,
-		Status:       domain.MerchantActive,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-	if err := repo.Create(ctx, m); err != nil {
+	var id uuid.UUID
+	err := pool.QueryRow(ctx,
+		`INSERT INTO merchants (legal_name, document, contact_email, status) VALUES ($1, $2, $3, $4) RETURNING id`,
+		fixtureLegalName, fixtureDocument, fixtureContactEmail, string(domain.MerchantActive)).Scan(&id)
+	if err != nil {
 		t.Fatalf("seed merchant: %v", err)
 	}
-	return m.ID
+	return id
 }
 
-// seedAPIKey inserts a key through the phase 07 repository method, which
-// writes neither kind nor name.
-func seedAPIKey(ctx context.Context, t *testing.T, repo *pgstore.Repo, merchantID uuid.UUID, prefix string, status domain.APIKeyStatus) uuid.UUID {
+// seedAPIKey inserts a key with the phase 07 columns only, as the phase 07
+// insert did: it writes neither kind nor name.
+func seedAPIKey(ctx context.Context, t *testing.T, pool *pgxpool.Pool, merchantID uuid.UUID, prefix string, status domain.APIKeyStatus) uuid.UUID {
 	t.Helper()
-	k := domain.APIKey{
-		ID:         uuid.New(),
-		MerchantID: merchantID,
-		Prefix:     prefix,
-		Hash:       fixtureKeyHash,
-		Status:     status,
-		Scopes:     []string{},
-		CreatedAt:  time.Now().UTC(),
-	}
+	var revokedAt *time.Time
 	if status == domain.APIKeyRevoked {
-		k.RevokedAt = &k.CreatedAt
+		now := time.Now().UTC()
+		revokedAt = &now
 	}
-	if err := repo.CreateAPIKey(ctx, k); err != nil {
+	var id uuid.UUID
+	err := pool.QueryRow(ctx,
+		`INSERT INTO api_keys (merchant_id, prefix, hash, status, revoked_at) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		merchantID, prefix, fixtureKeyHash, string(status), revokedAt).Scan(&id)
+	if err != nil {
 		t.Fatalf("seed api key %s: %v", prefix, err)
 	}
-	return k.ID
+	return id
 }
 
 func seedUser(ctx context.Context, t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
@@ -288,18 +281,17 @@ func TestMigrations_ApplyToAnEmptySchemaOnce(t *testing.T) {
 // TestMigrations_FromPhase07BackfillExistingRows covers M2 and M3: on a phase
 // 07 schema with a merchant and its keys, MigrateEmbedded applies only 0006 to
 // 0009, existing keys become secret keys named legacy with their hash intact,
-// the merchant becomes sales-led and unapproved, and the phase 07 insert path
-// still works.
+// the merchant becomes sales-led and unapproved, and an insert with the phase
+// 07 columns only still works.
 func TestMigrations_FromPhase07BackfillExistingRows(t *testing.T) {
 	ctx := testContext(t)
 	pool := newSchemaPool(ctx, t)
-	repo := pgstore.New(pool)
 
 	migrateToPhase07(ctx, t, pool)
-	merchantID := seedMerchant(ctx, t, repo)
+	merchantID := seedMerchant(ctx, t, pool)
 	legacyKeys := []uuid.UUID{
-		seedAPIKey(ctx, t, repo, merchantID, fixtureKeyPrefix+"active", domain.APIKeyActive),
-		seedAPIKey(ctx, t, repo, merchantID, fixtureKeyPrefix+"revoked", domain.APIKeyRevoked),
+		seedAPIKey(ctx, t, pool, merchantID, fixtureKeyPrefix+"active", domain.APIKeyActive),
+		seedAPIKey(ctx, t, pool, merchantID, fixtureKeyPrefix+"revoked", domain.APIKeyRevoked),
 	}
 
 	migrateAll(ctx, t, pool)
@@ -318,7 +310,7 @@ func TestMigrations_FromPhase07BackfillExistingRows(t *testing.T) {
 		t.Errorf("merchant onboarding = %q, approved_at = %v; want sales_led and NULL", onboarding, approvedAt)
 	}
 
-	afterMigration := seedAPIKey(ctx, t, repo, merchantID, fixtureKeyPrefix+"after", domain.APIKeyActive)
+	afterMigration := seedAPIKey(ctx, t, pool, merchantID, fixtureKeyPrefix+"after", domain.APIKeyActive)
 	for _, id := range append(legacyKeys, afterMigration) {
 		var kind, name string
 		var hash, createdBy *string
@@ -351,7 +343,7 @@ func TestMigrations_RejectASecondActiveOwner(t *testing.T) {
 	ctx := testContext(t)
 	pool := newSchemaPool(ctx, t)
 	migrateAll(ctx, t, pool)
-	merchantID := seedMerchant(ctx, t, pgstore.New(pool))
+	merchantID := seedMerchant(ctx, t, pool)
 	owner := seedUser(ctx, t, pool, fixtureOwnerEmail)
 	second := seedUser(ctx, t, pool, fixtureSecondEmail)
 
@@ -378,7 +370,7 @@ func TestMigrations_APIKeyHashMatchesKind(t *testing.T) {
 	ctx := testContext(t)
 	pool := newSchemaPool(ctx, t)
 	migrateAll(ctx, t, pool)
-	merchantID := seedMerchant(ctx, t, pgstore.New(pool))
+	merchantID := seedMerchant(ctx, t, pool)
 	hash := fixtureKeyHash
 
 	tests := []struct {
