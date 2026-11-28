@@ -9,6 +9,7 @@ import { PrismaService } from '../../infra/prisma/prisma.service';
 import {
   ABOVE_INT32_AMOUNT_CENTS,
   BLOCKED_CARD_FINGERPRINT,
+  CONFLICTING_CARD_FINGERPRINT,
   CONFLICTING_CURRENCY,
   CONFLICTING_MERCHANT_ID,
   type InternalHttpHarness,
@@ -23,7 +24,11 @@ import {
   WRONG_SAME_LENGTH_TOKEN,
   WRONG_SHORTER_TOKEN,
 } from './risk.test-fixtures';
-import type { ProblemDto, RiskAssessmentResponseDto } from './risk-assessment.dto';
+import type {
+  ProblemDto,
+  RiskAssessmentRequestDto,
+  RiskAssessmentResponseDto,
+} from './risk-assessment.dto';
 import { RISK_ASSESSMENTS_PATH } from './risk-assessment.controller';
 import { RiskModule } from './risk.module';
 import { ServiceTokenGuard } from './service-token.guard';
@@ -142,13 +147,14 @@ describe('POST /internal/v1/risk-assessments (HTTP)', () => {
       expect(harness.store.saved).toHaveLength(1);
     });
 
-    it.each([
+    it.each<[string, Partial<RiskAssessmentRequestDto>]>([
       ['merchant_id', { merchant_id: CONFLICTING_MERCHANT_ID }],
       ['amount_cents', { amount_cents: ABOVE_INT32_AMOUNT_CENTS }],
       ['currency', { currency: CONFLICTING_CURRENCY }],
+      ['card_fingerprint', { card_fingerprint: CONFLICTING_CARD_FINGERPRINT }],
     ])(
       'returns 409 application/problem+json when a repeat conflicts on %s',
-      async (_field, overrides) => {
+      async (field, overrides) => {
         harness = await startInternalHttpHarness();
         await postRiskAssessment(harness.baseUrl, validRiskRequestDto());
 
@@ -162,6 +168,7 @@ describe('POST /internal/v1/risk-assessments (HTTP)', () => {
           type: 'about:blank',
           title: 'assessment_conflict',
           status: 409,
+          detail: expect.stringContaining(field),
         });
         expect(harness.store.saved).toHaveLength(1);
       },

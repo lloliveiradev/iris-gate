@@ -201,4 +201,51 @@ describeWithDatabase('POST /internal/v1/risk-assessments (Postgres integration)'
       await app.close();
     }
   });
+
+  it('returns 409 application/problem+json when a repeat conflicts on card_fingerprint', async () => {
+    const { app, baseUrl } = await startPostgresInternalApp(false);
+    try {
+      const intentId = newIntent();
+      const originalCard = newCard();
+      const conflictingCard = newCard();
+
+      const first = await postRiskAssessment<RiskAssessmentResponseDto>(
+        baseUrl,
+        validRiskRequestDto({
+          payment_intent_id: intentId,
+          card_fingerprint: originalCard,
+        }),
+      );
+      expect(first.status).toBe(200);
+
+      const conflict = await postRiskAssessment<ProblemDto>(
+        baseUrl,
+        validRiskRequestDto({
+          payment_intent_id: intentId,
+          card_fingerprint: conflictingCard,
+        }),
+      );
+      expect(conflict.status).toBe(409);
+      expect(conflict.contentType).toContain('application/problem+json');
+      expect(conflict.body).toMatchObject({
+        type: 'about:blank',
+        title: 'assessment_conflict',
+        status: 409,
+        detail: expect.stringContaining('card_fingerprint'),
+      });
+
+      const [assessmentCount, attemptedCount, stored] = await Promise.all([
+        prisma.riskAssessment.count({ where: { paymentIntentId: intentId } }),
+        prisma.paymentOutcome.count({
+          where: { paymentIntentId: intentId, outcome: PaymentOutcomeKind.attempted },
+        }),
+        prisma.riskAssessment.findUniqueOrThrow({ where: { paymentIntentId: intentId } }),
+      ]);
+      expect(assessmentCount).toBe(1);
+      expect(attemptedCount).toBe(1);
+      expect(stored.accountRef).toBe(originalCard);
+    } finally {
+      await app.close();
+    }
+  });
 });
