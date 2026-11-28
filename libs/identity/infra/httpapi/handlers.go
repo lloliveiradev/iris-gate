@@ -31,7 +31,15 @@ var RouteMe = httproute.RouteSpec{
 // Routes returns the declaration of every route Mount registers. apps/api
 // collects it into the route registry.
 func Routes() []httproute.RouteSpec {
-	return []httproute.RouteSpec{RouteMe, RouteJWKS, RouteReauthenticate, RouteListAuditEvents}
+	return []httproute.RouteSpec{
+		RouteMe,
+		RouteJWKS,
+		RouteLogin,
+		RouteRefresh,
+		RouteLogout,
+		RouteReauthenticate,
+		RouteListAuditEvents,
+	}
 }
 
 // Deps groups what the handlers consume. Merchant and API key management are
@@ -43,6 +51,13 @@ type Deps struct {
 	// JWKS publishes the public signing keys (*tokens.KeySet in production).
 	// Without it GET /.well-known/jwks.json is not mounted.
 	JWKS JWKSPublisher
+	// Login serves POST /v1/auth/login. Without it the route is not mounted.
+	Login *application.LoginUseCase
+	// RefreshSession serves POST /v1/auth/refresh. Without it the route is not
+	// mounted.
+	RefreshSession *application.RefreshSessionUseCase
+	// Logout serves POST /v1/auth/logout. Without it the route is not mounted.
+	Logout *application.LogoutUseCase
 	// Reauthenticate serves step-up. Without it POST /v1/auth/reauthenticate
 	// is not mounted.
 	Reauthenticate *application.ReauthenticateUseCase
@@ -72,6 +87,15 @@ func Mount(r chi.Router, d Deps) {
 	r.With(d.RequireAccess(RouteMe)).Method(RouteMe.Method, RouteMe.Pattern, http.HandlerFunc(handleMe))
 	if d.JWKS != nil {
 		r.With(d.RequireAccess(RouteJWKS)).Method(RouteJWKS.Method, RouteJWKS.Pattern, handleJWKS(d.JWKS, clock))
+	}
+	if d.Login != nil {
+		r.With(d.RequireAccess(RouteLogin)).Method(RouteLogin.Method, RouteLogin.Pattern, handleLogin(d.Login))
+	}
+	if d.RefreshSession != nil {
+		r.With(d.RequireAccess(RouteRefresh)).Method(RouteRefresh.Method, RouteRefresh.Pattern, handleRefresh(d.RefreshSession))
+	}
+	if d.Logout != nil {
+		r.With(d.RequireAccess(RouteLogout)).Method(RouteLogout.Method, RouteLogout.Pattern, handleLogout(d.Logout))
 	}
 	if d.Reauthenticate != nil {
 		r.With(d.RequireAccess(RouteReauthenticate)).

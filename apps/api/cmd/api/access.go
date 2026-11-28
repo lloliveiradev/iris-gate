@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iris-gate/iris-gate/apps/api/internal/config"
 
 	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/gracecache"
 	identityhasher "github.com/iris-gate/iris-gate/libs/identity/infra/hasher"
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
 	identitypg "github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
@@ -25,7 +27,12 @@ import (
 func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, error) {
 	merchants, keys := identitypg.New(pool).Repos()
 	users := identitypg.NewUsersRepo(pool)
+	memberships := identitypg.NewMembershipsRepo(pool)
+	staff := identitypg.NewPlatformStaffRepo(pool)
+	refreshTokens := identitypg.NewRefreshTokensRepo(pool)
 	clock := identityapp.SystemClock{}
+	ids := identityapp.UUIDGen{}
+	opaqueTokens := identityapp.RandomOpaqueTokens{}
 	hasher := identityhasher.NewDefault()
 	apiKeys := identityapp.NewAuthenticateAPIKeyUseCase(keys, merchants, hasher, clock)
 
@@ -36,15 +43,48 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	// A nil key set is valid below: the issuer then refuses to sign, and the
 	// JWKS handler serves an empty set.
 	issuer := tokens.NewIssuer(keySet, tokens.WithClock(clock.Now))
-	reauthenticate := identityapp.NewReauthenticateUseCase(users, hasher, tokens.NewAccessTokenIssuer(issuer), clock)
+	tokenIssuer := tokens.NewAccessTokenIssuer(issuer)
+	reauthenticate := identityapp.NewReauthenticateUseCase(users, hasher, tokenIssuer, clock)
+
+	login, err := identityapp.NewLoginUseCase(identityapp.LoginDeps{
+		Users:           users,
+		Memberships:     memberships,
+		Staff:           staff,
+		Merchants:       merchants,
+		RefreshTokens:   refreshTokens,
+		Hasher:          hasher,
+		Issuer:          tokenIssuer,
+		Tokens:          opaqueTokens,
+		IDs:             ids,
+		Clock:           clock,
+		RefreshTokenTTL: cfg.RefreshTokenTTL,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("login use case: %w", err)
+	}
+	refreshSession, err := identityapp.NewRefreshSessionUseCase(identityapp.RefreshSessionDeps{
+		Transactor:      identitypg.NewSessionTransactor(pool),
+		Issuer:          tokenIssuer,
+		Tokens:          opaqueTokens,
+		IDs:             ids,
+		Clock:           clock,
+		Cache:           gracecache.New(0),
+		Logger:          slog.Default(),
+		RefreshTokenTTL: cfg.RefreshTokenTTL,
+		GraceWindow:     cfg.RefreshGraceWindow,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("refresh session use case: %w", err)
+	}
+	logout := identityapp.NewLogoutUseCase(refreshTokens, clock)
 
 	var accessTokens *identityapp.AuthenticateAccessTokenUseCase
 	if keySet != nil {
 		accessTokens = identityapp.NewAuthenticateAccessTokenUseCase(
 			tokens.NewAccessTokenVerifier(tokens.NewVerifier(keySet)),
 			users,
-			identitypg.NewMembershipsRepo(pool),
-			identitypg.NewPlatformStaffRepo(pool),
+			memberships,
+			staff,
 			merchants,
 		)
 	}
@@ -53,6 +93,9 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	return identityhttp.Deps{
 		RequireAccess:   auth.RequireAccess,
 		JWKS:            keySet,
+		Login:           login,
+		RefreshSession:  refreshSession,
+		Logout:          logout,
 		Reauthenticate:  reauthenticate,
 		ListAuditEvents: listAuditEvents,
 		Clock:           clock,

@@ -291,7 +291,7 @@ func TestLoad_IgnoresMigratorURL(t *testing.T) {
 	}
 }
 
-// setEnv unsets the database URL, acquirer, mailer and JWT variables, then sets env, for this test only.
+// setEnv unsets the database URL, acquirer, mailer, JWT and session variables, then sets env, for this test only.
 func setEnv(t *testing.T, env map[string]string) {
 	t.Helper()
 	vars := []string{
@@ -307,6 +307,8 @@ func setEnv(t *testing.T, env map[string]string) {
 		config.EnvMailerTLSMode,
 		config.EnvJWTSigningKeys,
 		config.EnvJWTActiveKID,
+		config.EnvRefreshTokenTTL,
+		config.EnvRefreshGraceWindow,
 	}
 	for _, name := range vars {
 		t.Setenv(name, "") // registers the restore of the original value
@@ -777,6 +779,16 @@ func TestLoad_ValidationErrorsNeverEchoSecrets(t *testing.T) {
 			overrides: map[string]string{config.EnvJWTActiveKID: testJWTOtherKID},
 			wantErr:   config.ErrInvalidJWTKeys,
 		},
+		{
+			name:      "invalid refresh token TTL",
+			overrides: map[string]string{config.EnvRefreshTokenTTL: "0s"},
+			wantErr:   config.ErrInvalidRefreshTokenTTL,
+		},
+		{
+			name:      "invalid refresh grace window",
+			overrides: map[string]string{config.EnvRefreshGraceWindow: "-1s"},
+			wantErr:   config.ErrInvalidRefreshGraceWindow,
+		},
 	}
 
 	for _, tt := range tests {
@@ -791,6 +803,101 @@ func TestLoad_ValidationErrorsNeverEchoSecrets(t *testing.T) {
 				if strings.Contains(err.Error(), secret) {
 					t.Errorf("validation error echoed secret: %q", err.Error())
 				}
+			}
+		})
+	}
+}
+
+func TestLoad_SessionDurations(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       map[string]string
+		wantTTL   time.Duration
+		wantGrace time.Duration
+		wantErr   error
+	}{
+		{
+			name:      "defaults use 168h TTL and 10s grace window",
+			wantTTL:   7 * 24 * time.Hour,
+			wantGrace: 10 * time.Second,
+		},
+		{
+			name: "environment overrides both durations",
+			env: map[string]string{
+				config.EnvRefreshTokenTTL:    "24h",
+				config.EnvRefreshGraceWindow: "5s",
+			},
+			wantTTL:   24 * time.Hour,
+			wantGrace: 5 * time.Second,
+		},
+		{
+			name: "surrounding whitespace is trimmed",
+			env: map[string]string{
+				config.EnvRefreshTokenTTL:    " 48h ",
+				config.EnvRefreshGraceWindow: " 15s ",
+			},
+			wantTTL:   48 * time.Hour,
+			wantGrace: 15 * time.Second,
+		},
+		{
+			name:    "empty refresh token TTL fails",
+			env:     map[string]string{config.EnvRefreshTokenTTL: ""},
+			wantErr: config.ErrInvalidRefreshTokenTTL,
+		},
+		{
+			name:    "zero refresh token TTL fails",
+			env:     map[string]string{config.EnvRefreshTokenTTL: "0s"},
+			wantErr: config.ErrInvalidRefreshTokenTTL,
+		},
+		{
+			name:    "negative refresh token TTL fails",
+			env:     map[string]string{config.EnvRefreshTokenTTL: "-1h"},
+			wantErr: config.ErrInvalidRefreshTokenTTL,
+		},
+		{
+			name:    "malformed refresh token TTL fails",
+			env:     map[string]string{config.EnvRefreshTokenTTL: "7d"},
+			wantErr: config.ErrInvalidRefreshTokenTTL,
+		},
+		{
+			name:    "empty refresh grace window fails",
+			env:     map[string]string{config.EnvRefreshGraceWindow: ""},
+			wantErr: config.ErrInvalidRefreshGraceWindow,
+		},
+		{
+			name:    "zero refresh grace window fails",
+			env:     map[string]string{config.EnvRefreshGraceWindow: "0s"},
+			wantErr: config.ErrInvalidRefreshGraceWindow,
+		},
+		{
+			name:    "negative refresh grace window fails",
+			env:     map[string]string{config.EnvRefreshGraceWindow: "-5s"},
+			wantErr: config.ErrInvalidRefreshGraceWindow,
+		},
+		{
+			name:    "malformed refresh grace window fails",
+			env:     map[string]string{config.EnvRefreshGraceWindow: "soon"},
+			wantErr: config.ErrInvalidRefreshGraceWindow,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setEnv(t, tt.env)
+
+			cfg, err := config.Load()
+
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr != nil {
+				return
+			}
+			if cfg.RefreshTokenTTL != tt.wantTTL {
+				t.Errorf("RefreshTokenTTL = %v, want %v", cfg.RefreshTokenTTL, tt.wantTTL)
+			}
+			if cfg.RefreshGraceWindow != tt.wantGrace {
+				t.Errorf("RefreshGraceWindow = %v, want %v", cfg.RefreshGraceWindow, tt.wantGrace)
 			}
 		})
 	}

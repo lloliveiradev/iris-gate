@@ -47,6 +47,9 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 		Identity: identityhttp.Deps{
 			RequireAccess:   guard,
 			JWKS:            &tokens.KeySet{},
+			Login:           &identityapp.LoginUseCase{},
+			RefreshSession:  &identityapp.RefreshSessionUseCase{},
+			Logout:          &identityapp.LogoutUseCase{},
 			Reauthenticate:  &identityapp.ReauthenticateUseCase{},
 			ListAuditEvents: &identityapp.ListAuditEventsUseCase{},
 		},
@@ -129,6 +132,16 @@ func TestRouteRegistry_MatchesTheMountedRoutes(t *testing.T) {
 	}
 }
 
+// wantPublicStatus returns the status a public route answers when called with
+// no credentials and an empty body: GET probes and JWKS answer 200; POST auth
+// endpoints reach their handler directly and reject the empty body with 400.
+func wantPublicStatus(spec httproute.RouteSpec) int {
+	if spec.Method == http.MethodGet {
+		return http.StatusOK
+	}
+	return http.StatusBadRequest
+}
+
 // REG1: every mounted route runs behind the access middleware built from its
 // own declaration, so the registry is what is enforced at runtime.
 func TestRouteRegistry_EveryRouteRunsBehindItsDeclaration(t *testing.T) {
@@ -142,8 +155,9 @@ func TestRouteRegistry_EveryRouteRunsBehindItsDeclaration(t *testing.T) {
 			router.ServeHTTP(rec, requestFor(spec))
 
 			if spec.Access.Kind == httproute.AccessPublic {
-				if rec.Code != http.StatusOK || rec.Header().Get(guardAccessHeader) != "" {
-					t.Fatalf("public route: status %d, guard header %q; want 200 and no guard", rec.Code, rec.Header().Get(guardAccessHeader))
+				want := wantPublicStatus(spec)
+				if rec.Code != want || rec.Header().Get(guardAccessHeader) != "" {
+					t.Fatalf("public route: status %d, guard header %q; want %d and no guard", rec.Code, rec.Header().Get(guardAccessHeader), want)
 				}
 				return
 			}
@@ -175,7 +189,7 @@ func TestRouteRegistry_ProtectedRoutesRejectAnonymousCallers(t *testing.T) {
 
 			want := http.StatusUnauthorized
 			if spec.Access.Kind == httproute.AccessPublic {
-				want = http.StatusOK
+				want = wantPublicStatus(spec)
 			}
 			if rec.Code != want {
 				t.Fatalf("status %d, want %d", rec.Code, want)
@@ -204,7 +218,15 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				m.Identity = identityhttp.Deps{}
 				return m
 			}(),
-			missing: []string{"GET /v1/me", "GET /.well-known/jwks.json", "POST /v1/auth/reauthenticate", "GET /v1/audit-events"},
+			missing: []string{
+				"GET /v1/me",
+				"GET /.well-known/jwks.json",
+				"POST /v1/auth/login",
+				"POST /v1/auth/refresh",
+				"POST /v1/auth/logout",
+				"POST /v1/auth/reauthenticate",
+				"GET /v1/audit-events",
+			},
 		},
 		"jwks not wired": {
 			mounters: func() httpapi.Mounters {
@@ -213,6 +235,30 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"GET /.well-known/jwks.json"},
+		},
+		"login not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.Login = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/login"},
+		},
+		"refresh not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.RefreshSession = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/refresh"},
+		},
+		"logout not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.Logout = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/logout"},
 		},
 		"reauthenticate not wired": {
 			mounters: func() httpapi.Mounters {

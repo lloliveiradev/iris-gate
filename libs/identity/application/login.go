@@ -203,6 +203,7 @@ func (uc *LoginUseCase) openSession(
 	return SessionTokens{
 		AccessToken:          issued.Token,
 		AccessTokenExpiresIn: issued.ExpiresIn,
+		AuthTime:             now,
 		RefreshToken:         raw,
 		RefreshExpiresAt:     token.ExpiresAt,
 		SessionID:            familyID.String(),

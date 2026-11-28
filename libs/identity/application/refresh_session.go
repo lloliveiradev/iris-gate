@@ -237,6 +237,7 @@ func (uc *RefreshSessionUseCase) rotate(
 	return SessionTokens{
 		AccessToken:          issued.Token,
 		AccessTokenExpiresIn: issued.ExpiresIn,
+		AuthTime:             token.AuthTime,
 		RefreshToken:         raw,
 		RefreshExpiresAt:     next.ExpiresAt,
 		SessionID:            token.FamilyID.String(),
