@@ -170,11 +170,25 @@ func (r *AuditEventsRepo) ListByMerchant(
 	merchantID uuid.UUID,
 	filter application.AuditListFilter,
 ) ([]domain.AuditEvent, error) {
-	const q = `SELECT ` + auditEventColumns + ` FROM audit_events
-		WHERE merchant_id = $1 AND ($2::text = '' OR action = $2::text)
-		ORDER BY occurred_at DESC, id DESC
-		LIMIT $3`
-	rows, err := r.db.Query(ctx, q, merchantID, filter.Action, filter.EffectiveLimit())
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if filter.After != nil {
+		const q = `SELECT ` + auditEventColumns + ` FROM audit_events
+			WHERE merchant_id = $1
+			  AND ($2::text = '' OR action = $2::text)
+			  AND (occurred_at, id) < ($3, $4)
+			ORDER BY occurred_at DESC, id DESC
+			LIMIT $5`
+		rows, err = r.db.Query(ctx, q, merchantID, filter.Action, filter.After.OccurredAt.UTC(), filter.After.ID, filter.FetchLimit())
+	} else {
+		const q = `SELECT ` + auditEventColumns + ` FROM audit_events
+			WHERE merchant_id = $1 AND ($2::text = '' OR action = $2::text)
+			ORDER BY occurred_at DESC, id DESC
+			LIMIT $3`
+		rows, err = r.db.Query(ctx, q, merchantID, filter.Action, filter.FetchLimit())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("query audit events: %w", err)
 	}

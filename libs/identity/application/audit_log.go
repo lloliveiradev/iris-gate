@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -36,13 +37,27 @@ var (
 // ErrAuditTxRequired for anything else.
 type Tx any
 
+// AuditCursor marks a position in the (occurred_at DESC, id DESC) listing of
+// audit_events. ListByMerchant returns events strictly after this position.
+type AuditCursor struct {
+	OccurredAt time.Time
+	ID         uuid.UUID
+}
+
 // AuditListFilter narrows AuditLog.ListByMerchant.
 type AuditListFilter struct {
 	// Action, when set, keeps only events with exactly this action.
 	Action string
+	// After, when set, keeps only events strictly older than this position in
+	// (occurred_at DESC, id DESC) order.
+	After *AuditCursor
 	// Limit is the maximum number of events; zero or less means
 	// DefaultAuditListLimit, and it is capped at MaxAuditListLimit.
 	Limit int
+	// PeekNext asks ListByMerchant to fetch one row beyond EffectiveLimit so
+	// the caller can tell whether another page exists without capping the
+	// extra row at MaxAuditListLimit.
+	PeekNext bool
 }
 
 // EffectiveLimit returns Limit with the default and the cap applied.
@@ -55,6 +70,16 @@ func (f AuditListFilter) EffectiveLimit() int {
 	default:
 		return f.Limit
 	}
+}
+
+// FetchLimit returns the row count ListByMerchant should request from storage:
+// EffectiveLimit, or EffectiveLimit+1 when PeekNext is set.
+func (f AuditListFilter) FetchLimit() int {
+	n := f.EffectiveLimit()
+	if f.PeekNext {
+		return n + 1
+	}
+	return n
 }
 
 // AuditLog is the append-only, hash-chained audit log (to-be sections 4.5 and

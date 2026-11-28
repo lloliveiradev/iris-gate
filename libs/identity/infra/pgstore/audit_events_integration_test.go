@@ -315,6 +315,9 @@ func TestIntegration_AuditEvents_ListByMerchantIsScoped(t *testing.T) {
 		{"by action", application.AuditListFilter{Action: fixtureAuditAction}, []uuid.UUID{older.ID}},
 		{"platform action", application.AuditListFilter{Action: fixtureAuditStaff}, []uuid.UUID{}},
 		{"limit", application.AuditListFilter{Limit: 1}, []uuid.UUID{newer.ID}},
+		{"after cursor", application.AuditListFilter{After: &application.AuditCursor{OccurredAt: newer.OccurredAt, ID: newer.ID}}, []uuid.UUID{older.ID}},
+		{"after oldest cursor", application.AuditListFilter{After: &application.AuditCursor{OccurredAt: older.OccurredAt, ID: older.ID}}, []uuid.UUID{}},
+		{"peek next", application.AuditListFilter{Limit: 1, PeekNext: true}, []uuid.UUID{newer.ID, older.ID}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
