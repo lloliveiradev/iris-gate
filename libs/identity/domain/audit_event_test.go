@@ -336,6 +336,24 @@ func TestSanitizeAuditData_RejectsDenylistedKeys(t *testing.T) {
 		{"pan", map[string]any{"PAN": v}},
 		{"card pan", map[string]any{"card_pan": v}},
 		{"cvv", map[string]any{"cvv": v}},
+		{"emails", map[string]any{"emails": v}},
+		{"user email in one word", map[string]any{"useremail": v}},
+		{"contact email in one word", map[string]any{"contactemail": v}},
+		{"e_mail", map[string]any{"e_mail": v}},
+		{"email acronym", map[string]any{"EMAILAddress": v}},
+		{"email with digit", map[string]any{"email1": v}},
+		{"hashes", map[string]any{"hashes": v}},
+		{"hash acronym", map[string]any{"HASHValue": v}},
+		{"hash with digit", map[string]any{"hash2": v}},
+		{"hash in one word", map[string]any{"passwordhash": v}},
+		{"pans", map[string]any{"pans": v}},
+		{"pans acronym", map[string]any{"PANs": v}},
+		{"pans acronym before a word", map[string]any{"PANsList": v}},
+		{"pan acronym", map[string]any{"PANNumber": v}},
+		{"pan with digit", map[string]any{"pan1": v}},
+		{"card number", map[string]any{"card_number": v}},
+		{"camel case card number", map[string]any{"cardNumber": v}},
+		{"card number in one word", map[string]any{"cardnumber": v}},
 		{"nested", map[string]any{"user": map[string]any{"profile": map[string]any{"email": v}}}},
 		{"in array", map[string]any{"keys": []any{map[string]any{"name": "a"}, map[string]any{"secret": v}}}},
 		{"struct field", map[string]any{"changes": struct{ Password string }{v}}},
@@ -349,6 +367,116 @@ func TestSanitizeAuditData_RejectsDenylistedKeys(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), v) {
 				t.Errorf("error %q leaks the value", err)
+			}
+		})
+	}
+}
+
+// The error names the full key path of the denylisted key, never its value.
+func TestSanitizeAuditData_ErrorNamesKeyPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		data map[string]any
+		path string
+	}{
+		{map[string]any{"user": map[string]any{"contactEmail": fixtureSensitiveValue}}, `"user.contactEmail"`},
+		{map[string]any{"cards": []any{map[string]any{"PANNumber": fixtureSensitiveValue}}}, `"cards[0].PANNumber"`},
+	}
+	for _, tt := range tests {
+		_, err := domain.SanitizeAuditData(tt.data)
+		if !errors.Is(err, domain.ErrAuditDataSensitiveKey) {
+			t.Fatalf("err = %v, want ErrAuditDataSensitiveKey", err)
+		}
+		if !strings.Contains(err.Error(), tt.path) || strings.Contains(err.Error(), fixtureSensitiveValue) {
+			t.Errorf("error %q: want the path %s and not the value", err, tt.path)
+		}
+	}
+}
+
+// Short denylisted words still let harmless keys that contain them through.
+func TestSanitizeAuditData_KeepsKeysThatOnlyContainShortWords(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{"span", "timeSpan", "SPAN", "company", "companyName", "expand", "panel", "pancake", "japan"} {
+		if _, err := domain.SanitizeAuditData(map[string]any{key: "x"}); err != nil {
+			t.Errorf("SanitizeAuditData(%q) err = %v, want nil", key, err)
+		}
+	}
+}
+
+// Sanitizing data that is already sanitized gives the same data and still
+// rejects a denylisted key added to it.
+func TestSanitizeAuditData_PlainDataIsCheckedInPlace(t *testing.T) {
+	t.Parallel()
+
+	first, err := domain.SanitizeAuditData(map[string]any{"seq": 1, "nested": map[string]any{"kind": "rotation"}})
+	if err != nil {
+		t.Fatalf("SanitizeAuditData err = %v", err)
+	}
+	second, err := domain.SanitizeAuditData(first)
+	if err != nil {
+		t.Fatalf("second SanitizeAuditData err = %v", err)
+	}
+	want, _ := domain.CanonicalAuditData(first)
+	got, _ := domain.CanonicalAuditData(second)
+	if !bytes.Equal(got, want) {
+		t.Errorf("second sanitize = %s, want %s", got, want)
+	}
+
+	first["nested"].(map[string]any)["refresh_token"] = fixtureSensitiveValue
+	if _, err := domain.SanitizeAuditData(first); !errors.Is(err, domain.ErrAuditDataSensitiveKey) {
+		t.Errorf("err = %v, want ErrAuditDataSensitiveKey", err)
+	}
+}
+
+// Canonical data writes '<', '>' and '&' as is, the bytes any JSON encoder
+// without HTML escaping produces.
+func TestCanonicalAuditData_DoesNotEscapeHTML(t *testing.T) {
+	t.Parallel()
+
+	got, err := domain.CanonicalAuditData(map[string]any{"note": "<a&b>"})
+	if err != nil {
+		t.Fatalf("CanonicalAuditData err = %v", err)
+	}
+	if want := `{"note":"<a&b>"}`; string(got) != want {
+		t.Errorf("CanonicalAuditData = %s, want %s", got, want)
+	}
+}
+
+// Chain validates the event itself: a struct literal or a mutated copy that
+// NewAuditEvent would have refused is never chained.
+func TestAuditEventChain_RejectsMalformedEvent(t *testing.T) {
+	t.Parallel()
+
+	nilMerchant := uuid.Nil
+	tests := []struct {
+		name   string
+		mutate func(*domain.AuditEvent)
+	}{
+		{"nil id", func(e *domain.AuditEvent) { e.ID = uuid.Nil }},
+		{"nil merchant id", func(e *domain.AuditEvent) { e.MerchantID = &nilMerchant }},
+		{"no action", func(e *domain.AuditEvent) { e.Action = "" }},
+		{"no entity type", func(e *domain.AuditEvent) { e.EntityType = "" }},
+		{"no entity id", func(e *domain.AuditEvent) { e.EntityID = "" }},
+		{"unknown actor type", func(e *domain.AuditEvent) { e.Actor.Type = "robot" }},
+		{"no actor id", func(e *domain.AuditEvent) { e.Actor.ID = "" }},
+		{"zero value", func(e *domain.AuditEvent) { *e = domain.AuditEvent{} }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			args := validAuditEventArgs()
+			e, err := newAuditEvent(args.id, args, nil)
+			if err != nil {
+				t.Fatalf("NewAuditEvent err = %v", err)
+			}
+			tt.mutate(&e)
+			if err := e.Validate(); !errors.Is(err, domain.ErrValidation) {
+				t.Errorf("Validate err = %v, want ErrValidation", err)
+			}
+			if _, err := e.Chain(domain.GenesisAuditHash()); !errors.Is(err, domain.ErrValidation) {
+				t.Errorf("Chain err = %v, want ErrValidation", err)
 			}
 		})
 	}

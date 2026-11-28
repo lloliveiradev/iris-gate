@@ -48,10 +48,15 @@ func NewAuditEventsRepo(db DBTX) *AuditEventsRepo { return &AuditEventsRepo{db: 
 
 // Append implements application.AuditLog.Append. tx must be an open pgx.Tx at
 // READ COMMITTED, so every statement after the chain lock sees the rows the
-// previous lock holder committed. Order inside tx: the caller's row locks
-// (taken before Append), then the chain lock, then the tail read and the
-// insert.
+// previous lock holder committed. The event is validated and its data
+// sanitized and normalized before the chain lock, so a malformed event never
+// waits for it and the lock is held only for the tail read, the hash and the
+// insert. Order inside tx: the caller's row locks (taken before Append), then
+// the chain lock, then the tail read and the insert.
 func (r *AuditEventsRepo) Append(ctx context.Context, tx application.Tx, event domain.AuditEvent) (domain.AuditEvent, error) {
+	if err := event.Validate(); err != nil {
+		return domain.AuditEvent{}, fmt.Errorf("validate audit event: %w", err)
+	}
 	pgTx, ok := tx.(pgx.Tx)
 	if !ok {
 		return domain.AuditEvent{}, application.ErrAuditTxRequired
@@ -93,7 +98,8 @@ func requireReadCommitted(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// normalizeAuditData sanitizes data and returns it as Postgres would store it.
+// normalizeAuditData sanitizes data and returns it as Postgres would store it,
+// as plain JSON values, so Chain under the chain lock only re-walks the keys.
 func normalizeAuditData(ctx context.Context, tx pgx.Tx, data map[string]any) (map[string]any, error) {
 	sanitized, err := domain.SanitizeAuditData(data)
 	if err != nil {

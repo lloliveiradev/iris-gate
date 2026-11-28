@@ -9,12 +9,13 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// Audit log listing bounds.
+// Audit log listing bounds, the default and maximum of the limit parameter in
+// libs/contracts/http/identity.openapi.yaml.
 const (
 	// DefaultAuditListLimit is the page size when AuditListFilter.Limit is not set.
-	DefaultAuditListLimit = 50
+	DefaultAuditListLimit = 25
 	// MaxAuditListLimit caps AuditListFilter.Limit.
-	MaxAuditListLimit = 200
+	MaxAuditListLimit = 100
 )
 
 var (
