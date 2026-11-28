@@ -31,9 +31,13 @@ const (
 const usageText = `irisctl: operator CLI for merchants and API keys.
 
 Usage:
-  irisctl create-merchant --legal-name <name> --document <14 digits> --contact-email <email>
+  irisctl create-merchant --legal-name <name> --document <14 digits> --contact-email <email> [--active]
   irisctl issue-api-key   --merchant-id <uuid> [--scopes <a,b>]
   irisctl revoke-api-key  --id <uuid>
+
+Pass --active on create-merchant for local/dev onboarding so the merchant starts
+active and can call payment routes immediately; without it, new merchants start
+pending.
 
 Output is one JSON object on stdout. The API key secret is printed once, by
 issue-api-key, and is never stored or logged. Environment: IRIS_APP_DATABASE_URL.
@@ -143,6 +147,7 @@ func (c cli) runCreateMerchant(ctx context.Context, args []string) (any, error) 
 	legalName := fs.String("legal-name", "", "merchant legal name (required)")
 	document := fs.String("document", "", "14-digit document (required)")
 	contactEmail := fs.String("contact-email", "", "contact email (required)")
+	active := fs.Bool("active", false, "activate merchant on creation (local/dev onboarding; default starts pending)")
 	if err := parse(fs, args); err != nil {
 		return nil, err
 	}
@@ -154,6 +159,7 @@ func (c cli) runCreateMerchant(ctx context.Context, args []string) (any, error) 
 		LegalName:    *legalName,
 		Document:     *document,
 		ContactEmail: *contactEmail,
+		Active:       *active,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create merchant: %w", err)

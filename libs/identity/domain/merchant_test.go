@@ -59,3 +59,62 @@ func TestNewMerchant_Invalid(t *testing.T) {
 		})
 	}
 }
+
+func TestMerchant_Approve_OK(t *testing.T) {
+	t.Parallel()
+
+	createdAt := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
+	approvedAt := createdAt.Add(time.Minute)
+	m, err := domain.NewMerchant(uuid.New(), "ACME Pagamentos LTDA", "12345678000199", "ops@acme.test", createdAt)
+	if err != nil {
+		t.Fatalf("NewMerchant err = %v", err)
+	}
+
+	if err := m.Approve(approvedAt); err != nil {
+		t.Fatalf("Approve err = %v", err)
+	}
+	if m.Status != domain.MerchantActive {
+		t.Errorf("Status = %v, want %v", m.Status, domain.MerchantActive)
+	}
+	if m.ApprovedAt == nil || !m.ApprovedAt.Equal(approvedAt) {
+		t.Errorf("ApprovedAt = %v, want %v", m.ApprovedAt, approvedAt)
+	}
+	if !m.UpdatedAt.Equal(approvedAt) {
+		t.Errorf("UpdatedAt = %v, want %v", m.UpdatedAt, approvedAt)
+	}
+	if !m.CreatedAt.Equal(createdAt) {
+		t.Errorf("CreatedAt = %v, want %v", m.CreatedAt, createdAt)
+	}
+}
+
+func TestMerchant_Approve_RejectsNonPending(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
+	cases := map[string]domain.MerchantStatus{
+		"already active": domain.MerchantActive,
+		"suspended":      domain.MerchantSuspended,
+		"empty status":   "",
+	}
+	for name, status := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := domain.Merchant{
+				ID:        uuid.New(),
+				Status:    status,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+			err := m.Approve(now.Add(time.Minute))
+			if !errors.Is(err, domain.ErrInvalidStatusTransition) {
+				t.Fatalf("err = %v, want ErrInvalidStatusTransition", err)
+			}
+			if m.Status != status {
+				t.Errorf("Status mutated to %v, want %v", m.Status, status)
+			}
+			if m.ApprovedAt != nil {
+				t.Errorf("ApprovedAt = %v, want nil", m.ApprovedAt)
+			}
+		})
+	}
+}

@@ -47,10 +47,43 @@ func TestCreateMerchant_OK(t *testing.T) {
 	if m.Status != domain.MerchantPending {
 		t.Errorf("status = %v", m.Status)
 	}
+	if m.ApprovedAt != nil {
+		t.Errorf("approved_at = %v, want nil", m.ApprovedAt)
+	}
 
 	got, err := h.merchants.GetByID(context.Background(), m.ID)
 	if err != nil || got.ID != m.ID {
 		t.Fatalf("merchant not persisted: err=%v got=%v", err, got)
+	}
+}
+
+func TestCreateMerchant_Active(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+
+	uc := application.NewCreateMerchantUseCase(h.merchants, h.clock, h.ids)
+	m, err := uc.Execute(context.Background(), application.CreateMerchantInput{
+		LegalName:    "ACME LTDA",
+		Document:     "12345678000199",
+		ContactEmail: "ops@acme.test",
+		Active:       true,
+	})
+	if err != nil {
+		t.Fatalf("Execute err = %v", err)
+	}
+	if m.Status != domain.MerchantActive {
+		t.Errorf("status = %v, want %v", m.Status, domain.MerchantActive)
+	}
+	if m.ApprovedAt == nil || !m.ApprovedAt.Equal(h.clock.t) {
+		t.Errorf("approved_at = %v, want %v", m.ApprovedAt, h.clock.t)
+	}
+
+	got, err := h.merchants.GetByID(context.Background(), m.ID)
+	if err != nil {
+		t.Fatalf("GetByID err = %v", err)
+	}
+	if got.Status != domain.MerchantActive || got.ApprovedAt == nil || !got.ApprovedAt.Equal(h.clock.t) {
+		t.Fatalf("persisted merchant = %+v, want active with approved_at %v", got, h.clock.t)
 	}
 }
 

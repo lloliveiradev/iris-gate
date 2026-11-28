@@ -32,10 +32,14 @@ func (f *fakeCreator) Execute(_ context.Context, in identityapp.CreateMerchantIn
 	if f.err != nil {
 		return domain.Merchant{}, f.err
 	}
+	status := domain.MerchantPending
+	if in.Active {
+		status = domain.MerchantActive
+	}
 	return domain.Merchant{
 		ID:        uuid.MustParse(testMerchantID),
 		LegalName: in.LegalName,
-		Status:    domain.MerchantPending,
+		Status:    status,
 	}, nil
 }
 
@@ -125,6 +129,32 @@ func TestCreateMerchant_PassesFlagsAndPrintsMerchant(t *testing.T) {
 		t.Fatalf("stdout is not JSON: %q", r.stdout)
 	}
 	if out.ID != testMerchantID || out.Status != "pending" {
+		t.Fatalf("output = %+v", out)
+	}
+}
+
+func TestCreateMerchant_ActiveFlagActivatesMerchant(t *testing.T) {
+	t.Parallel()
+	r := newRig()
+
+	code := r.run("create-merchant", "--legal-name", "ACME", "--document", "12345678000199", "--contact-email", "ops@acme.test", "--active")
+	if code != exitOK {
+		t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
+	}
+	want := identityapp.CreateMerchantInput{
+		LegalName:    "ACME",
+		Document:     "12345678000199",
+		ContactEmail: "ops@acme.test",
+		Active:       true,
+	}
+	if r.creator.got != want {
+		t.Fatalf("input = %+v, want %+v", r.creator.got, want)
+	}
+	var out merchantOutput
+	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
+		t.Fatalf("stdout is not JSON: %q", r.stdout)
+	}
+	if out.ID != testMerchantID || out.Status != "active" {
 		t.Fatalf("output = %+v", out)
 	}
 }
