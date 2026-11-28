@@ -50,7 +50,7 @@ func TestCreateMerchant_OK(t *testing.T) {
 
 	got, err := h.merchants.GetByID(context.Background(), m.ID)
 	if err != nil || got.ID != m.ID {
-		t.Fatalf("merchant não persistido: err=%v got=%v", err, got)
+		t.Fatalf("merchant not persisted: err=%v got=%v", err, got)
 	}
 }
 
@@ -87,10 +87,17 @@ func TestIssueAPIKey_OK(t *testing.T) {
 		t.Fatalf("issue: %v", err)
 	}
 	if out.Token == "" {
-		t.Fatal("token vazio")
+		t.Fatal("empty token")
 	}
 	if out.APIKey.Hash == "" || out.APIKey.Hash == "secret1" {
-		t.Errorf("hash deveria ser derivado, got %q", out.APIKey.Hash)
+		t.Errorf("hash should be derived from the secret, got %q", out.APIKey.Hash)
+	}
+	if out.APIKey.Kind != domain.APIKeySecret || out.APIKey.Name != domain.LegacyAPIKeyName {
+		t.Errorf("kind = %q, name = %q; want %q, %q", out.APIKey.Kind, out.APIKey.Name, domain.APIKeySecret, domain.LegacyAPIKeyName)
+	}
+	stored, err := h.keys.GetByID(context.Background(), out.APIKey.ID)
+	if err != nil || stored.Kind != domain.APIKeySecret || stored.Name != domain.LegacyAPIKeyName {
+		t.Errorf("stored key kind = %q, name = %q, err = %v", stored.Kind, stored.Name, err)
 	}
 }
 
@@ -108,31 +115,31 @@ func TestAuthenticateAPIKey_FullFlow(t *testing.T) {
 
 	authUC := application.NewAuthenticateAPIKeyUseCase(h.keys, h.merchants, h.hasher, h.clock)
 
-	t.Run("token válido", func(t *testing.T) {
+	t.Run("valid token", func(t *testing.T) {
 		got, err := authUC.Execute(context.Background(), out.Token)
 		if err != nil {
-			t.Fatalf("auth válido falhou: %v", err)
+			t.Fatalf("authenticating a valid token failed: %v", err)
 		}
 		if got.Merchant.ID != m.ID {
-			t.Fatalf("merchant errado")
+			t.Fatalf("wrong merchant")
 		}
 	})
 
-	t.Run("token malformado", func(t *testing.T) {
+	t.Run("malformed token", func(t *testing.T) {
 		_, err := authUC.Execute(context.Background(), "bogus")
 		if !errors.Is(err, domain.ErrAPIKeyInvalid) {
 			t.Fatalf("err = %v, want ErrAPIKeyInvalid", err)
 		}
 	})
 
-	t.Run("secret errado", func(t *testing.T) {
+	t.Run("wrong secret", func(t *testing.T) {
 		_, err := authUC.Execute(context.Background(), domain.FormatToken(out.APIKey.Prefix, "wrong"))
 		if !errors.Is(err, domain.ErrAPIKeyInvalid) {
 			t.Fatalf("err = %v, want ErrAPIKeyInvalid", err)
 		}
 	})
 
-	t.Run("token revogado", func(t *testing.T) {
+	t.Run("revoked token", func(t *testing.T) {
 		revokeUC := application.NewRevokeAPIKeyUseCase(h.keys, h.clock)
 		if _, err := revokeUC.Execute(context.Background(), out.APIKey.ID); err != nil {
 			t.Fatalf("revoke: %v", err)

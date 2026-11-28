@@ -9,36 +9,59 @@ import (
 	"github.com/google/uuid"
 )
 
+// MerchantStatus is the lifecycle state of a Merchant.
 type MerchantStatus string
 
+// Merchant statuses. A new merchant starts pending.
 const (
 	MerchantPending   MerchantStatus = "pending"
 	MerchantActive    MerchantStatus = "active"
 	MerchantSuspended MerchantStatus = "suspended"
 )
 
+// MerchantOnboarding says how a merchant joined the platform.
+type MerchantOnboarding string
+
+// Onboarding paths (to-be section 4.4). Sales-led merchants are created by the
+// platform (today through irisctl); self-signup merchants sign up themselves.
+const (
+	MerchantSalesLed   MerchantOnboarding = "sales_led"
+	MerchantSelfSignup MerchantOnboarding = "self_signup"
+)
+
+// Merchant is a business that takes payments through the platform.
 type Merchant struct {
 	ID           uuid.UUID
 	LegalName    string
 	Document     string
 	ContactEmail string
 	Status       MerchantStatus
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	Onboarding   MerchantOnboarding
+	// ApprovedAt is when the platform approved the merchant; nil until then.
+	ApprovedAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
+
+// Merchant field limits.
+const maxLegalNameLength = 200
 
 var (
 	documentRE = regexp.MustCompile(`^[0-9]{14}$`)
-	// Email regex deliberadamente permissivo — validação pesada fica para a borda
-	// (formato visto pelo usuário) ou para um adapter dedicado.
+	// emailRE is deliberately permissive: strict validation belongs at the edge
+	// (the format the user sees) or in a dedicated adapter.
 	emailRE = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 )
 
-// NewMerchant valida os campos e devolve um Merchant pronto.
-// Não toca em I/O; ID e clock são injetados pelo chamador (use case).
+// NewMerchant validates its input and returns a pending, sales-led merchant,
+// the path irisctl create-merchant takes. It does no I/O: the caller (a use
+// case) injects the id and the clock.
 func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time) (Merchant, error) {
+	if err := requireID("id", id); err != nil {
+		return Merchant{}, err
+	}
 	legalName = strings.TrimSpace(legalName)
-	if l := len(legalName); l < 1 || l > 200 {
+	if l := len(legalName); l < 1 || l > maxLegalNameLength {
 		return Merchant{}, fmt.Errorf("%w: legal_name length %d", ErrValidation, l)
 	}
 	if !documentRE.MatchString(document) {
@@ -53,6 +76,7 @@ func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time)
 		Document:     document,
 		ContactEmail: email,
 		Status:       MerchantPending,
+		Onboarding:   MerchantSalesLed,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}, nil

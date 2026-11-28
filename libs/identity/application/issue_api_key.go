@@ -8,18 +8,20 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
+// IssueAPIKeyInput is the merchant and the scopes of the key to issue.
 type IssueAPIKeyInput struct {
 	MerchantID uuid.UUID
 	Scopes     []string
 }
 
-// IssueAPIKeyOutput devolve a API key persistida + o segredo em texto-claro.
-// O segredo só é visível **uma vez** — após este retorno, apenas o hash sobrevive.
+// IssueAPIKeyOutput returns the stored API key and its plaintext token. The
+// token is visible only once: after this return, only the hash survives.
 type IssueAPIKeyOutput struct {
 	APIKey domain.APIKey
-	Token  string // formato `irk_<prefix>.<secret>`
+	Token  string // format `irk_<prefix>.<secret>`
 }
 
+// IssueAPIKeyUseCase issues a secret API key for a merchant.
 type IssueAPIKeyUseCase struct {
 	merchants MerchantRepo
 	keys      APIKeyRepo
@@ -29,6 +31,7 @@ type IssueAPIKeyUseCase struct {
 	ids       IDGen
 }
 
+// NewIssueAPIKeyUseCase wires the use case.
 func NewIssueAPIKeyUseCase(
 	merchants MerchantRepo,
 	keys APIKeyRepo,
@@ -47,6 +50,8 @@ func NewIssueAPIKeyUseCase(
 	}
 }
 
+// Execute issues a secret key named domain.LegacyAPIKeyName, as irisctl did
+// before keys had a kind and a name; task 08.10 adds both to the input.
 func (uc *IssueAPIKeyUseCase) Execute(ctx context.Context, in IssueAPIKeyInput) (IssueAPIKeyOutput, error) {
 	if _, err := uc.merchants.GetByID(ctx, in.MerchantID); err != nil {
 		return IssueAPIKeyOutput{}, err
@@ -70,6 +75,8 @@ func (uc *IssueAPIKeyUseCase) Execute(ctx context.Context, in IssueAPIKeyInput) 
 	k := domain.APIKey{
 		ID:         uc.ids.NewUUID(),
 		MerchantID: in.MerchantID,
+		Kind:       domain.APIKeySecret,
+		Name:       domain.LegacyAPIKeyName,
 		Prefix:     prefix,
 		Hash:       hash,
 		Status:     domain.APIKeyActive,

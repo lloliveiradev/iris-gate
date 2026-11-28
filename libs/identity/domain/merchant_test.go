@@ -26,6 +26,9 @@ func TestNewMerchant_OK(t *testing.T) {
 	if m.Status != domain.MerchantPending {
 		t.Errorf("Status = %v, want pending", m.Status)
 	}
+	if m.Onboarding != domain.MerchantSalesLed || m.ApprovedAt != nil {
+		t.Errorf("Onboarding = %v, ApprovedAt = %v; want sales_led and nil", m.Onboarding, m.ApprovedAt)
+	}
 	if !m.CreatedAt.Equal(now) || !m.UpdatedAt.Equal(now) {
 		t.Errorf("timestamps = %v / %v, want %v", m.CreatedAt, m.UpdatedAt, now)
 	}
@@ -35,19 +38,21 @@ func TestNewMerchant_Invalid(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]struct {
+		id               uuid.UUID
 		name, doc, email string
 	}{
-		"empty name":   {"", "12345678000199", "a@b.com"},
-		"name too big": {strings.Repeat("x", 201), "12345678000199", "a@b.com"},
-		"bad doc":      {"ok", "abc", "a@b.com"},
-		"short doc":    {"ok", "1234567890", "a@b.com"},
-		"bad email":    {"ok", "12345678000199", "not-an-email"},
+		"nil id":       {uuid.Nil, "ok", "12345678000199", "a@b.com"},
+		"empty name":   {uuid.New(), "", "12345678000199", "a@b.com"},
+		"name too big": {uuid.New(), strings.Repeat("x", 201), "12345678000199", "a@b.com"},
+		"bad doc":      {uuid.New(), "ok", "abc", "a@b.com"},
+		"short doc":    {uuid.New(), "ok", "1234567890", "a@b.com"},
+		"bad email":    {uuid.New(), "ok", "12345678000199", "not-an-email"},
 	}
 	for name, tc := range cases {
 		tc := tc
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := domain.NewMerchant(uuid.New(), tc.name, tc.doc, tc.email, time.Now())
+			_, err := domain.NewMerchant(tc.id, tc.name, tc.doc, tc.email, time.Now())
 			if !errors.Is(err, domain.ErrValidation) {
 				t.Fatalf("err = %v, want ErrValidation", err)
 			}
