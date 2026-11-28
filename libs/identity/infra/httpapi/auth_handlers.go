@@ -3,10 +3,15 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/mail"
+	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	contracts "github.com/iris-gate/iris-gate/libs/contracts/generated/go/identity"
 	"github.com/iris-gate/iris-gate/libs/identity/application"
@@ -15,11 +20,12 @@ import (
 	"github.com/iris-gate/iris-gate/libs/shared/httproute"
 )
 
-// jwksScopeReason and selfScopeReason say why the routes below are outside
-// tenant isolation.
+// Scope reasons for the auth routes that sit outside tenant isolation.
 const (
-	jwksScopeReason = "public signing keys of the access tokens, no tenant data"
-	selfScopeReason = "acts on the caller's own session, whatever merchant it is scoped to"
+	jwksScopeReason    = "public signing keys of the access tokens, no tenant data"
+	loginScopeReason   = "authenticates email and password before a session or tenant context exists"
+	refreshScopeReason = "rotates an opaque refresh token before an access token or tenant context exists"
+	selfScopeReason    = "acts on the caller's own session, whatever merchant it is scoped to"
 )
 
 // RouteJWKS declares GET /.well-known/jwks.json: public, no credential.
@@ -29,6 +35,36 @@ var RouteJWKS = httproute.RouteSpec{
 	TenantScope: httproute.ScopePublic,
 	ScopeReason: jwksScopeReason,
 	Access:      httproute.Public(),
+}
+
+// RouteLogin declares POST /v1/auth/login: public, signs in with email and
+// password and opens a session.
+var RouteLogin = httproute.RouteSpec{
+	Method:      http.MethodPost,
+	Pattern:     "/v1/auth/login",
+	TenantScope: httproute.ScopePublic,
+	ScopeReason: loginScopeReason,
+	Access:      httproute.Public(),
+}
+
+// RouteRefresh declares POST /v1/auth/refresh: public, exchanges an opaque
+// refresh token for a rotated token pair.
+var RouteRefresh = httproute.RouteSpec{
+	Method:      http.MethodPost,
+	Pattern:     "/v1/auth/refresh",
+	TenantScope: httproute.ScopePublic,
+	ScopeReason: refreshScopeReason,
+	Access:      httproute.Public(),
+}
+
+// RouteLogout declares POST /v1/auth/logout: a signed-in user (dashboard or
+// platform) revoking the refresh-token family of the current session.
+var RouteLogout = httproute.RouteSpec{
+	Method:      http.MethodPost,
+	Pattern:     "/v1/auth/logout",
+	TenantScope: httproute.ScopeSelf,
+	ScopeReason: selfScopeReason,
+	Access:      httproute.Authenticated(),
 }
 
 // RouteReauthenticate declares POST /v1/auth/reauthenticate: a signed-in user
@@ -48,14 +84,27 @@ type JWKSPublisher interface {
 	JWKS(now time.Time) ([]byte, error)
 }
 
-// Problem codes and details of the auth handlers.
+// Problem codes, fixed details and input bounds of the auth handlers.
 const (
-	codeInvalidBody     = "invalid_body"
-	detailInvalidBody   = "the body must be a JSON object with a password of at most 128 characters"
-	detailWrongPassword = "the password is not valid"
-	// maxPasswordLength mirrors ReauthenticateRequest.password.maxLength.
+	codeInvalidBody               = "invalid_body"
+	codeRefreshTokenReused        = "refresh_token_reused"
+	codeConcurrentRefresh         = "concurrent_refresh"
+	detailInvalidBody             = "the body must be a JSON object with a password of at most 128 characters"
+	detailWrongPassword           = "the password is not valid"
+	detailInvalidLoginBody        = "the body must be a JSON object with a valid email, password, optional audience and optional merchant_id"
+	detailInvalidLoginCredentials = "email or password is not valid"
+	detailInvalidRefreshBody      = "the body must be a JSON object with a refresh_token between 16 and 512 characters"
+	detailInvalidRefreshToken     = "the refresh token is not valid"
+	detailRefreshTokenReused      = "the refresh token was already used or revoked"
+	detailConcurrentRefresh       = "a refresh for this token is already complete; retry with the current session"
+	// maxPasswordLength mirrors LoginRequest.password and ReauthenticateRequest.password maxLength.
 	maxPasswordLength = 128
-	// maxReauthenticateBodyBytes bounds the body read before decoding.
+	// maxEmailLength bounds email inputs per RFC 5321.
+	maxEmailLength = 254
+	// minRefreshTokenLength and maxRefreshTokenLength mirror RefreshRequest.refresh_token bounds.
+	minRefreshTokenLength = 16
+	maxRefreshTokenLength = 512
+	// maxReauthenticateBodyBytes bounds auth request bodies before decoding.
 	maxReauthenticateBodyBytes = 4 << 10
 	// emptyJWKS is the document served while no signing key is configured:
 	// nothing verifies, so every access token is refused.
@@ -135,4 +184,179 @@ func decodePassword(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return *body.Password, true
+}
+
+// handleLogin authenticates email and password and opens a session (access JWT
+// plus rotating opaque refresh token). Every credential or account-state
+// refusal maps to the same 401 invalid_credentials problem so callers cannot
+// enumerate accounts.
+func handleLogin(uc *application.LoginUseCase) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		in, ok := decodeLoginInput(w, r)
+		if !ok {
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidLoginBody)
+			return
+		}
+
+		out, err := uc.Execute(r.Context(), in)
+		switch {
+		case errors.Is(err, domain.ErrValidation):
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidLoginBody)
+			return
+		case errors.Is(err, domain.ErrInvalidCredentials):
+			problem(w, r, http.StatusUnauthorized, codeInvalidCredentials, detailInvalidLoginCredentials)
+			return
+		case err != nil:
+			slog.LogAttrs(r.Context(), slog.LevelError, "auth.login", slog.Any("err", err))
+			problem(w, r, http.StatusInternalServerError, codeInternal, detailInternal)
+			return
+		}
+
+		writeTokenPair(w, out)
+	}
+}
+
+// handleRefresh exchanges an opaque refresh token for a rotated token pair
+// (ADR-0005). A token rotated within the grace window converges on the cached
+// pair or answers 409 concurrent_refresh without revoking the family; reuse
+// outside the grace window or on a revoked family answers 401
+// refresh_token_reused per the OpenAPI contract.
+func handleRefresh(uc *application.RefreshSessionUseCase) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		in, ok := decodeRefreshInput(w, r)
+		if !ok {
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidRefreshBody)
+			return
+		}
+
+		out, err := uc.Execute(r.Context(), in)
+		switch {
+		case errors.Is(err, domain.ErrRefreshTokenReused):
+			problem(w, r, http.StatusUnauthorized, codeRefreshTokenReused, detailRefreshTokenReused)
+			return
+		case errors.Is(err, domain.ErrRefreshTokenInvalid), errors.Is(err, domain.ErrSessionRevoked):
+			problem(w, r, http.StatusUnauthorized, codeInvalidToken, detailInvalidRefreshToken)
+			return
+		case errors.Is(err, domain.ErrConcurrentRefresh):
+			problem(w, r, http.StatusConflict, codeConcurrentRefresh, detailConcurrentRefresh)
+			return
+		case err != nil:
+			slog.LogAttrs(r.Context(), slog.LevelError, "auth.refresh", slog.Any("err", err))
+			problem(w, r, http.StatusInternalServerError, codeInternal, detailInternal)
+			return
+		}
+
+		writeTokenPair(w, out)
+	}
+}
+
+// handleLogout revokes the refresh-token family of the signed-in caller's
+// current session (sid claim). Calling it twice is idempotent and answers 204.
+func handleLogout(uc *application.LogoutUseCase) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := PrincipalFromContext(r.Context())
+		if !ok {
+			problem(w, r, http.StatusUnauthorized, codeNoPrincipal, detailNoPrincipal)
+			return
+		}
+
+		err := uc.Execute(r.Context(), application.LogoutInput{Principal: principal})
+		switch {
+		case errors.Is(err, domain.ErrAccessTokenInvalid):
+			problem(w, r, http.StatusUnauthorized, codeInvalidToken, detailInvalidToken)
+			return
+		case err != nil:
+			slog.LogAttrs(r.Context(), slog.LevelError, "auth.logout", slog.Any("err", err))
+			problem(w, r, http.StatusInternalServerError, codeInternal, detailInternal)
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func writeTokenPair(w http.ResponseWriter, out application.SessionTokens) {
+	// A token answer must not be cached (RFC 6749 section 5.1).
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, contracts.TokenPair{
+		AccessToken:  out.AccessToken,
+		TokenType:    contracts.TokenPairTokenTypeBearer,
+		ExpiresIn:    int(out.AccessTokenExpiresIn / time.Second),
+		AuthTime:     out.AuthTime.UTC(),
+		RefreshToken: out.RefreshToken,
+	})
+}
+
+// decodeStrictJSON decodes a single JSON object within maxReauthenticateBodyBytes,
+// refusing unknown fields and any trailing tokens. The decode error is never
+// returned so credentials in malformed bodies never reach logs or responses.
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxReauthenticateBodyBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return false
+	}
+	var trailing struct{}
+	return errors.Is(decoder.Decode(&trailing), io.EOF)
+}
+
+func decodeLoginInput(w http.ResponseWriter, r *http.Request) (application.LoginInput, bool) {
+	var body contracts.LoginRequest
+	if !decodeStrictJSON(w, r, &body) {
+		return application.LoginInput{}, false
+	}
+	email := strings.TrimSpace(string(body.Email))
+	if !isValidLoginEmail(email) {
+		return application.LoginInput{}, false
+	}
+	if body.Password == nil || *body.Password == "" || utf8.RuneCountInString(*body.Password) > maxPasswordLength {
+		return application.LoginInput{}, false
+	}
+	audience := domain.AudienceDashboard
+	if body.Audience != nil {
+		if !body.Audience.Valid() {
+			return application.LoginInput{}, false
+		}
+		audience = domain.Audience(*body.Audience)
+	}
+	var merchantID uuid.UUID
+	if body.MerchantId != nil {
+		merchantID = uuid.UUID(*body.MerchantId)
+		if merchantID == uuid.Nil {
+			return application.LoginInput{}, false
+		}
+	}
+	if audience == domain.AudiencePlatform && merchantID != uuid.Nil {
+		return application.LoginInput{}, false
+	}
+	return application.LoginInput{
+		Email:      email,
+		Password:   *body.Password,
+		Audience:   audience,
+		MerchantID: merchantID,
+	}, true
+}
+
+func decodeRefreshInput(w http.ResponseWriter, r *http.Request) (application.RefreshSessionInput, bool) {
+	var body contracts.RefreshRequest
+	if !decodeStrictJSON(w, r, &body) {
+		return application.RefreshSessionInput{}, false
+	}
+	n := utf8.RuneCountInString(body.RefreshToken)
+	if n < minRefreshTokenLength || n > maxRefreshTokenLength {
+		return application.RefreshSessionInput{}, false
+	}
+	return application.RefreshSessionInput{RefreshToken: body.RefreshToken}, true
+}
+
+func isValidLoginEmail(email string) bool {
+	if email == "" || len(email) > maxEmailLength || strings.ContainsAny(email, " \t\r\n") {
+		return false
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email {
+		return false
+	}
+	local, host, ok := strings.Cut(addr.Address, "@")
+	return ok && local != "" && strings.Contains(host, ".") && !strings.HasPrefix(host, ".") && !strings.HasSuffix(host, ".")
 }

@@ -46,6 +46,12 @@ const (
 	EnvJWTActiveKID   = "JWT_ACTIVE_KID"
 )
 
+// Environment variable names of the refresh-token session settings (ADR-0005).
+const (
+	EnvRefreshTokenTTL    = "REFRESH_TOKEN_TTL"
+	EnvRefreshGraceWindow = "REFRESH_GRACE_WINDOW"
+)
+
 // redactedValue replaces a secret wherever a Config is formatted.
 const redactedValue = "[REDACTED]"
 
@@ -64,6 +70,9 @@ const (
 
 	minMailerPort = 1
 	maxMailerPort = 65535
+
+	defaultRefreshTokenTTL    = 7 * 24 * time.Hour
+	defaultRefreshGraceWindow = 10 * time.Second
 )
 
 // MailerTLSMode controls how the SMTP mailer negotiates transport encryption.
@@ -98,6 +107,14 @@ var (
 // incomplete or invalid. Auth is enabled as soon as either JWT variable is
 // set, and then both must describe a usable key set: there is no fallback key.
 var ErrInvalidJWTKeys = errors.New("JWT signing key settings are invalid")
+
+// Session duration validation errors.
+var (
+	// ErrInvalidRefreshTokenTTL is returned when REFRESH_TOKEN_TTL is not a positive Go duration.
+	ErrInvalidRefreshTokenTTL = errors.New("refresh token TTL must be a positive duration")
+	// ErrInvalidRefreshGraceWindow is returned when REFRESH_GRACE_WINDOW is not a positive Go duration.
+	ErrInvalidRefreshGraceWindow = errors.New("refresh grace window must be a positive duration")
+)
 
 // SecretString holds a secret and prints as [REDACTED] in fmt, slog, JSON and
 // text encodings. Read the value with an explicit string(s) conversion.
@@ -178,10 +195,15 @@ type Config struct {
 
 	// JWTSigningKeys is the JSON array of Ed25519 private keys and JWTActiveKID
 	// the kid that signs new tokens (ADR-0006). Both empty means auth is not
-	// enabled; either one set means both are validated at load. Nothing reads
-	// them yet (wired by a later phase 08 card).
+	// enabled; either one set means both are validated at load.
 	JWTSigningKeys SecretString
 	JWTActiveKID   string
+
+	// RefreshTokenTTL is how long an opaque refresh token lives (default 168h / 7d).
+	RefreshTokenTTL time.Duration
+	// RefreshGraceWindow is how long after a rotation a parallel request with
+	// the rotated token may replay without revoking the family (ADR-0005, default 10s).
+	RefreshGraceWindow time.Duration
 }
 
 // MigratorConfig is the cmd/migrate configuration.
@@ -196,19 +218,29 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	refreshTTL, err := loadPositiveDuration(EnvRefreshTokenTTL, defaultRefreshTokenTTL, ErrInvalidRefreshTokenTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	refreshGrace, err := loadPositiveDuration(EnvRefreshGraceWindow, defaultRefreshGraceWindow, ErrInvalidRefreshGraceWindow)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
-		HTTPAddr:          env("HTTP_ADDR", ":8080"),
-		AppDatabaseURL:    SecretString(env(EnvAppDatabaseURL, defaultAppDatabaseURL)),
-		WorkerDatabaseURL: SecretString(env(EnvWorkerDatabaseURL, defaultWorkerDatabaseURL)),
-		KafkaBroker:       env("KAFKA_BROKER", "localhost:19092"),
-		Env:               env("ENV", "dev"),
-		AcquirerURL:       env("ACQUIRER_URL", ""),
-		AcquirerToken:     SecretString(env(EnvAcquirerToken, "")),
-		RelayEnabled:      env("RELAY_ENABLED", "true") == "true",
-		Mailer:            mailerCfg,
-		JWTSigningKeys:    SecretString(env(EnvJWTSigningKeys, "")),
-		JWTActiveKID:      env(EnvJWTActiveKID, ""),
+		HTTPAddr:           env("HTTP_ADDR", ":8080"),
+		AppDatabaseURL:     SecretString(env(EnvAppDatabaseURL, defaultAppDatabaseURL)),
+		WorkerDatabaseURL:  SecretString(env(EnvWorkerDatabaseURL, defaultWorkerDatabaseURL)),
+		KafkaBroker:        env("KAFKA_BROKER", "localhost:19092"),
+		Env:                env("ENV", "dev"),
+		AcquirerURL:        env("ACQUIRER_URL", ""),
+		AcquirerToken:      SecretString(env(EnvAcquirerToken, "")),
+		RelayEnabled:       env("RELAY_ENABLED", "true") == "true",
+		Mailer:             mailerCfg,
+		JWTSigningKeys:     SecretString(env(EnvJWTSigningKeys, "")),
+		JWTActiveKID:       env(EnvJWTActiveKID, ""),
+		RefreshTokenTTL:    refreshTTL,
+		RefreshGraceWindow: refreshGrace,
 	}
 	if err := validateJWTKeys(cfg.JWTSigningKeys, cfg.JWTActiveKID); err != nil {
 		return Config{}, err
@@ -301,6 +333,18 @@ func hasControlChar(s string) bool {
 		}
 	}
 	return false
+}
+
+func loadPositiveDuration(name string, def time.Duration, errInvalid error) (time.Duration, error) {
+	raw, ok := os.LookupEnv(name)
+	if !ok {
+		return def, nil
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s: %w", name, errInvalid)
+	}
+	return d, nil
 }
 
 func requireURL(name string, value SecretString) error {

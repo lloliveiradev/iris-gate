@@ -125,8 +125,10 @@ type OpaqueTokenGen interface {
 type SessionTokens struct {
 	AccessToken          string
 	AccessTokenExpiresIn time.Duration
-	RefreshToken         string
-	RefreshExpiresAt     time.Time
+	// AuthTime is when the user last proved the password (the auth_time claim).
+	AuthTime         time.Time
+	RefreshToken     string
+	RefreshExpiresAt time.Time
 	// SessionID is the family id, the sid claim of the access token.
 	SessionID string
 	Audience  domain.Audience
