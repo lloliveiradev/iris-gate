@@ -16,8 +16,6 @@ import (
 	"github.com/iris-gate/iris-gate/apps/api/internal/config"
 	"github.com/iris-gate/iris-gate/apps/api/internal/httpapi"
 
-	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
-
 	paymentsapp "github.com/iris-gate/iris-gate/libs/payments/application"
 	"github.com/iris-gate/iris-gate/libs/payments/infra/acquirer"
 	paymentshttp "github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
@@ -48,14 +46,14 @@ func main() {
 	}
 	defer pool.Close()
 
-	// Identity wiring: one access middleware for every protected route.
-	// Merchants and API keys are managed by cmd/irisctl, not HTTP.
-	auth, err := newAuthenticator(cfg, pool)
+	// Identity wiring: one access middleware for every protected route, the
+	// JWKS and re-authentication. Merchants and API keys are managed by
+	// cmd/irisctl, not HTTP.
+	identityDeps, err := newIdentityDeps(cfg, pool)
 	if err != nil {
 		slog.Error("access middleware", "err", err)
 		os.Exit(1)
 	}
-	identityDeps := identityhttp.Deps{RequireAccess: auth.RequireAccess}
 
 	// Payments wiring (Phase 3).
 	paymentsRepo := paymentspg.New(pool)
@@ -77,7 +75,7 @@ func main() {
 		AuthorizePayment:    paymentsapp.NewAuthorizePaymentUseCase(paymentsRepo, acq, paymentsClock, paymentsIDs),
 		CapturePayment:      paymentsapp.NewCapturePaymentUseCase(paymentsRepo, paymentsClock, paymentsIDs),
 		Repo:                paymentsRepo,
-		RequireAccess:       auth.RequireAccess,
+		RequireAccess:       identityDeps.RequireAccess,
 		IdempotencyMW:       idempotency.Middleware(idempotencyStore, "create_payment_intent"),
 	}
 

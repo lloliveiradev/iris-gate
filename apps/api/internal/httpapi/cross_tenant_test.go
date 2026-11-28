@@ -17,6 +17,7 @@ import (
 	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
 	identitydomain "github.com/iris-gate/iris-gate/libs/identity/domain"
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/tokens"
 	paymentsapp "github.com/iris-gate/iris-gate/libs/payments/application"
 	paymentsdomain "github.com/iris-gate/iris-gate/libs/payments/domain"
 	paymentshttp "github.com/iris-gate/iris-gate/libs/payments/infra/httpapi"
@@ -257,7 +258,14 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 		identityapp.NewAuthenticateAPIKeyUseCase(keys, merchants, acceptAnySecret{}, clock), nil, clock)
 	paymentsClock, paymentsIDs := paymentsapp.SystemClock{}, paymentsapp.UUIDGen{}
 	w.router = mustRouter(t, httpapi.Mounters{
-		Identity: identityhttp.Deps{RequireAccess: auth.RequireAccess},
+		// The JWKS and re-authentication routes are not tenant-scoped; they
+		// are wired only because the router refuses a declared route that is
+		// not mounted.
+		Identity: identityhttp.Deps{
+			RequireAccess:  auth.RequireAccess,
+			JWKS:           &tokens.KeySet{},
+			Reauthenticate: &identityapp.ReauthenticateUseCase{},
+		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: paymentsapp.NewCreatePaymentIntentUseCase(w.intents, paymentsClock, paymentsIDs),
 			AuthorizePayment:    paymentsapp.NewAuthorizePaymentUseCase(w.intents, w.acquirer, paymentsClock, paymentsIDs),
