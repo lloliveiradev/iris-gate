@@ -78,8 +78,8 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
-         * @description Valor monetário em menor unidade (centavos para BRL/USD/etc).
-         *     `currency` segue ISO-4217 alpha-3.
+         * @description Monetary amount in minor units (cents for BRL/USD/etc.).
+         *     `currency` follows ISO-4217 alpha-3.
          */
         Money: {
             /**
@@ -92,7 +92,7 @@ export interface components {
         };
         CreatePaymentIntentRequest: {
             amount: components["schemas"]["Money"];
-            /** @description Token retornado pela tokenização do adquirente. PAN nunca trafega aqui. */
+            /** @description Opaque token returned by acquirer tokenization. PAN never travels here. */
             card_token: string;
             description?: string;
         };
@@ -127,7 +127,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description Recurso não encontrado. */
+        /** @description Resource not found. */
         NotFound: {
             headers: {
                 [name: string]: unknown;
@@ -136,7 +136,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description Requisição inválida. */
+        /** @description Invalid request. */
         BadRequest: {
             headers: {
                 [name: string]: unknown;
@@ -145,7 +145,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description API key ausente ou inválida. */
+        /** @description Missing or invalid API key. */
         Unauthorized: {
             headers: {
                 [name: string]: unknown;
@@ -190,8 +190,8 @@ export interface operations {
             query?: never;
             header: {
                 /**
-                 * @description Chave idempotente fornecida pelo cliente. Repetir a mesma chave
-                 *     (com o mesmo body) devolve a resposta original sem efeito colateral.
+                 * @description Client-supplied idempotency key. Repeating the same key with the
+                 *     same body replays the original response without side effects.
                  */
                 "Idempotency-Key": string;
             };
@@ -215,8 +215,21 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description Idempotency conflict (mesma chave, body diferente). */
+            /**
+             * @description Idempotency conflict (`application/problem+json`):
+             *     - `idempotency_conflict`: same `Idempotency-Key` reused with a different request body.
+             *     - `idempotency_in_progress`: same `Idempotency-Key` and body while the first request is still in flight; retry later.
+             */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request body exceeds the 64 KiB limit (`request_too_large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -272,7 +285,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description Estado inválido para authorize (ex.: já capturado). */
+            /** @description Invalid status for authorize (e.g. already captured). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -305,7 +318,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description Estado inválido para capture (precisa estar authorized). */
+            /** @description Invalid status for capture (must be authorized). */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -43,17 +43,17 @@ func (e PaymentIntentStatus) Valid() bool {
 
 // CreatePaymentIntentRequest defines model for CreatePaymentIntentRequest.
 type CreatePaymentIntentRequest struct {
-	// Amount Valor monetário em menor unidade (centavos para BRL/USD/etc).
-	// `currency` segue ISO-4217 alpha-3.
+	// Amount Monetary amount in minor units (cents for BRL/USD/etc.).
+	// `currency` follows ISO-4217 alpha-3.
 	Amount Money `json:"amount"`
 
-	// CardToken Token retornado pela tokenização do adquirente. PAN nunca trafega aqui.
+	// CardToken Opaque token returned by acquirer tokenization. PAN never travels here.
 	CardToken   string  `json:"card_token"`
 	Description *string `json:"description,omitempty"`
 }
 
-// Money Valor monetário em menor unidade (centavos para BRL/USD/etc).
-// `currency` segue ISO-4217 alpha-3.
+// Money Monetary amount in minor units (cents for BRL/USD/etc.).
+// `currency` follows ISO-4217 alpha-3.
 type Money struct {
 	// AmountCents Examples: 12990
 	AmountCents int64 `json:"amount_cents"`
@@ -64,8 +64,8 @@ type Money struct {
 
 // PaymentIntent defines model for PaymentIntent.
 type PaymentIntent struct {
-	// Amount Valor monetário em menor unidade (centavos para BRL/USD/etc).
-	// `currency` segue ISO-4217 alpha-3.
+	// Amount Monetary amount in minor units (cents for BRL/USD/etc.).
+	// `currency` follows ISO-4217 alpha-3.
 	Amount       Money               `json:"amount"`
 	AuthorizedAt *time.Time          `json:"authorized_at,omitempty"`
 	CapturedAt   *time.Time          `json:"captured_at,omitempty"`
@@ -106,8 +106,8 @@ type ListPaymentIntentsParams struct {
 
 // CreatePaymentIntentParams defines parameters for CreatePaymentIntent.
 type CreatePaymentIntentParams struct {
-	// IdempotencyKey Chave idempotente fornecida pelo cliente. Repetir a mesma chave
-	// (com o mesmo body) devolve a resposta original sem efeito colateral.
+	// IdempotencyKey Client-supplied idempotency key. Repeating the same key with the
+	// same body replays the original response without side effects.
 	IdempotencyKey string `json:"Idempotency-Key"`
 }
 
