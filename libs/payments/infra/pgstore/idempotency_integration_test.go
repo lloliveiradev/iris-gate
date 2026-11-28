@@ -599,6 +599,55 @@ func TestIntegration_RLS_IdempotencyLatePreviousHolder_IsFenced(t *testing.T) {
 	requireStoredRecord(t, f.reserve(t, uuid.New(), idempotencyRequestHash))
 }
 
+// insertUnleasedReservationSQL inserts a reservation as it existed before
+// migration 0010: response_status = 0 and no lease_token.
+const insertUnleasedReservationSQL = `
+	INSERT INTO idempotency_records (merchant_id, scope, key, request_hash, response_status, response_body, created_at, lease_token)
+	VALUES ($1, $2, $3, $4, 0, '', $5, NULL)
+`
+
+// countLeasedReservationsSQL counts the key's reservation rows that hold a
+// lease_token.
+const countLeasedReservationsSQL = countReservationsSQL + ` AND lease_token IS NOT NULL`
+
+// TestIntegration_RLS_IdempotencyPreMigrationReservation_IsTakenOverAfterTTL:
+// as iris_app, a reservation written before migration 0010 (lease_token IS
+// NULL) cannot be completed or released under any lease. It answers in
+// progress until LeaseTTL; then a retry takes it over, sets a token and
+// completes it.
+func TestIntegration_RLS_IdempotencyPreMigrationReservation_IsTakenOverAfterTTL(t *testing.T) {
+	f := newLeaseFixture(t)
+	if _, err := execAsMerchant(f.appPool, f.merchant, insertUnleasedReservationSQL,
+		f.merchant, idempotencyScope, f.key, idempotencyRequestHash, f.clock.Now()); err != nil {
+		t.Fatalf("insert pre-migration reservation: %v", err)
+	}
+
+	stranger := uuid.New()
+	if f.complete(stranger) == nil {
+		t.Fatal("a request completed a reservation without a lease_token")
+	}
+	f.release(t, stranger)
+	if n := f.reservations(t); n != 1 {
+		t.Fatalf("reservation rows after release = %d, want 1", n)
+	}
+
+	f.clock.advance(idempotency.LeaseTTL - time.Microsecond)
+	requireInProgress(t, f.reserve(t, uuid.New(), idempotencyRequestHash), idempotencyRequestHash)
+
+	f.clock.advance(time.Microsecond)
+	current := uuid.New()
+	if rec := f.reserve(t, current, idempotencyRequestHash); rec != nil {
+		t.Fatalf("takeover = %+v, want the lease (nil)", rec)
+	}
+	if n := countAsMerchant(t, f.appPool, f.merchant, countLeasedReservationsSQL, f.merchant, idempotencyScope, f.key); n != 1 {
+		t.Fatalf("leased reservation rows after takeover = %d, want 1", n)
+	}
+	if err := f.complete(current); err != nil {
+		t.Fatalf("new holder complete: %v", err)
+	}
+	requireStoredRecord(t, f.reserve(t, uuid.New(), idempotencyRequestHash))
+}
+
 // TestIntegration_RLS_IdempotencyStaleLeaseTakeoverOverHTTP drives a takeover
 // through the real middleware and Postgres store as iris_app, with the
 // channel barrier of TestIntegration_RLS_IdempotencyForcedOverlap. The holder

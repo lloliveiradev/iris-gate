@@ -279,8 +279,11 @@ func NewIdempotencyStore(pool *pgxpool.Pool) *IdempotencyStore {
 }
 
 // NewIdempotencyStoreWithClock returns an IdempotencyStore on pool that
-// measures lease age with clock.
+// measures lease age with clock. A nil clock falls back to the system clock.
 func NewIdempotencyStoreWithClock(pool *pgxpool.Pool, clock application.Clock) *IdempotencyStore {
+	if clock == nil {
+		clock = application.SystemClock{}
+	}
 	return &IdempotencyStore{pool: pool, clock: clock}
 }
 
