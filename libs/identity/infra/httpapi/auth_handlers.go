@@ -104,8 +104,12 @@ const (
 	// minRefreshTokenLength and maxRefreshTokenLength mirror RefreshRequest.refresh_token bounds.
 	minRefreshTokenLength = 16
 	maxRefreshTokenLength = 512
-	// maxReauthenticateBodyBytes bounds auth request bodies before decoding.
-	maxReauthenticateBodyBytes = 4 << 10
+	// maxAuthBodyBytes bounds login, refresh and reauthenticate bodies before decoding.
+	maxAuthBodyBytes = 4 << 10
+	// jwksCacheControl is the Cache-Control of a JWKS document that lists keys (ADR-0006 §4).
+	jwksCacheControl = "public, max-age=300"
+	// jwksEmptyCacheControl is the Cache-Control of the empty key set served when no signing key is configured.
+	jwksEmptyCacheControl = "no-store"
 	// emptyJWKS is the document served while no signing key is configured:
 	// nothing verifies, so every access token is refused.
 	emptyJWKS = `{"keys":[]}`
@@ -115,9 +119,11 @@ const (
 // are left out; during a rotation the previous key stays listed until then.
 func handleJWKS(keys JWKSPublisher, clock application.Clock) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		cacheControl := jwksCacheControl
 		body, err := keys.JWKS(clock.Now())
 		if errors.Is(err, tokens.ErrNoSigningKeys) {
 			body, err = []byte(emptyJWKS), nil
+			cacheControl = jwksEmptyCacheControl
 		}
 		if err != nil {
 			slog.LogAttrs(r.Context(), slog.LevelError, "jwks.render", slog.Any("err", err))
@@ -125,6 +131,7 @@ func handleJWKS(keys JWKSPublisher, clock application.Clock) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", cacheControl)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
 	}
@@ -171,13 +178,12 @@ func handleReauthenticate(uc *application.ReauthenticateUseCase) http.HandlerFun
 }
 
 // decodePassword reads ReauthenticateRequest strictly: one JSON object, no
-// unknown field, a password of 1 to maxPasswordLength characters. The decode
-// error is not returned, so nothing of the body reaches a log or an answer.
+// unknown field, no trailing tokens, a password of 1 to maxPasswordLength
+// characters. The decode error is not returned, so nothing of the body
+// reaches a log or an answer.
 func decodePassword(w http.ResponseWriter, r *http.Request) (string, bool) {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxReauthenticateBodyBytes))
-	decoder.DisallowUnknownFields()
 	var body contracts.ReauthenticateRequest
-	if err := decoder.Decode(&body); err != nil || decoder.More() {
+	if !decodeStrictJSON(w, r, &body) {
 		return "", false
 	}
 	if body.Password == nil || *body.Password == "" || utf8.RuneCountInString(*body.Password) > maxPasswordLength {
@@ -287,11 +293,11 @@ func writeTokenPair(w http.ResponseWriter, out application.SessionTokens) {
 	})
 }
 
-// decodeStrictJSON decodes a single JSON object within maxReauthenticateBodyBytes,
+// decodeStrictJSON decodes a single JSON object within maxAuthBodyBytes,
 // refusing unknown fields and any trailing tokens. The decode error is never
 // returned so credentials in malformed bodies never reach logs or responses.
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxReauthenticateBodyBytes))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAuthBodyBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
 		return false
