@@ -24,7 +24,7 @@ type ReauthenticateOutput struct {
 	AccessToken string
 	ExpiresIn   time.Duration
 	// AuthTime is the auth_time of the new token: the moment the password was
-	// proved.
+	// proved, truncated to a whole second so it matches the JWT claim.
 	AuthTime time.Time
 }
 
@@ -57,7 +57,9 @@ func (uc *ReauthenticateUseCase) Execute(ctx context.Context, in ReauthenticateI
 		return ReauthenticateOutput{}, err
 	}
 
-	now := uc.clock.Now()
+	// The JWT auth_time claim is Unix seconds (time.Time.Unix in the issuer).
+	// Truncate here so the returned AuthTime and the claim are the same instant.
+	now := uc.clock.Now().Truncate(time.Second)
 	issued, err := uc.issuer.Issue(AccessTokenRequest{
 		UserID:     p.ID,
 		Audience:   p.Audience,
