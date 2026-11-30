@@ -40,8 +40,10 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	if err != nil {
 		return identityhttp.Deps{}, err
 	}
-	// A nil key set is valid below: the issuer then refuses to sign, and the
-	// JWKS handler serves an empty set.
+	// A nil key set is valid for the issuer: it then refuses to sign, and
+	// access tokens authenticate only when keys are configured. Deps.JWKS is
+	// an interface, so it receives a non-nil empty publisher (jwksPublisher)
+	// rather than that nil pointer.
 	issuer := tokens.NewIssuer(keySet, tokens.WithClock(clock.Now))
 	tokenIssuer := tokens.NewAccessTokenIssuer(issuer)
 	reauthenticate := identityapp.NewReauthenticateUseCase(users, hasher, tokenIssuer, clock)
@@ -92,7 +94,7 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	listAuditEvents := identityapp.NewListAuditEventsUseCase(identitypg.NewAuditEventsRepo(pool))
 	return identityhttp.Deps{
 		RequireAccess:   auth.RequireAccess,
-		JWKS:            keySet,
+		JWKS:            jwksPublisher(keySet),
 		Login:           login,
 		RefreshSession:  refreshSession,
 		Logout:          logout,
@@ -114,4 +116,17 @@ func loadKeySet(cfg config.Config, clock identityapp.Clock) (*tokens.KeySet, err
 		return nil, fmt.Errorf("access-token signing keys: %w", err)
 	}
 	return keySet, nil
+}
+
+// jwksPublisher is the value stored in Deps.JWKS. loadKeySet returns a nil
+// *KeySet when neither JWT env var is set. Putting that pointer in the
+// JWKSPublisher interface makes a typed nil, which is not == nil, so Mount
+// calls the handler with a nil concrete publisher. A non-nil empty KeySet
+// still fails closed with ErrNoSigningKeys, and the handler renders
+// {"keys":[]}. The issuer keeps the original pointer, including nil.
+func jwksPublisher(keySet *tokens.KeySet) *tokens.KeySet {
+	if keySet == nil {
+		return &tokens.KeySet{}
+	}
+	return keySet
 }

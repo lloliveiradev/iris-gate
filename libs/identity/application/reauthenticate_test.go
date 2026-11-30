@@ -21,8 +21,13 @@ const (
 	fakeAccessTokenTTL = 15 * time.Minute
 )
 
+// reauthFraction keeps the clock off a whole second, so a use case that
+// forwards Now() unchanged fails the AuthTime assertions.
+const reauthFraction = 500 * time.Millisecond
+
 var (
-	reauthNow       = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	reauthNow       = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC).Add(reauthFraction)
+	reauthAuthTime  = reauthNow.Truncate(time.Second)
 	reauthPrevAuth  = reauthNow.Add(-20 * time.Minute)
 	errIssuerBroken = errors.New("issuer unavailable")
 )
@@ -101,14 +106,14 @@ func TestReauthenticate_IssuesAFreshTokenForTheSameSession(t *testing.T) {
 			principal: dashboardPrincipal,
 			want: application.AccessTokenRequest{
 				UserID: fakeUserID, Audience: domain.AudienceDashboard, MerchantID: fakeMerchantID,
-				Role: string(domain.RoleAdmin), SessionID: fakeSessionID, AuthTime: reauthNow,
+				Role: string(domain.RoleAdmin), SessionID: fakeSessionID, AuthTime: reauthAuthTime,
 			},
 		},
 		"platform user keeps sid and platform role, no merchant": {
 			principal: platformPrincipal,
 			want: application.AccessTokenRequest{
 				UserID: fakeStaffID, Audience: domain.AudiencePlatform,
-				Role: string(domain.PlatformSupport), SessionID: fakeSessionID, AuthTime: reauthNow,
+				Role: string(domain.PlatformSupport), SessionID: fakeSessionID, AuthTime: reauthAuthTime,
 			},
 		},
 	}
@@ -121,7 +126,7 @@ func TestReauthenticate_IssuesAFreshTokenForTheSameSession(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Execute: %v", err)
 			}
-			if out.AccessToken != fakeIssuedToken || out.ExpiresIn != fakeAccessTokenTTL || !out.AuthTime.Equal(reauthNow) {
+			if out.AccessToken != fakeIssuedToken || out.ExpiresIn != fakeAccessTokenTTL || !out.AuthTime.Equal(reauthAuthTime) {
 				t.Fatalf("output = %+v", out)
 			}
 			if rig.issuer.got == nil || *rig.issuer.got != tc.want {
