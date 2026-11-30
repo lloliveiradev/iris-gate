@@ -40,6 +40,10 @@ const (
 	testJWTOtherKID        = "test-other-kid"
 	testJWTMalformedKeys   = "not json"
 	redactedMarker         = "[REDACTED]"
+
+	sessionDurationTenSeconds = "10s"
+	sessionGraceNineSeconds   = "9s"
+	sessionGraceOneHour       = "1h"
 )
 
 func TestLoad_DatabaseURLs(t *testing.T) {
@@ -879,6 +883,31 @@ func TestLoad_SessionDurations(t *testing.T) {
 			env:     map[string]string{config.EnvRefreshGraceWindow: "soon"},
 			wantErr: config.ErrInvalidRefreshGraceWindow,
 		},
+		{
+			name: "grace window equal to the TTL fails",
+			env: map[string]string{
+				config.EnvRefreshTokenTTL:    sessionDurationTenSeconds,
+				config.EnvRefreshGraceWindow: sessionDurationTenSeconds,
+			},
+			wantErr: config.ErrRefreshGraceWindowTooLong,
+		},
+		{
+			name: "grace window longer than the TTL fails",
+			env: map[string]string{
+				config.EnvRefreshTokenTTL:    sessionDurationTenSeconds,
+				config.EnvRefreshGraceWindow: sessionGraceOneHour,
+			},
+			wantErr: config.ErrRefreshGraceWindowTooLong,
+		},
+		{
+			name: "grace window shorter than a short TTL succeeds",
+			env: map[string]string{
+				config.EnvRefreshTokenTTL:    sessionDurationTenSeconds,
+				config.EnvRefreshGraceWindow: sessionGraceNineSeconds,
+			},
+			wantTTL:   10 * time.Second,
+			wantGrace: 9 * time.Second,
+		},
 	}
 
 	for _, tt := range tests {
@@ -891,6 +920,11 @@ func TestLoad_SessionDurations(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
 			if tt.wantErr != nil {
+				for _, value := range tt.env {
+					if value != "" && strings.Contains(err.Error(), value) {
+						t.Errorf("validation error echoed environment value %q in %q", value, err.Error())
+					}
+				}
 				return
 			}
 			if cfg.RefreshTokenTTL != tt.wantTTL {

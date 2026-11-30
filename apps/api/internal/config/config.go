@@ -114,6 +114,10 @@ var (
 	ErrInvalidRefreshTokenTTL = errors.New("refresh token TTL must be a positive duration")
 	// ErrInvalidRefreshGraceWindow is returned when REFRESH_GRACE_WINDOW is not a positive Go duration.
 	ErrInvalidRefreshGraceWindow = errors.New("refresh grace window must be a positive duration")
+	// ErrRefreshGraceWindowTooLong is returned when REFRESH_GRACE_WINDOW is not
+	// shorter than REFRESH_TOKEN_TTL. A window that long would let a rotated
+	// token be replayed for the rest of the refresh token's life (ADR-0005).
+	ErrRefreshGraceWindowTooLong = errors.New("refresh grace window must be shorter than the refresh token TTL")
 )
 
 // SecretString holds a secret and prints as [REDACTED] in fmt, slog, JSON and
@@ -203,6 +207,7 @@ type Config struct {
 	RefreshTokenTTL time.Duration
 	// RefreshGraceWindow is how long after a rotation a parallel request with
 	// the rotated token may replay without revoking the family (ADR-0005, default 10s).
+	// It must be shorter than RefreshTokenTTL.
 	RefreshGraceWindow time.Duration
 }
 
@@ -225,6 +230,11 @@ func Load() (Config, error) {
 	refreshGrace, err := loadPositiveDuration(EnvRefreshGraceWindow, defaultRefreshGraceWindow, ErrInvalidRefreshGraceWindow)
 	if err != nil {
 		return Config{}, err
+	}
+	// A grace window at least as long as the TTL would let a rotated token be
+	// replayed for the rest of its life, which defeats ADR-0005's reuse window.
+	if refreshGrace >= refreshTTL {
+		return Config{}, fmt.Errorf("%s: %w", EnvRefreshGraceWindow, ErrRefreshGraceWindowTooLong)
 	}
 
 	cfg := Config{
