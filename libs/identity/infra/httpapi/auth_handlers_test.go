@@ -55,6 +55,9 @@ const (
 	codeInsufficientScope   = "insufficient_scope"
 	codeReauthRequired      = "reauthentication_required"
 	jsonContentType         = "application/json"
+	// authMaxBodyBytes mirrors maxAuthBodyBytes (4 KiB). Padding a valid
+	// object with this many bytes pushes it past the decoder limit.
+	authMaxBodyBytes = 4 << 10
 )
 
 var authTestNow = time.Date(2026, 11, 28, 15, 0, 0, 0, time.UTC)
@@ -214,6 +217,9 @@ func TestJWKS_IsPublicAndListsOnlyUnexpiredPublicKeys(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); ct != jsonContentType {
 		t.Fatalf("Content-Type = %q", ct)
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=300" {
+		t.Errorf("Cache-Control = %q, want public, max-age=300", cc)
+	}
 
 	var doc struct {
 		Keys []map[string]string `json:"keys"`
@@ -261,6 +267,9 @@ func TestJWKS_WithoutSigningKeysAnswersAnEmptySet(t *testing.T) {
 	r.ServeHTTP(rec, httptest.NewRequest(httpapi.RouteJWKS.Method, httpapi.RouteJWKS.Pattern, nil))
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"keys":[]}` {
 		t.Fatalf("status %d body %s, want 200 and an empty key set", rec.Code, rec.Body)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 }
 
@@ -380,6 +389,18 @@ func TestReauthenticate_Refusals(t *testing.T) {
 			body:     `{"password":"` + strings.Repeat("p", 129) + `"}`,
 			wantCode: http.StatusBadRequest, problem: codeInvalidBody,
 		},
+		"empty password": {
+			bearer:   func(w *sessionWorld, t *testing.T) string { return w.signIn(t, tokens.AudienceDashboard) },
+			body:     `{"password":""}`,
+			wantCode: http.StatusBadRequest, problem: codeInvalidBody,
+		},
+		// decoder.More treats a trailing '}' as the end of the value. Strict
+		// decoding must still refuse it, and the answer must not echo the password.
+		"trailing junk": {
+			bearer:   func(w *sessionWorld, t *testing.T) string { return w.signIn(t, tokens.AudienceDashboard) },
+			body:     `{"password":"` + authFakePassword + `"} }`,
+			wantCode: http.StatusBadRequest, problem: codeInvalidBody,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -397,6 +418,21 @@ func TestReauthenticate_Refusals(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("api key refused on self route", func(t *testing.T) {
+		t.Parallel()
+		w := newAuthSessionWorld(t)
+		rec := w.do(httpapi.RouteReauthenticate.Method, httpapi.RouteReauthenticate.Pattern, w.apiKeyToken, `{"password":"`+authFakePassword+`"}`)
+		if rec.Code != http.StatusForbidden || problemCode(t, rec) != codeInsufficientScope {
+			t.Fatalf("status %d body=%s, want 403 %s", rec.Code, rec.Body, codeInsufficientScope)
+		}
+		if strings.Contains(rec.Body.String(), authFakePassword) || strings.Contains(rec.Body.String(), authFakeAPIKeySecret) || strings.Contains(rec.Body.String(), w.apiKeyToken) {
+			t.Fatalf("the answer echoes a credential: %s", rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), "access_token") {
+			t.Fatalf("a refused re-authentication answered a token: %s", rec.Body)
+		}
+	})
 }
 
 // ---------- 08.6b: login, refresh and logout HTTP tests ----------
@@ -1081,18 +1117,20 @@ func TestLogin_ValidationErrors(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
-		"empty body":        ``,
-		"malformed json":    `{`,
-		"unknown field":     `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `","extra":true}`,
-		"trailing tokens":   `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `"}{}`,
-		"missing email":     `{"password":"` + authFakePassword + `"}`,
-		"malformed email":   `{"email":"not-an-email","password":"` + authFakePassword + `"}`,
-		"missing password":  `{"email":"` + authFakeLoginEmail + `"}`,
-		"empty password":    `{"email":"` + authFakeLoginEmail + `","password":""}`,
-		"password too long": `{"email":"` + authFakeLoginEmail + `","password":"` + strings.Repeat("p", 129) + `"}`,
-		"invalid audience":  `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `","audience":"other"}`,
-		"nil merchant_id":   `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `","merchant_id":"` + uuid.Nil.String() + `"}`,
-		"platform with mid": `{"email":"` + authFakeStaffEmail + `","password":"` + authFakePassword + `","audience":"iris-platform","merchant_id":"` + uuid.NewString() + `"}`,
+		"empty body":            ``,
+		"malformed json":        `{`,
+		"unknown field":         `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `","extra":true}`,
+		"trailing tokens":       `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `"}{}`,
+		"missing email":         `{"password":"` + authFakePassword + `"}`,
+		"malformed email":       `{"email":"not-an-email","password":"` + authFakePassword + `"}`,
+		"missing password":      `{"email":"` + authFakeLoginEmail + `"}`,
+		"empty password":        `{"email":"` + authFakeLoginEmail + `","password":""}`,
+		"password too long":     `{"email":"` + authFakeLoginEmail + `","password":"` + strings.Repeat("p", 129) + `"}`,
+		"invalid audience":      `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `","audience":"other"}`,
+		"nil merchant_id":       `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `","merchant_id":"` + uuid.Nil.String() + `"}`,
+		"malformed merchant_id": `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `","merchant_id":"not-a-uuid"}`,
+		"oversized body":        `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `"` + strings.Repeat(" ", authMaxBodyBytes) + `}`,
+		"platform with mid":     `{"email":"` + authFakeStaffEmail + `","password":"` + authFakePassword + `","audience":"iris-platform","merchant_id":"` + uuid.NewString() + `"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1307,6 +1345,7 @@ func TestRefresh_InvalidExpiredAndRevokedSessionAnswer401InvalidToken(t *testing
 func TestRefresh_ValidationErrors(t *testing.T) {
 	t.Parallel()
 
+	oversizedRefresh := strings.Repeat("t", 513)
 	cases := map[string]string{
 		"empty body":      ``,
 		"malformed json":  `{`,
@@ -1314,7 +1353,7 @@ func TestRefresh_ValidationErrors(t *testing.T) {
 		"trailing tokens": `{"refresh_token":"` + authFakeUnknownRefresh + `"}{}`,
 		"missing token":   `{}`,
 		"token too short": `{"refresh_token":"short-token"}`,
-		"token too long":  `{"refresh_token":"` + strings.Repeat("t", 513) + `"}`,
+		"token too long":  `{"refresh_token":"` + oversizedRefresh + `"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1323,6 +1362,10 @@ func TestRefresh_ValidationErrors(t *testing.T) {
 			rec := w.do(httpapi.RouteRefresh.Method, httpapi.RouteRefresh.Pattern, "", body)
 			if rec.Code != http.StatusBadRequest || problemCode(t, rec) != codeValidationError {
 				t.Fatalf("status %d body=%s, want 400 %s", rec.Code, rec.Body, codeValidationError)
+			}
+			answered := rec.Body.String()
+			if strings.Contains(answered, authFakeUnknownRefresh) || strings.Contains(answered, oversizedRefresh) {
+				t.Fatalf("validation error echoed the refresh token: %s", rec.Body)
 			}
 		})
 	}
