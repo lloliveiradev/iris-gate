@@ -51,3 +51,28 @@ func NewUser(id uuid.UUID, email string, now time.Time) (User, error) {
 		CreatedAt: now,
 	}, nil
 }
+
+// VerifyEmail records that the email was verified at now. A second call keeps
+// the original time: verification is a fact, not a clock that moves.
+func (u *User) VerifyEmail(now time.Time) error {
+	if u.EmailVerifiedAt != nil {
+		return nil
+	}
+	verifiedAt := now
+	u.EmailVerifiedAt = &verifiedAt
+	return nil
+}
+
+// ChangePassword stores hash, the Argon2id PHC string of the new password, and
+// sets PasswordChangedAt to now. The hash is opaque: only an empty hash is
+// refused, with ErrValidation, and the user is left unchanged. The plaintext
+// password never reaches this method.
+func (u *User) ChangePassword(hash string, now time.Time) error {
+	if err := requireText("password_hash", hash); err != nil {
+		return err
+	}
+	changedAt := now
+	u.PasswordHash = hash
+	u.PasswordChangedAt = &changedAt
+	return nil
+}

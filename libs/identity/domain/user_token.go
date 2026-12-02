@@ -73,3 +73,16 @@ func NewUserToken(
 		CreatedAt: now,
 	}, nil
 }
+
+// Consume spends the token at now. It succeeds exactly once, and only while now
+// is strictly before ExpiresAt. A second call, or a call at or after ExpiresAt,
+// returns ErrInvalidCredentials and leaves UsedAt unchanged. A spent token and
+// an expired one are the same failure: neither proves the user.
+func (t *UserToken) Consume(now time.Time) error {
+	if t.UsedAt != nil || !now.Before(t.ExpiresAt) {
+		return fmt.Errorf("%w: user token cannot be consumed", ErrInvalidCredentials)
+	}
+	usedAt := now
+	t.UsedAt = &usedAt
+	return nil
+}
