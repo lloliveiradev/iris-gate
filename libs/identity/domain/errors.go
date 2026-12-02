@@ -49,6 +49,10 @@ var (
 
 	// ErrInvitationNotFound is returned when no invitation matches the lookup.
 	ErrInvitationNotFound = errors.New("invitation not found")
+	// ErrInvitationUnavailable is returned when an invitation cannot be claimed
+	// or revoked: its token is unknown, or it is expired, revoked or already
+	// accepted. The cases share one error so a caller cannot tell them apart.
+	ErrInvitationUnavailable = errors.New("invitation unavailable")
 
 	// ErrPlatformStaffNotFound is returned when the user is not platform staff.
 	ErrPlatformStaffNotFound = errors.New("platform staff not found")

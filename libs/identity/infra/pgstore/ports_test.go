@@ -12,6 +12,8 @@ var (
 	_ application.UserRepo          = (*pgstore.UsersRepo)(nil)
 	_ application.MembershipRepo    = (*pgstore.MembershipsRepo)(nil)
 	_ application.InvitationRepo    = (*pgstore.InvitationsRepo)(nil)
+	_ application.InvitationClaimer = (*pgstore.InvitationsRepo)(nil)
+	_ application.InvitationRevoker = (*pgstore.InvitationsRepo)(nil)
 	_ application.PlatformStaffRepo = (*pgstore.PlatformStaffRepo)(nil)
 	_ application.RefreshTokenRepo  = (*pgstore.RefreshTokensRepo)(nil)
 	_ application.UserTokenRepo     = (*pgstore.UserTokensRepo)(nil)
