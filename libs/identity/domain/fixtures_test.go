@@ -8,6 +8,17 @@ const (
 	fixtureBadEmail  = "not-an-email"
 	fixtureTokenHash = "fixture-sha256-token-hash"
 	fixtureActorRef  = "user:fixture"
+	// fixturePasswordHash and fixturePasswordHashNext open like an Argon2id
+	// PHC string. They are not real hashes.
+	fixturePasswordHash      = "$argon2id$fixture-password-hash"
+	fixturePasswordHashNext  = "$argon2id$fixture-password-hash-next"
+	fixturePlaintextPassword = "plaintext-password"
+	fixtureWhitespaceHash    = "   "
+	fixturePasswordUnit      = "a"
+	// fixtureMultibyteUnit is U+00E9: one rune, two bytes.
+	fixtureMultibyteUnit = "\u00e9"
+	// fixtureShortPassword is 11 runes, one below the minimum.
+	fixtureShortPassword = "short-passw"
 )
 
 // fixtureNow is the fixed clock of the domain tests.

@@ -52,3 +52,100 @@ func TestNewUserToken(t *testing.T) {
 		})
 	}
 }
+
+func TestUserToken_Consume(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		at      time.Time
+		again   bool
+		wantErr bool
+	}{
+		{name: "strictly before expiry", at: fixtureExpiry.Add(-time.Nanosecond)},
+		{name: "exactly at expiry", at: fixtureExpiry, wantErr: true},
+		{name: "after expiry", at: fixtureExpiry.Add(time.Nanosecond), wantErr: true},
+		{name: "second call", at: fixtureNow, again: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tok := newTestUserToken(t)
+			err := tok.Consume(tt.at)
+			if tt.again {
+				if err != nil {
+					t.Fatalf("first Consume err = %v", err)
+				}
+				if tok.UsedAt == nil || !tok.UsedAt.Equal(tt.at) {
+					t.Fatalf("UsedAt = %v, want %v", tok.UsedAt, tt.at)
+				}
+				spentAt := *tok.UsedAt
+				// The second call stays strictly before expiry, so a consume that
+				// checked only the clock would succeed and this assertion would fail.
+				secondAt := tt.at.Add(time.Minute)
+				if !secondAt.Before(tok.ExpiresAt) {
+					t.Fatal("second call must stay before expiry")
+				}
+				if err := tok.Consume(secondAt); !errors.Is(err, domain.ErrInvalidCredentials) {
+					t.Fatalf("second Consume err = %v, want ErrInvalidCredentials", err)
+				}
+				if tok.UsedAt == nil || !tok.UsedAt.Equal(spentAt) {
+					t.Fatal("second Consume changed UsedAt")
+				}
+				return
+			}
+			if tt.wantErr {
+				if !errors.Is(err, domain.ErrInvalidCredentials) {
+					t.Fatalf("err = %v, want ErrInvalidCredentials", err)
+				}
+				if tok.UsedAt != nil {
+					t.Fatal("failed Consume spent the token")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Consume err = %v", err)
+			}
+			if tok.UsedAt == nil || !tok.UsedAt.Equal(tt.at) {
+				t.Fatalf("UsedAt = %v, want %v", tok.UsedAt, tt.at)
+			}
+		})
+	}
+}
+
+func TestUserToken_Consume_ZeroNow(t *testing.T) {
+	t.Parallel()
+
+	tok := newTestUserToken(t)
+	if err := tok.Consume(time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	if tok.UsedAt != nil {
+		t.Fatal("zero Consume spent the token")
+	}
+
+	if err := tok.Consume(fixtureNow); err != nil {
+		t.Fatalf("Consume err = %v", err)
+	}
+	spentAt := *tok.UsedAt
+	if err := tok.Consume(time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("second err = %v, want ErrValidation", err)
+	}
+	if tok.UsedAt == nil || !tok.UsedAt.Equal(spentAt) {
+		t.Fatal("zero Consume changed UsedAt")
+	}
+}
+
+func newTestUserToken(t *testing.T) domain.UserToken {
+	t.Helper()
+
+	tok, err := domain.NewUserToken(
+		uuid.New(), uuid.New(), domain.UserTokenEmailVerification,
+		fixtureTokenHash, fixtureExpiry, fixtureNow,
+	)
+	if err != nil {
+		t.Fatalf("NewUserToken err = %v", err)
+	}
+	return tok
+}
