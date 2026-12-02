@@ -114,7 +114,7 @@ func RollOverlap(requested *time.Duration) (time.Duration, error) {
 // requireRollOverlap rejects an overlap outside 0..MaxRollOverlap.
 func requireRollOverlap(overlap time.Duration) error {
 	if overlap < 0 || overlap > MaxRollOverlap {
-		return fmt.Errorf("%w: %s not within 0..%s", ErrRollOverlapOutOfRange, overlap, MaxRollOverlap)
+		return fmt.Errorf("%w: %w: %s not within 0..%s", ErrRollOverlapOutOfRange, ErrValidation, overlap, MaxRollOverlap)
 	}
 	return nil
 }
@@ -124,7 +124,7 @@ func requireRollOverlap(overlap time.Duration) error {
 // It returns ErrAPIKeyExpiryNotInFuture otherwise.
 func ValidateAPIKeyExpiry(expiresAt *time.Time, now time.Time) error {
 	if expiresAt != nil && !expiresAt.After(now) {
-		return fmt.Errorf("%w: expires_at must be after now", ErrAPIKeyExpiryNotInFuture)
+		return fmt.Errorf("%w: %w: expires_at must be after now", ErrAPIKeyExpiryNotInFuture, ErrValidation)
 	}
 	return nil
 }
@@ -167,7 +167,7 @@ func (k APIKey) Roll(now time.Time, overlap time.Duration, successor APIKeySucce
 	if k.ExpiresAt != nil && k.ExpiresAt.Before(expiresAt) {
 		expiresAt = *k.ExpiresAt
 	}
-	predecessor := k
+	predecessor := k.clone()
 	predecessor.ExpiresAt = &expiresAt
 	return predecessor, next, nil
 }
@@ -223,12 +223,32 @@ func requireKindHash(kind APIKeyKind, hash string) error {
 // false, so the caller records the revocation once. An expired key that was
 // not revoked is revoked normally.
 func (k APIKey) Revoke(now time.Time) (APIKey, bool) {
+	revoked := k.clone()
 	if k.IsRevoked() {
-		return k, false
+		return revoked, false
 	}
 	revokedAt := now
-	k.Status, k.RevokedAt = APIKeyRevoked, &revokedAt
-	return k, true
+	revoked.Status, revoked.RevokedAt = APIKeyRevoked, &revokedAt
+	return revoked, true
+}
+
+// clone returns a deep copy: Scopes and the time pointers are not shared with
+// k, so mutating the copy cannot change the receiver of Roll or Revoke.
+func (k APIKey) clone() APIKey {
+	k.Scopes = slices.Clone(k.Scopes)
+	k.ExpiresAt = cloneTime(k.ExpiresAt)
+	k.LastUsedAt = cloneTime(k.LastUsedAt)
+	k.RevokedAt = cloneTime(k.RevokedAt)
+	return k
+}
+
+// cloneTime returns a pointer to a copy of t, or nil for nil.
+func cloneTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	copied := *t
+	return &copied
 }
 
 // TokenPrefixLen is the length of the public prefix embedded in the token

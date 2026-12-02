@@ -493,6 +493,198 @@ func TestAPIKey_IsUsable(t *testing.T) {
 	}
 }
 
+// aliasProbeKey returns a key that carries every reference field (scopes,
+// expires_at, last_used_at) and, separately, the value it must still equal
+// after a method ran on it. The two share no memory: want is built from its own
+// literals, so an alias that leaks a mutation into key shows up as a difference.
+func aliasProbeKey() (key, want domain.APIKey) {
+	key = activeAPIKey(domain.APIKeyRestricted)
+	want = key
+	key.Scopes = []string{string(domain.PermPaymentsRead), string(domain.PermPaymentsWrite)}
+	want.Scopes = []string{string(domain.PermPaymentsRead), string(domain.PermPaymentsWrite)}
+	keyExpiry, wantExpiry := fixtureNow.Add(48*time.Hour), fixtureNow.Add(48*time.Hour)
+	keyLastUsed, wantLastUsed := fixtureNow.Add(-time.Hour), fixtureNow.Add(-time.Hour)
+	key.ExpiresAt, want.ExpiresAt = &keyExpiry, &wantExpiry
+	key.LastUsedAt, want.LastUsedAt = &keyLastUsed, &wantLastUsed
+	return key, want
+}
+
+// scribble overwrites everything a caller could reach through returned: its
+// scopes and the time behind each non-nil pointer.
+func scribble(returned *domain.APIKey) {
+	returned.Scopes[0] = string(domain.PermPaymentsCapture)
+	for _, at := range []*time.Time{returned.ExpiresAt, returned.LastUsedAt, returned.RevokedAt} {
+		if at != nil {
+			*at = time.Time{}
+		}
+	}
+}
+
+func TestAPIKey_Roll_PredecessorDoesNotAliasReceiver(t *testing.T) {
+	t.Parallel()
+
+	key, want := aliasProbeKey()
+	predecessor, _, err := rollDefault(key)
+	if err != nil {
+		t.Fatalf("Roll err = %v", err)
+	}
+
+	scribble(&predecessor)
+
+	if !reflect.DeepEqual(key, want) {
+		t.Fatalf("mutating the predecessor changed the receiver: %+v, want %+v", key, want)
+	}
+}
+
+func TestAPIKey_Revoke_ResultDoesNotAliasReceiver(t *testing.T) {
+	t.Parallel()
+
+	t.Run("active key", func(t *testing.T) {
+		t.Parallel()
+		key, want := aliasProbeKey()
+		revoked, changed := key.Revoke(fixtureNow)
+		if !changed {
+			t.Fatal("Revoke changed = false, want true")
+		}
+
+		scribble(&revoked)
+
+		if !reflect.DeepEqual(key, want) {
+			t.Fatalf("mutating the revoked key changed the receiver: %+v, want %+v", key, want)
+		}
+	})
+
+	t.Run("already revoked key", func(t *testing.T) {
+		t.Parallel()
+		key, want := aliasProbeKey()
+		keyRevokedAt, wantRevokedAt := fixtureNow.Add(-time.Hour), fixtureNow.Add(-time.Hour)
+		key.Status, key.RevokedAt = domain.APIKeyRevoked, &keyRevokedAt
+		want.Status, want.RevokedAt = domain.APIKeyRevoked, &wantRevokedAt
+
+		again, changed := key.Revoke(fixtureNow)
+		if changed {
+			t.Fatal("Revoke changed = true, want false")
+		}
+
+		scribble(&again)
+
+		if !reflect.DeepEqual(key, want) {
+			t.Fatalf("mutating the idempotent result changed the receiver: %+v, want %+v", key, want)
+		}
+	})
+}
+
+func TestAPIKey_Roll_ExpiryAtBoundaryInAnotherZone(t *testing.T) {
+	t.Parallel()
+
+	saoPaulo := time.FixedZone("UTC-3", -3*60*60)
+	tokyo := time.FixedZone("UTC+9", 9*60*60)
+	for _, zone := range []*time.Location{saoPaulo, tokyo} {
+		t.Run(zone.String(), func(t *testing.T) {
+			t.Parallel()
+			now := fixtureNow.In(zone)
+			if !now.Equal(fixtureNow) || now.Location() == time.UTC {
+				t.Fatalf("now = %v, want the instant %v in zone %v", now, fixtureNow, zone)
+			}
+			key := activeAPIKey(domain.APIKeySecret)
+			key.ExpiresAt = &fixtureNow
+
+			if key.IsUsable(now) {
+				t.Error("IsUsable at the expiry instant = true, want false")
+			}
+			if !key.IsExpiredAt(now) {
+				t.Error("IsExpiredAt at the expiry instant = false, want true")
+			}
+			_, _, err := key.Roll(now, domain.DefaultRollOverlap, successorMaterial(key.Kind))
+			if !errors.Is(err, domain.ErrAPIKeyExpired) {
+				t.Fatalf("Roll err = %v, want ErrAPIKeyExpired", err)
+			}
+
+			if justBefore := now.Add(-time.Nanosecond); !key.IsUsable(justBefore) {
+				t.Error("IsUsable one nanosecond before expiry = false, want true")
+			}
+		})
+	}
+}
+
+func TestAPIKey_Roll_RollingAgainDoesNotLengthenExpiry(t *testing.T) {
+	t.Parallel()
+
+	key := activeAPIKey(domain.APIKeySecret)
+	firstOverlap := time.Hour
+	predecessor, _, err := key.Roll(fixtureNow, firstOverlap, successorMaterial(key.Kind))
+	if err != nil {
+		t.Fatalf("first Roll err = %v", err)
+	}
+	wantExpiry := fixtureNow.Add(firstOverlap)
+
+	again, _, err := predecessor.Roll(fixtureNow, domain.MaxRollOverlap, successorMaterial(key.Kind))
+	if err != nil {
+		t.Fatalf("second Roll err = %v", err)
+	}
+	if again.ExpiresAt == nil || !again.ExpiresAt.Equal(wantExpiry) {
+		t.Fatalf("second Roll predecessor.ExpiresAt = %v, want the earlier %v", again.ExpiresAt, wantExpiry)
+	}
+}
+
+func TestAPIKey_InputErrorsAreValidation(t *testing.T) {
+	t.Parallel()
+
+	tooLong := domain.MaxRollOverlap + time.Nanosecond
+	key := activeAPIKey(domain.APIKeySecret)
+	_, _, rollErr := key.Roll(fixtureNow, tooLong, successorMaterial(key.Kind))
+	_, overlapErr := domain.RollOverlap(&tooLong)
+	expiryErr := domain.ValidateAPIKeyExpiry(&fixtureNow, fixtureNow)
+
+	cases := map[string]struct {
+		err  error
+		want error
+	}{
+		"Roll overlap":    {rollErr, domain.ErrRollOverlapOutOfRange},
+		"RollOverlap":     {overlapErr, domain.ErrRollOverlapOutOfRange},
+		"creation expiry": {expiryErr, domain.ErrAPIKeyExpiryNotInFuture},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if !errors.Is(tc.err, tc.want) || !errors.Is(tc.err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want %v and ErrValidation", tc.err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAPIKey_StateErrorsAreNotValidation(t *testing.T) {
+	t.Parallel()
+
+	revoked, _ := activeAPIKey(domain.APIKeySecret).Revoke(fixtureNow.Add(-time.Hour))
+	expired := activeAPIKey(domain.APIKeySecret)
+	expired.ExpiresAt = &fixtureNow
+	_, _, revokedErr := rollDefault(revoked)
+	_, _, expiredErr := rollDefault(expired)
+
+	cases := map[string]struct {
+		err      error
+		sentinel error
+	}{
+		"revoked key": {revokedErr, domain.ErrAPIKeyRevoked},
+		"expired key": {expiredErr, domain.ErrAPIKeyExpired},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if !errors.Is(tc.err, tc.sentinel) {
+				t.Fatalf("Roll err = %v, want %v", tc.err, tc.sentinel)
+			}
+			for _, notWant := range []error{domain.ErrValidation, domain.ErrAPIKeyInvalid} {
+				if errors.Is(tc.err, notWant) || errors.Is(tc.sentinel, notWant) {
+					t.Errorf("%v must not be %v", tc.sentinel, notWant)
+				}
+			}
+		})
+	}
+}
+
 func TestValidateAPIKeyExpiry(t *testing.T) {
 	t.Parallel()
 
