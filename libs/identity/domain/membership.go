@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -43,6 +44,14 @@ const (
 
 // Membership links a user to a merchant with one role. A user may be a member
 // of many merchants; (MerchantID, UserID) identifies the membership.
+//
+// ChangeRole and Remove leave a row whose role is owner untouched, and none of
+// these transitions assigns the owner role. Reactivate may replace the role of
+// a removed row, including one that was owner, but only with a non-owner role,
+// so it cannot create an active owner. Postgres, through
+// merchant_memberships_one_owner_idx, keeps a merchant to one active owner:
+// that rule spans every membership of the merchant, so this aggregate cannot
+// see it.
 type Membership struct {
 	MerchantID uuid.UUID
 	UserID     uuid.UUID
@@ -71,4 +80,108 @@ func NewMembership(merchantID, userID uuid.UUID, role Role, now time.Time) (Memb
 		Status:     MembershipActive,
 		CreatedAt:  now,
 	}, nil
+}
+
+// Errors of membership transitions. ErrCannotRemoveOwner is the one adapters
+// map to cannot_remove_owner. Each is wrapped at the return site so errors.Is
+// matches it.
+var (
+	// ErrCannotChangeOwner is returned when ChangeRole is asked to change a
+	// membership whose role is owner. Ownership moves only through a transfer.
+	ErrCannotChangeOwner = errors.New("cannot change owner")
+	// ErrCannotAssignOwner is returned when ChangeRole or Reactivate is asked
+	// to set the owner role. It is wrapped with ErrValidation: the role is a
+	// bad input for these transitions. The owner role is assigned when the
+	// membership is created and moves only through a transfer.
+	ErrCannotAssignOwner = errors.New("cannot assign owner")
+	// ErrCannotRemoveOwner is returned when Remove is asked to remove a
+	// membership whose role is owner. Adapters map it to cannot_remove_owner.
+	ErrCannotRemoveOwner = errors.New("cannot remove owner")
+)
+
+// ChangeRole sets the role of an active membership to admin, developer,
+// operations, risk_analyst or viewer. Setting the role the membership already
+// holds succeeds, so a retried call with the same role does not fail.
+//
+// The owner role as a target answers ErrCannotAssignOwner. A row whose role
+// is already owner answers ErrCannotChangeOwner, whatever the target, the
+// status or the clock: this method does not demote an owner. A membership
+// that is not active answers ErrInvalidStatusTransition. now is the caller's
+// clock: the zero time answers ErrValidation and changes nothing. The instant
+// is not stored; merchant_memberships keeps created_at only.
+func (m *Membership) ChangeRole(role Role, now time.Time) error {
+	if m.Role == RoleOwner {
+		return fmt.Errorf("%w: owner membership", ErrCannotChangeOwner)
+	}
+	if m.Status != MembershipActive {
+		return fmt.Errorf("%w: cannot change role from %s", ErrInvalidStatusTransition, m.Status)
+	}
+	if err := requireAssignableRole(role); err != nil {
+		return err
+	}
+	if err := requireClock(now); err != nil {
+		return err
+	}
+	m.Role = role
+	return nil
+}
+
+// Remove marks an active membership removed. A row whose role is owner
+// answers ErrCannotRemoveOwner and is left unchanged. A membership that is
+// not active, including one already removed, answers
+// ErrInvalidStatusTransition. now follows the same clock rule as ChangeRole.
+func (m *Membership) Remove(now time.Time) error {
+	if m.Role == RoleOwner {
+		return fmt.Errorf("%w: owner membership", ErrCannotRemoveOwner)
+	}
+	if m.Status != MembershipActive {
+		return fmt.Errorf("%w: cannot remove from %s", ErrInvalidStatusTransition, m.Status)
+	}
+	if err := requireClock(now); err != nil {
+		return err
+	}
+	m.Status = MembershipRemoved
+	return nil
+}
+
+// Reactivate brings a removed membership back to active with an assignable
+// role. The owner role as a target answers ErrCannotAssignOwner, so this
+// method cannot create an active owner. Any other source status answers
+// ErrInvalidStatusTransition, including a second Reactivate. now follows the
+// same clock rule as ChangeRole.
+func (m *Membership) Reactivate(role Role, now time.Time) error {
+	if m.Status != MembershipRemoved {
+		return fmt.Errorf("%w: cannot reactivate from %s", ErrInvalidStatusTransition, m.Status)
+	}
+	if err := requireAssignableRole(role); err != nil {
+		return err
+	}
+	if err := requireClock(now); err != nil {
+		return err
+	}
+	m.Role = role
+	m.Status = MembershipActive
+	return nil
+}
+
+// requireAssignableRole accepts the roles ChangeRole and Reactivate may set.
+// Owner is a valid merchant role and still refused here.
+func requireAssignableRole(role Role) error {
+	switch role {
+	case RoleAdmin, RoleDeveloper, RoleOperations, RoleRiskAnalyst, RoleViewer:
+		return nil
+	case RoleOwner:
+		return fmt.Errorf("%w: %w: role %q", ErrValidation, ErrCannotAssignOwner, role)
+	default:
+		return fmt.Errorf("%w: role %q", ErrValidation, role)
+	}
+}
+
+// requireClock rejects the zero time. Transitions take the caller's clock so
+// a missing clock cannot be mistaken for a real instant.
+func requireClock(now time.Time) error {
+	if now.IsZero() {
+		return fmt.Errorf("%w: now required", ErrValidation)
+	}
+	return nil
 }
