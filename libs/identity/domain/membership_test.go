@@ -327,6 +327,11 @@ func TestMembership_Reactivate(t *testing.T) {
 			notWant: []error{domain.ErrInvalidStatusTransition, domain.ErrCannotChangeOwner},
 		},
 		{
+			name: "removed owner to owner", status: domain.MembershipRemoved, from: domain.RoleOwner, to: domain.RoleOwner, now: fixtureNow,
+			want:    []error{domain.ErrCannotAssignOwner, domain.ErrValidation},
+			notWant: []error{domain.ErrInvalidStatusTransition, domain.ErrCannotChangeOwner},
+		},
+		{
 			name: "unknown role", status: domain.MembershipRemoved, from: domain.RoleViewer, to: "superuser", now: fixtureNow,
 			want:    []error{domain.ErrValidation},
 			notWant: []error{domain.ErrCannotAssignOwner},

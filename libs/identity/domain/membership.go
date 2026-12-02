@@ -88,6 +88,9 @@ func NewMembership(merchantID, userID uuid.UUID, role Role, now time.Time) (Memb
 var (
 	// ErrCannotChangeOwner is returned when ChangeRole is asked to change a
 	// membership whose role is owner. Ownership moves only through a transfer.
+	// Adapters map it to cannot_change_owner. The HTTP handler must match this
+	// sentinel before the generic 400 and 409 branches. It is not wrapped in
+	// ErrValidation or ErrInvalidStatusTransition.
 	ErrCannotChangeOwner = errors.New("cannot change owner")
 	// ErrCannotAssignOwner is returned when ChangeRole or Reactivate is asked
 	// to set the owner role. It is wrapped with ErrValidation: the role is a
