@@ -114,6 +114,29 @@ func TestUserToken_Consume(t *testing.T) {
 	}
 }
 
+func TestUserToken_Consume_ZeroNow(t *testing.T) {
+	t.Parallel()
+
+	tok := newTestUserToken(t)
+	if err := tok.Consume(time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	if tok.UsedAt != nil {
+		t.Fatal("zero Consume spent the token")
+	}
+
+	if err := tok.Consume(fixtureNow); err != nil {
+		t.Fatalf("Consume err = %v", err)
+	}
+	spentAt := *tok.UsedAt
+	if err := tok.Consume(time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("second err = %v, want ErrValidation", err)
+	}
+	if tok.UsedAt == nil || !tok.UsedAt.Equal(spentAt) {
+		t.Fatal("zero Consume changed UsedAt")
+	}
+}
+
 func newTestUserToken(t *testing.T) domain.UserToken {
 	t.Helper()
 

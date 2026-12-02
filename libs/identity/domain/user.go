@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,9 +54,13 @@ func NewUser(id uuid.UUID, email string, now time.Time) (User, error) {
 	}, nil
 }
 
-// VerifyEmail records that the email was verified at now. A second call keeps
-// the original time: verification is a fact, not a clock that moves.
+// VerifyEmail records that the email was verified at now. A zero now is
+// ErrValidation and changes nothing. A second call keeps the original time:
+// verification is a fact, not a clock that moves.
 func (u *User) VerifyEmail(now time.Time) error {
+	if now.IsZero() {
+		return fmt.Errorf("%w: now required", ErrValidation)
+	}
 	if u.EmailVerifiedAt != nil {
 		return nil
 	}
@@ -63,13 +69,19 @@ func (u *User) VerifyEmail(now time.Time) error {
 	return nil
 }
 
-// ChangePassword stores hash, the Argon2id PHC string of the new password, and
-// sets PasswordChangedAt to now. The hash is opaque: only an empty hash is
-// refused, with ErrValidation, and the user is left unchanged. The plaintext
-// password never reaches this method.
+// argon2idHashPrefix is the PHC opening of an Argon2id hash.
+const argon2idHashPrefix = "$argon2id$"
+
+// ChangePassword stores hash, an Argon2id PHC string, and sets
+// PasswordChangedAt to now. A zero now, or a hash that does not start with
+// "$argon2id$", is ErrValidation. The message does not contain the hash, and
+// the user is left unchanged. The plaintext password never reaches this method.
 func (u *User) ChangePassword(hash string, now time.Time) error {
-	if err := requireText("password_hash", hash); err != nil {
-		return err
+	if now.IsZero() {
+		return fmt.Errorf("%w: now required", ErrValidation)
+	}
+	if !strings.HasPrefix(hash, argon2idHashPrefix) {
+		return fmt.Errorf("%w: password_hash must be an argon2id PHC string", ErrValidation)
 	}
 	changedAt := now
 	u.PasswordHash = hash

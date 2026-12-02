@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +81,9 @@ func TestUser_ChangePassword(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "empty hash", hash: "", wantErr: true},
+		{name: "whitespace", hash: fixtureWhitespaceHash, wantErr: true},
+		{name: "plaintext", hash: fixturePlaintextPassword, wantErr: true},
+		{name: "leading space", hash: " " + fixturePasswordHash, wantErr: true},
 		{name: "stores hash and password_changed_at", hash: fixturePasswordHash},
 	}
 	for _, tt := range tests {
@@ -92,8 +96,11 @@ func TestUser_ChangePassword(t *testing.T) {
 				if !errors.Is(err, domain.ErrValidation) {
 					t.Fatalf("err = %v, want ErrValidation", err)
 				}
+				if tt.hash != "" && strings.Contains(err.Error(), tt.hash) {
+					t.Error("validation error contains the hash")
+				}
 				if u.PasswordHash != "" || u.PasswordChangedAt != nil {
-					t.Fatalf("empty hash changed the user: hash %q changed %v", u.PasswordHash, u.PasswordChangedAt)
+					t.Fatalf("rejected hash changed the user: changed %v", u.PasswordChangedAt)
 				}
 				return
 			}
@@ -118,6 +125,43 @@ func TestUser_ChangePassword(t *testing.T) {
 				t.Fatalf("rejected change mutated the user: hash %q changed %v", u.PasswordHash, u.PasswordChangedAt)
 			}
 		})
+	}
+}
+
+func TestUser_ZeroNow(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUser(t)
+	if err := u.VerifyEmail(time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("VerifyEmail err = %v, want ErrValidation", err)
+	}
+	if u.EmailVerifiedAt != nil {
+		t.Fatal("zero VerifyEmail set EmailVerifiedAt")
+	}
+	if err := u.ChangePassword(fixturePasswordHash, time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("ChangePassword err = %v, want ErrValidation", err)
+	}
+	if u.PasswordHash != "" || u.PasswordChangedAt != nil {
+		t.Fatal("zero ChangePassword changed the user")
+	}
+
+	if err := u.VerifyEmail(fixtureNow); err != nil {
+		t.Fatalf("VerifyEmail err = %v", err)
+	}
+	if err := u.ChangePassword(fixturePasswordHash, fixtureNow); err != nil {
+		t.Fatalf("ChangePassword err = %v", err)
+	}
+	if err := u.VerifyEmail(time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("second VerifyEmail err = %v, want ErrValidation", err)
+	}
+	if u.EmailVerifiedAt == nil || !u.EmailVerifiedAt.Equal(fixtureNow) {
+		t.Fatalf("EmailVerifiedAt = %v, want %v", u.EmailVerifiedAt, fixtureNow)
+	}
+	if err := u.ChangePassword(fixturePasswordHashNext, time.Time{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("second ChangePassword err = %v, want ErrValidation", err)
+	}
+	if u.PasswordHash != fixturePasswordHash || u.PasswordChangedAt == nil || !u.PasswordChangedAt.Equal(fixtureNow) {
+		t.Fatalf("zero now replaced the password: hash %q changed %v", u.PasswordHash, u.PasswordChangedAt)
 	}
 }
 

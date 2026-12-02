@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -93,6 +94,8 @@ func TestPassword_Redacted(t *testing.T) {
 		{name: "%p", out: fmt.Sprintf("%p", p)},
 		{name: "%w", out: errorfVerb("%w", p)},
 		{name: "nested", out: fmt.Sprintf("%#v", struct{ P domain.Password }{P: p})},
+		{name: "holder %d", out: fmt.Sprintf("%d", struct{ Secret domain.Password }{Secret: p})},
+		{name: "holder %w", out: errorfVerb("%w", struct{ Secret domain.Password }{Secret: p})},
 	}
 	for _, tt := range outputs {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,6 +107,19 @@ func TestPassword_Redacted(t *testing.T) {
 	}
 	if p.String() != testRedactedPassword {
 		t.Errorf("String() = %q, want %s", p.String(), testRedactedPassword)
+	}
+	if got := p.LogValue(); got.Kind() != slog.KindString || got.String() != testRedactedPassword || strings.Contains(got.String(), raw) {
+		t.Errorf("LogValue = %s", got)
+	}
+
+	encoded, err := json.Marshal(struct {
+		Secret domain.Password `json:"secret"`
+	}{Secret: p})
+	if err != nil {
+		t.Fatalf("json.Marshal err = %v", err)
+	}
+	if strings.Contains(string(encoded), raw) {
+		t.Error("JSON contains the password")
 	}
 
 	var buf bytes.Buffer

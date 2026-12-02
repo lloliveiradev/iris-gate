@@ -74,11 +74,21 @@ func NewUserToken(
 	}, nil
 }
 
-// Consume spends the token at now. It succeeds exactly once, and only while now
-// is strictly before ExpiresAt. A second call, or a call at or after ExpiresAt,
-// returns ErrInvalidCredentials and leaves UsedAt unchanged. A spent token and
-// an expired one are the same failure: neither proves the user.
+// Consume reports that this value can be spent at now. It is an in-memory
+// check on the same value and gives no concurrency guarantee. Single use is
+// granted only by the conditional
+// UPDATE ... WHERE used_at IS NULL AND expires_at > $now RETURNING
+// in the repository (card 08.7b). Success in memory does not authorize the
+// effect.
+//
+// A zero now is ErrValidation and changes nothing. Otherwise it succeeds
+// exactly once, and only while now is strictly before ExpiresAt. A second
+// call, or a call at or after ExpiresAt, returns ErrInvalidCredentials and
+// leaves UsedAt unchanged. A spent token and an expired one share that error.
 func (t *UserToken) Consume(now time.Time) error {
+	if now.IsZero() {
+		return fmt.Errorf("%w: now required", ErrValidation)
+	}
 	if t.UsedAt != nil || !now.Before(t.ExpiresAt) {
 		return fmt.Errorf("%w: user token cannot be consumed", ErrInvalidCredentials)
 	}

@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"unicode/utf8"
 )
 
@@ -19,8 +20,8 @@ const (
 //
 // The characters are held by a closure. fmt's reflection dump skips String and
 // Format while reporting a bad verb (including %w) and would print a stored
-// string; a closure leaves nothing for it to print. String, GoString and
-// Format redact, and a validation error never includes the password.
+// string; a closure leaves nothing for it to print. String, GoString, Format
+// and LogValue redact, and a validation error never includes the password.
 type Password struct {
 	plaintext func() string
 }
@@ -57,3 +58,6 @@ func (p Password) GoString() string { return "domain.Password(" + redactedPasswo
 func (p Password) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, redactedPassword)
 }
+
+// LogValue implements slog.LogValuer without the password.
+func (p Password) LogValue() slog.Value { return slog.StringValue(redactedPassword) }
