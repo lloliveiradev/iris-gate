@@ -19,6 +19,16 @@ type InvitationClaimer interface {
 	// revoked or already accepted invitation all answer
 	// domain.ErrInvitationUnavailable, so a caller cannot tell whether the
 	// token ever existed.
+	//
+	// The claim is atomic only inside the transaction it runs in; on a pool it
+	// commits at the end of the statement. The accept use case must call it on
+	// the repo built on the same pgx.Tx that writes the membership and the
+	// audit event, and roll back on any error, so a failed write does not leave
+	// the token spent. It must use only this method, never GetByTokenHash
+	// before it: that read answers ErrInvitationNotFound for an unknown token
+	// and returns the invitee email, which would reopen an existence oracle.
+	// A database error comes back wrapped ("claim invitation: ...") and is
+	// distinct from the sentinel, so the handler answers 500, not 410.
 	ClaimByTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error)
 }
 

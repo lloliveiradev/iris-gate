@@ -252,9 +252,11 @@ func TestIntegration_Invitations_RevokeScopedToMerchant(t *testing.T) {
 }
 
 // TestIntegration_Invitations_RevokeNotPending checks that an accepted or an
-// expired invitation cannot be revoked and is left unchanged. Revoking an
-// expired invitation is open question 5 of the phase 08 spec; until it is
-// decided, revoke uses the claim's pending predicate.
+// expired invitation cannot be revoked and is left unchanged. The status
+// precedence is accepted > revoked > expired > pending. Revoking an expired
+// invitation fails closed on purpose: writing revoked_at would hide the
+// expiry in that precedence without shortening the claim window, which
+// already requires expires_at > now.
 func TestIntegration_Invitations_RevokeNotPending(t *testing.T) {
 	ctx := testContext(t)
 	pool := newRepositoryPool(ctx, t)
