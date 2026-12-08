@@ -17,9 +17,9 @@ import (
 
 // Fake values for the credential store tests. None is a real credential.
 const (
-	unitTokenHash    = "fixture-sha256-unit-token"
-	unitPasswordHash = argon2idPHCPrefix + "fixture-password-hash"
-	unitPlainSecret  = "plaintext-password"
+	unitTokenHash   = "fixture-sha256-unit-token"
+	unitPHCHash     = argon2idPHCPrefix + "fixture-password-hash"
+	unitPlainSecret = "plaintext-password"
 )
 
 // unitNow has nanoseconds and a non-UTC zone so tests can see the truncation.
@@ -165,7 +165,7 @@ func TestCredentialWrites_RejectAMissingTransactionAndABadClock(t *testing.T) {
 		if _, err := tokens.Claim(ctx, tx, domain.UserTokenPasswordReset, unitTokenHash, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) {
 			t.Fatalf("Claim tx %v: err = %v", tx, err)
 		}
-		if err := users.SavePassword(ctx, tx, lockTestUserID, unitPasswordHash, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) {
+		if err := users.SavePassword(ctx, tx, lockTestUserID, unitPHCHash, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) {
 			t.Fatalf("SavePassword tx %v: err = %v", tx, err)
 		}
 		if err := users.MarkEmailVerified(ctx, tx, lockTestUserID, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) {
@@ -180,7 +180,7 @@ func TestCredentialWrites_RejectAMissingTransactionAndABadClock(t *testing.T) {
 	if err := users.SavePassword(ctx, stub, lockTestUserID, unitPlainSecret, unitNow); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 || strings.Contains(err.Error(), unitPlainSecret) {
 		t.Fatal("plaintext password was accepted or echoed")
 	}
-	if err := users.SavePassword(ctx, stub, lockTestUserID, unitPasswordHash, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
+	if err := users.SavePassword(ctx, stub, lockTestUserID, unitPHCHash, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
 		t.Fatalf("zero password_changed_at: err = %v, statements = %d", err, len(stub.calls))
 	}
 	if err := users.MarkEmailVerified(ctx, stub, lockTestUserID, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
@@ -196,14 +196,14 @@ func TestSavePasswordAndMarkEmailVerified_WriteTheClock(t *testing.T) {
 	want := unitInstant()
 
 	password := &stubTx{}
-	if err := users.SavePassword(ctx, password, lockTestUserID, unitPasswordHash, unitNow); err != nil {
+	if err := users.SavePassword(ctx, password, lockTestUserID, unitPHCHash, unitNow); err != nil {
 		t.Fatalf("SavePassword: %v", err)
 	}
 	sql := strings.Join(strings.Fields(password.last().sql), " ")
 	if len(password.calls) != 1 || !strings.Contains(sql, "password_hash = $2") || !strings.Contains(sql, "password_changed_at = $3") {
 		t.Fatalf("password SQL = %q", sql)
 	}
-	if at, ok := password.last().args[2].(time.Time); !ok || !at.Equal(want) || password.last().args[1] != unitPasswordHash {
+	if at, ok := password.last().args[2].(time.Time); !ok || !at.Equal(want) || password.last().args[1] != unitPHCHash {
 		t.Fatal("password write did not bind the hash and the truncated clock")
 	}
 
@@ -220,7 +220,7 @@ func TestSavePasswordAndMarkEmailVerified_WriteTheClock(t *testing.T) {
 	}
 
 	missing := &stubTx{tag: "UPDATE 0"}
-	if err := users.SavePassword(ctx, missing, lockTestUserID, unitPasswordHash, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
+	if err := users.SavePassword(ctx, missing, lockTestUserID, unitPHCHash, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("missing user SavePassword: err = %v", err)
 	}
 	if err := users.MarkEmailVerified(ctx, missing, lockTestUserID, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
