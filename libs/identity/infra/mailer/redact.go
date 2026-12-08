@@ -3,31 +3,16 @@
 package mailer
 
 import (
-	"net/mail"
 	"strings"
-)
 
-const redactedAddress = "<redacted>"
+	"github.com/iris-gate/iris-gate/libs/identity/application"
+)
 
 // MaskEmail returns a privacy-safe representation of an email address suitable
 // for structured logs. Valid addresses are masked as "<first-rune>***@<domain>"
 // (or "***@<domain>" for single-character local parts). Invalid or empty inputs
 // return "<redacted>" so raw input is never logged.
-func MaskEmail(raw string) string {
-	addr, err := mail.ParseAddress(raw)
-	if err != nil {
-		return redactedAddress
-	}
-	local, domain, ok := strings.Cut(addr.Address, "@")
-	if !ok || local == "" || domain == "" {
-		return redactedAddress
-	}
-	runes := []rune(local)
-	if len(runes) <= 1 {
-		return "***@" + domain
-	}
-	return string(runes[0]) + "***@" + domain
-}
+func MaskEmail(raw string) string { return application.MaskEmail(raw) }
 
 // scrubSecrets strips sensitive substrings from text before logging or returning
 // errors that may contain server-echoed data.
