@@ -69,12 +69,21 @@ type InvitationLister interface {
 	ListByMerchant(ctx context.Context, merchantID uuid.UUID) ([]domain.Invitation, error)
 }
 
+// InvitationPendingReader reports whether the merchant already has a pending
+// invitation for an email. Pending means accepted_at and revoked_at are null
+// and expires_at is after now. The comparison is case-insensitive, matching
+// the citext column. The answer is only a bool: the row itself stays in the
+// database.
+type InvitationPendingReader interface {
+	HasPendingInvitation(ctx context.Context, merchantID uuid.UUID, email string, now time.Time) (bool, error)
+}
+
 // InvitationTx is the work of one invitation transaction. Every repository is
 // bound to that transaction. Raw is the open transaction AuditLog.Append
 // requires, so the audit row commits or rolls back with the invitation.
 type InvitationTx struct {
 	Writer      InvitationCreator
-	Reader      InvitationLister
+	Pending     InvitationPendingReader
 	Revoker     InvitationRevoker
 	Users       UserEmailReader
 	Memberships MembershipReader

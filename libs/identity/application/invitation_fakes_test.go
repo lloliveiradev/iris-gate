@@ -27,6 +27,7 @@ const (
 	fixtureRemovedMemberEmail   = "former-member@example.com"
 	fixtureInviteEmailOtherCase = "Member@Example.com"
 	fixtureInviteTokenPrefix    = "fixture-invite-token-"
+	fixtureInviteTokenWithSlash = fixtureInviteTokenPrefix + "a/b"
 	fixtureExistingInviteHash   = "fixture-sha256-existing-invitation"
 	fixtureInvitedByActor       = "user:fixture"
 	fixtureAcceptURLBase        = "https://app.example.test/invitations"
@@ -48,6 +49,9 @@ type invitationDB struct {
 	commits    atomic.Int32
 	failAudit  error
 	failCommit error
+	// revokeAs, when set, is what RevokeByMerchant returns without writing.
+	// A row of another merchant exercises the use case's merchant check.
+	revokeAs *domain.Invitation
 }
 
 func newInvitationDB() *invitationDB {
@@ -97,7 +101,7 @@ func (db *invitationDB) InInvitationTx(ctx context.Context, fn func(context.Cont
 	db.inTx.Store(true)
 	err := fn(ctx, application.InvitationTx{
 		Writer:      snap,
-		Reader:      snap,
+		Pending:     snap,
 		Revoker:     snap,
 		Users:       snap,
 		Memberships: snap,
@@ -146,6 +150,7 @@ func (db *invitationDB) snapshot() *invitationSnapshot {
 		users:       users,
 		memberships: memberships,
 		invitations: slices.Clone(db.invitations),
+		revokeAs:    db.revokeAs,
 	}
 }
 
@@ -154,6 +159,7 @@ type invitationSnapshot struct {
 	memberships map[membershipKey]domain.Membership
 	invitations []domain.Invitation
 	audit       []domain.AuditEvent
+	revokeAs    *domain.Invitation
 }
 
 func (s *invitationSnapshot) GetByEmail(_ context.Context, email string) (domain.User, error) {
@@ -177,17 +183,19 @@ func (s *invitationSnapshot) Create(_ context.Context, inv domain.Invitation) er
 	return nil
 }
 
-func (s *invitationSnapshot) ListByMerchant(_ context.Context, merchantID uuid.UUID) ([]domain.Invitation, error) {
-	var out []domain.Invitation
+func (s *invitationSnapshot) HasPendingInvitation(_ context.Context, merchantID uuid.UUID, email string, now time.Time) (bool, error) {
 	for _, inv := range s.invitations {
-		if inv.MerchantID == merchantID {
-			out = append(out, inv)
+		if inv.MerchantID == merchantID && strings.EqualFold(inv.Email, email) && inv.Pending(now) {
+			return true, nil
 		}
 	}
-	return out, nil
+	return false, nil
 }
 
 func (s *invitationSnapshot) RevokeByMerchant(_ context.Context, merchantID, id uuid.UUID, now time.Time) (domain.Invitation, error) {
+	if s.revokeAs != nil {
+		return *s.revokeAs, nil
+	}
 	for i, inv := range s.invitations {
 		if inv.ID != id || inv.MerchantID != merchantID {
 			continue
@@ -208,6 +216,10 @@ func (g *prefixTokens) NewOpaqueToken() (string, error) {
 	g.n++
 	return fixtureInviteTokenPrefix + strconv.Itoa(g.n), nil
 }
+
+type staticTokens struct{ token string }
+
+func (g staticTokens) NewOpaqueToken() (string, error) { return g.token, nil }
 
 // commitMailer refuses to send while the transaction is open or before it
 // commits, and records that refusal for the test.

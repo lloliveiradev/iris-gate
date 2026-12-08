@@ -28,7 +28,7 @@ func (s *InvitationTransactor) InInvitationTx(
 		invitations := NewInvitationsRepo(tx)
 		return fn(ctx, application.InvitationTx{
 			Writer:      invitations,
-			Reader:      invitations,
+			Pending:     invitations,
 			Revoker:     invitations,
 			Users:       NewUsersRepo(tx),
 			Memberships: NewMembershipsRepo(tx),
@@ -43,10 +43,11 @@ func (s *InvitationTransactor) InInvitationTx(
 
 // The repositories a transaction binds already implement the invitation ports.
 var (
-	_ application.InvitationTransactor = (*InvitationTransactor)(nil)
-	_ application.InvitationCreator    = (*InvitationsRepo)(nil)
-	_ application.InvitationLister     = (*InvitationsRepo)(nil)
-	_ application.InvitationRevoker    = (*InvitationsRepo)(nil)
-	_ application.UserEmailReader      = (*UsersRepo)(nil)
-	_ application.MembershipReader     = (*MembershipsRepo)(nil)
+	_ application.InvitationTransactor    = (*InvitationTransactor)(nil)
+	_ application.InvitationCreator       = (*InvitationsRepo)(nil)
+	_ application.InvitationLister        = (*InvitationsRepo)(nil)
+	_ application.InvitationPendingReader = (*InvitationsRepo)(nil)
+	_ application.InvitationRevoker       = (*InvitationsRepo)(nil)
+	_ application.UserEmailReader         = (*UsersRepo)(nil)
+	_ application.MembershipReader        = (*MembershipsRepo)(nil)
 )

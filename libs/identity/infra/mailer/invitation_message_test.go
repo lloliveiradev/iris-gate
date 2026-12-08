@@ -2,6 +2,7 @@ package mailer_test
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -53,5 +54,33 @@ func TestInvitationMessage_RejectsMissingLink(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), testInvitationToken) {
 		t.Fatalf("error contains a token: %v", err)
+	}
+}
+
+func TestInvitationMessage_RejectsNonHTTPLink(t *testing.T) {
+	t.Parallel()
+
+	expires := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC).Add(time.Hour)
+	_, err := mailer.InvitationMessage(testRecipientAddress, testInvitationToken, domain.RoleAdmin, expires, "javascript:"+testInvitationToken)
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	if strings.Contains(err.Error(), testInvitationToken) || strings.Contains(err.Error(), testRecipientAddress) {
+		t.Fatalf("error contains a secret: %v", err)
+	}
+}
+
+func TestInvitationMessage_AcceptsEncodedPathToken(t *testing.T) {
+	t.Parallel()
+
+	token := testInvitationToken + "/part"
+	acceptURL := testInvitationURLBase + "/" + url.PathEscape(token)
+	expires := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC).Add(time.Hour)
+	msg, err := mailer.InvitationMessage(testRecipientAddress, token, domain.RoleAdmin, expires, acceptURL)
+	if err != nil {
+		t.Fatalf("InvitationMessage: %v", err)
+	}
+	if !strings.Contains(msg.Text, url.PathEscape(token)) || strings.Contains(msg.Text, "%252F") {
+		t.Fatalf("text = %s", msg.Text)
 	}
 }

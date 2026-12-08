@@ -4,10 +4,11 @@ import "time"
 
 // Fake values shared by the domain tests. None is a real credential.
 const (
-	fixtureEmail     = "member@example.com"
-	fixtureBadEmail  = "not-an-email"
-	fixtureTokenHash = "fixture-sha256-token-hash"
-	fixtureActorRef  = "user:fixture"
+	fixtureEmail          = "member@example.com"
+	fixtureMixedCaseEmail = "Member@Example.com"
+	fixtureBadEmail       = "not-an-email"
+	fixtureTokenHash      = "fixture-sha256-token-hash"
+	fixtureActorRef       = "user:fixture"
 	// fixturePasswordHash and fixturePasswordHashNext open like an Argon2id
 	// PHC string. They are not real hashes.
 	fixturePasswordHash      = "$argon2id$fixture-password-hash"

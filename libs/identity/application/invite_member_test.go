@@ -2,6 +2,8 @@ package application_test
 
 import (
 	"errors"
+	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/mailer"
 )
 
 func TestInviteMember_RejectsOwner(t *testing.T) {
@@ -85,8 +88,8 @@ func TestInviteMember_Conflicts(t *testing.T) {
 			tt.setup(t, db)
 			h := newInviteHarness(t, db)
 			_, err := h.uc.Execute(t.Context(), h.input(merchantID, tt.email, domain.RoleAdmin))
-			if !errors.Is(err, application.ErrConflict) {
-				t.Fatalf("err = %v, want ErrConflict", err)
+			if !errors.Is(err, application.ErrInvitationConflict) {
+				t.Fatalf("err = %v, want ErrInvitationConflict", err)
 			}
 			if !strings.Contains(err.Error(), application.DetailInvitationConflict) {
 				t.Fatalf("err = %q, want the fixed detail", err.Error())
@@ -263,9 +266,7 @@ func TestInviteMember_MailFailureStillSucceedsAndDoesNotLogSecrets(t *testing.T)
 			t.Fatalf("summary = %+v", got)
 		}
 		assertLogHidesSecrets(t, h.logs.String(), secrets)
-		if !strings.Contains(h.logs.String(), application.MaskEmail(fixtureLoginEmail)) {
-			t.Fatalf("log %q, want masked recipient", h.logs.String())
-		}
+		assertMailFailureLog(t, h.logs.String(), "send", merchantID)
 	})
 
 	t.Run("renderer fails", func(t *testing.T) {
@@ -279,10 +280,159 @@ func TestInviteMember_MailFailureStillSucceedsAndDoesNotLogSecrets(t *testing.T)
 			t.Fatalf("Execute: %v", err)
 		}
 		assertLogHidesSecrets(t, h.logs.String(), secrets)
-		if !strings.Contains(h.logs.String(), application.MaskEmail(fixtureLoginEmail)) {
-			t.Fatalf("log %q, want masked recipient", h.logs.String())
+		assertMailFailureLog(t, h.logs.String(), "render", merchantID)
+	})
+}
+
+func TestInviteMember_NormalizesEmailBeforeChecks(t *testing.T) {
+	t.Parallel()
+
+	merchantID := uuid.New()
+	padded := "  " + fixtureInviteEmailOtherCase + "  "
+	storedAs := fixtureLoginEmail
+
+	t.Run("active member, padded different case", func(t *testing.T) {
+		t.Parallel()
+		db := newInvitationDB()
+		u := mustUser(t, storedAs)
+		db.addUser(u)
+		db.addMembership(mustMembership(t, merchantID, u.ID, domain.MembershipActive))
+		h := newInviteHarness(t, db)
+		_, err := h.uc.Execute(t.Context(), h.input(merchantID, padded, domain.RoleAdmin))
+		if !errors.Is(err, application.ErrInvitationConflict) {
+			t.Fatalf("err = %v, want ErrInvitationConflict", err)
+		}
+		if strings.Contains(err.Error(), padded) || strings.Contains(err.Error(), fixtureInviteEmailOtherCase) || strings.Contains(err.Error(), storedAs) {
+			t.Fatalf("conflict error contains an address: %v", err)
+		}
+		if db.commits.Load() != 0 || len(h.mail.Messages()) != 0 {
+			t.Fatal("conflict wrote state")
 		}
 	})
+
+	t.Run("pending invitation, padded different case", func(t *testing.T) {
+		t.Parallel()
+		db := newInvitationDB()
+		db.addInvitation(mustInvitation(t, merchantID, storedAs, sessionNow.Add(time.Hour), false, false))
+		h := newInviteHarness(t, db)
+		_, err := h.uc.Execute(t.Context(), h.input(merchantID, padded, domain.RoleAdmin))
+		if !errors.Is(err, application.ErrInvitationConflict) {
+			t.Fatalf("err = %v, want ErrInvitationConflict", err)
+		}
+		if db.commits.Load() != 0 {
+			t.Fatal("pending conflict committed")
+		}
+	})
+
+	t.Run("stores and mails the trimmed address", func(t *testing.T) {
+		t.Parallel()
+		db := newInvitationDB()
+		h := newInviteHarness(t, db)
+		got, err := h.uc.Execute(t.Context(), h.input(merchantID, padded, domain.RoleAdmin))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if got.Email != fixtureInviteEmailOtherCase {
+			t.Fatalf("summary email = %q", got.Email)
+		}
+		stored, ok := db.invitation(got.ID)
+		if !ok || stored.Email != fixtureInviteEmailOtherCase {
+			t.Fatalf("stored email = %+v", stored.Email)
+		}
+		messages := h.mail.Messages()
+		if len(messages) != 1 || messages[0].To != stored.Email || messages[0].To == padded {
+			t.Fatalf("mail recipient = %+v", messages)
+		}
+		if strings.Contains(messages[0].Text, padded) {
+			t.Fatal("mail body repeats the raw input")
+		}
+	})
+}
+
+func TestNewInviteMemberUseCase_RejectsNilCollaboratorsAndBadBase(t *testing.T) {
+	t.Parallel()
+
+	valid := func() application.InviteMemberDeps {
+		db := newInvitationDB()
+		return application.InviteMemberDeps{
+			Transactor:    db,
+			Audit:         db,
+			Mail:          application.NewFakeMailer(),
+			Tokens:        &prefixTokens{},
+			IDs:           &seqIDs{},
+			Clock:         fixedClock{t: sessionNow},
+			Render:        mailer.InvitationMessage,
+			AcceptURLBase: fixtureAcceptURLBase,
+			Logger:        slog.New(slog.DiscardHandler),
+		}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*application.InviteMemberDeps)
+	}{
+		{name: "transactor", mutate: func(d *application.InviteMemberDeps) { d.Transactor = nil }},
+		{name: "mailer", mutate: func(d *application.InviteMemberDeps) { d.Mail = nil }},
+		{name: "token source", mutate: func(d *application.InviteMemberDeps) { d.Tokens = nil }},
+		{name: "clock", mutate: func(d *application.InviteMemberDeps) { d.Clock = nil }},
+		{name: "logger", mutate: func(d *application.InviteMemberDeps) { d.Logger = nil }},
+		{name: "query", mutate: func(d *application.InviteMemberDeps) { d.AcceptURLBase += "?next=1" }},
+		{name: "fragment", mutate: func(d *application.InviteMemberDeps) { d.AcceptURLBase += "#token" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			deps := valid()
+			tt.mutate(&deps)
+			if _, err := application.NewInviteMemberUseCase(deps); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+		})
+	}
+}
+
+func TestInviteMember_AcceptURLEscapesTokenOnce(t *testing.T) {
+	t.Parallel()
+
+	db := newInvitationDB()
+	h := newInviteHarness(t, db)
+	uc, err := application.NewInviteMemberUseCase(application.InviteMemberDeps{
+		Transactor:    db,
+		Audit:         db,
+		Mail:          h.gate,
+		Tokens:        staticTokens{token: fixtureInviteTokenWithSlash},
+		IDs:           &seqIDs{},
+		Clock:         fixedClock{t: sessionNow},
+		Render:        mailer.InvitationMessage,
+		AcceptURLBase: fixtureAcceptURLBase,
+		Logger:        slog.New(slog.NewTextHandler(h.logs, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewInviteMemberUseCase: %v", err)
+	}
+	if _, err := uc.Execute(t.Context(), h.input(uuid.New(), fixtureLoginEmail, domain.RoleAdmin)); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	messages := h.mail.Messages()
+	if len(messages) != 1 {
+		t.Fatalf("messages = %d, log %q", len(messages), h.logs.String())
+	}
+	escaped := url.PathEscape(fixtureInviteTokenWithSlash)
+	if !strings.Contains(messages[0].Text, escaped) || strings.Contains(messages[0].Text, "%252F") {
+		t.Fatalf("body = %s", messages[0].Text)
+	}
+	if strings.Contains(h.logs.String(), fixtureInviteTokenWithSlash) || strings.Contains(h.logs.String(), escaped) {
+		t.Fatalf("log contains the token: %s", h.logs.String())
+	}
+}
+
+func assertMailFailureLog(t *testing.T, logged, stage string, merchantID uuid.UUID) {
+	t.Helper()
+	if !strings.Contains(logged, "stage="+stage) || !strings.Contains(logged, merchantID.String()) {
+		t.Fatalf("log %q, want stage %s and merchant %s", logged, stage, merchantID)
+	}
+	if !strings.Contains(logged, application.MaskEmail(fixtureLoginEmail)) {
+		t.Fatalf("log %q, want masked recipient", logged)
+	}
 }
 
 func assertLogHidesSecrets(t *testing.T, logged string, secrets []string) {

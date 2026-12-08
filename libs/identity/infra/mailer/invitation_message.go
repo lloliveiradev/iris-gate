@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	htmltmpl "html/template"
+	"net/url"
 	"strings"
 	texttmpl "text/template"
 	"time"
@@ -45,7 +46,7 @@ var (
 // message is the one Mailer.Send delivers after the invitation transaction
 // commits.
 func InvitationMessage(to, token string, role domain.Role, expiresAt time.Time, acceptURL string) (application.Message, error) {
-	if strings.TrimSpace(token) == "" || !strings.Contains(acceptURL, token) {
+	if strings.TrimSpace(token) == "" || !invitationLinkCarriesToken(acceptURL, token) {
 		return application.Message{}, fmt.Errorf("%w: invitation link required", domain.ErrValidation)
 	}
 	if hasMessageControl(token) || hasMessageControl(acceptURL) || hasMessageControl(string(role)) || hasMessageControl(to) {
@@ -83,6 +84,24 @@ func InvitationMessage(to, token string, role domain.Role, expiresAt time.Time, 
 		return application.Message{}, err
 	}
 	return msg, nil
+}
+
+// invitationLinkCarriesToken reports whether acceptURL is an http(s) URL
+// whose last path segment is the token, escaped at most once. A non-http
+// scheme, a query or a fragment is rejected. The token itself is not copied
+// into the error by the caller.
+func invitationLinkCarriesToken(acceptURL, token string) bool {
+	u, err := url.Parse(acceptURL)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	if u.RawQuery != "" || u.Fragment != "" || hasMessageControl(acceptURL) {
+		return false
+	}
+	path := u.EscapedPath()
+	segment := path[strings.LastIndex(path, "/")+1:]
+	decoded, err := url.PathUnescape(segment)
+	return err == nil && decoded == token && token != ""
 }
 
 func hasMessageControl(s string) bool {

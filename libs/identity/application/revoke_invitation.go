@@ -60,6 +60,9 @@ func (uc *RevokeInvitationUseCase) Execute(ctx context.Context, in RevokeInvitat
 		if err != nil {
 			return err
 		}
+		if inv.MerchantID != in.MerchantID || inv.ID != in.InvitationID {
+			return fmt.Errorf("%w: invitation does not match the request", domain.ErrInvitationNotFound)
+		}
 		merchantID := inv.MerchantID
 		event, err := domain.NewAuditEvent(
 			uc.ids.NewUUID(), &merchantID, ActionInvitationRevoked, InvitationEntityType, inv.ID.String(),

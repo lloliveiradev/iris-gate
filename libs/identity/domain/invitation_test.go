@@ -3,6 +3,7 @@ package domain_test
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,25 @@ func TestNewInvitation(t *testing.T) {
 	}
 	if inv.AcceptedAt != nil || inv.RevokedAt != nil {
 		t.Errorf("new invitation accepted at %v, revoked at %v; want neither", inv.AcceptedAt, inv.RevokedAt)
+	}
+}
+
+func TestCanonicalEmail(t *testing.T) {
+	t.Parallel()
+
+	got, err := domain.CanonicalEmail("  " + fixtureMixedCaseEmail + "  ")
+	if err != nil {
+		t.Fatalf("CanonicalEmail: %v", err)
+	}
+	if got != fixtureMixedCaseEmail {
+		t.Fatalf("CanonicalEmail = %q, want case preserved and space removed", got)
+	}
+	_, err = domain.CanonicalEmail("  " + fixtureBadEmail + "  ")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("bad email err = %v, want ErrValidation", err)
+	}
+	if strings.Contains(err.Error(), fixtureBadEmail) {
+		t.Fatalf("validation error contains the address: %v", err)
 	}
 }
 

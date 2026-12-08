@@ -15,16 +15,25 @@ import (
 	"github.com/iris-gate/iris-gate/libs/shared/actor"
 )
 
-// ErrConflict is the conflict returned when a member invitation cannot be
-// created: the address already has an active membership in the merchant, or a
-// pending invitation for it already exists. Handlers map it to HTTP 409 with
-// code "conflict". Both cases share this one error and DetailInvitationConflict,
-// so the answer does not say which one and never includes the address.
-var ErrConflict = errors.New("conflict")
+// ErrInvitationConflict is the conflict returned when a member invitation
+// cannot be created: the address already has an active membership in the
+// merchant, or a pending invitation for it already exists. Its text is
+// "conflict" so a handler maps it to HTTP 409 with code "conflict". Both
+// cases share this one error and DetailInvitationConflict, so the answer does
+// not say which one and never includes the address.
+var ErrInvitationConflict = errors.New("conflict")
 
-// DetailInvitationConflict is the only detail of ErrConflict. It is fixed and
-// does not contain the address.
+// DetailInvitationConflict is the only detail of ErrInvitationConflict. It is
+// fixed and does not contain the address.
 const DetailInvitationConflict = "an active member or a pending invitation already exists for this email"
+
+// Stages recorded when invitation mail fails. They are fixed words, never the
+// error text, the address, the token or its hash.
+const (
+	mailStageAcceptURL = "accept_url"
+	mailStageRender    = "render"
+	mailStageSend      = "send"
+)
 
 // InvitationMessageFunc builds the email that carries the plaintext token.
 // The composition root passes the mailer package's InvitationMessage. The
@@ -54,9 +63,9 @@ type InviteMemberDeps struct {
 	// a query or fragment, for example "https://app.example/en/invitations".
 	// The plaintext token is appended as one path segment.
 	AcceptURLBase string
-	// Logger receives the mail-failure line. Nil uses slog.Default. The line
-	// carries MaskEmail of the recipient and never the address, the token or
-	// its hash.
+	// Logger receives the mail-failure line. The line carries MaskEmail of the
+	// recipient, the stage and the merchant id, and never the address, the
+	// token, its hash or the error text.
 	Logger *slog.Logger
 }
 
@@ -79,12 +88,11 @@ type InviteMemberUseCase struct {
 // URL base is refused, so a misconfigured process cannot create an invitation
 // whose link it cannot build.
 func NewInviteMemberUseCase(deps InviteMemberDeps) (*InviteMemberUseCase, error) {
-	if err := validateAcceptURLBase(deps.AcceptURLBase); err != nil {
+	if err := requireInviteDeps(deps); err != nil {
 		return nil, err
 	}
-	logger := deps.Logger
-	if logger == nil {
-		logger = slog.Default()
+	if err := validateAcceptURLBase(deps.AcceptURLBase); err != nil {
+		return nil, err
 	}
 	return &InviteMemberUseCase{
 		tx:            deps.Transactor,
@@ -95,8 +103,31 @@ func NewInviteMemberUseCase(deps InviteMemberDeps) (*InviteMemberUseCase, error)
 		clock:         deps.Clock,
 		render:        deps.Render,
 		acceptURLBase: deps.AcceptURLBase,
-		logger:        logger,
+		logger:        deps.Logger,
 	}, nil
+}
+
+func requireInviteDeps(deps InviteMemberDeps) error {
+	switch {
+	case deps.Transactor == nil:
+		return fmt.Errorf("%w: transactor required", domain.ErrValidation)
+	case deps.Audit == nil:
+		return fmt.Errorf("%w: audit log required", domain.ErrValidation)
+	case deps.Mail == nil:
+		return fmt.Errorf("%w: mailer required", domain.ErrValidation)
+	case deps.Tokens == nil:
+		return fmt.Errorf("%w: token source required", domain.ErrValidation)
+	case deps.IDs == nil:
+		return fmt.Errorf("%w: id source required", domain.ErrValidation)
+	case deps.Clock == nil:
+		return fmt.Errorf("%w: clock required", domain.ErrValidation)
+	case deps.Render == nil:
+		return fmt.Errorf("%w: invitation message required", domain.ErrValidation)
+	case deps.Logger == nil:
+		return fmt.Errorf("%w: logger required", domain.ErrValidation)
+	default:
+		return nil
+	}
 }
 
 // Execute rejects an owner role, and inside one transaction rejects an active
@@ -108,11 +139,18 @@ func (uc *InviteMemberUseCase) Execute(ctx context.Context, in InviteMemberInput
 	if err != nil {
 		return InvitationSummary{}, err
 	}
+	// NewInvitation stores the address it is given and does not trim or fold
+	// case. Canonicalize once here so the conflict checks, the row and the
+	// mail recipient are that same address.
+	email, err := domain.CanonicalEmail(in.Email)
+	if err != nil {
+		return InvitationSummary{}, err
+	}
 	now := uc.clock.Now()
 	var created domain.Invitation
 	var token string
 	err = uc.tx.InInvitationTx(ctx, func(ctx context.Context, tx InvitationTx) error {
-		if err := rejectInviteConflicts(ctx, tx, in.MerchantID, in.Email, now); err != nil {
+		if err := rejectInviteConflicts(ctx, tx, in.MerchantID, email, now); err != nil {
 			return err
 		}
 		raw, err := uc.tokens.NewOpaqueToken()
@@ -120,7 +158,7 @@ func (uc *InviteMemberUseCase) Execute(ctx context.Context, in InviteMemberInput
 			return fmt.Errorf("invitation token: %w", err)
 		}
 		inv, err := domain.NewInvitation(
-			uc.ids.NewUUID(), in.MerchantID, in.Email, in.Role,
+			uc.ids.NewUUID(), in.MerchantID, email, in.Role,
 			HashInvitationToken(raw), invitedByActor(acted), now.Add(domain.InvitationTTL), now,
 		)
 		if err != nil {
@@ -139,7 +177,7 @@ func (uc *InviteMemberUseCase) Execute(ctx context.Context, in InviteMemberInput
 	if err != nil {
 		return InvitationSummary{}, err
 	}
-	uc.deliver(ctx, in.Email, token, in.Role, created.ExpiresAt, created.ID)
+	uc.deliver(ctx, created, token)
 	return SummarizeInvitation(created, now), nil
 }
 
@@ -190,25 +228,18 @@ func rejectActiveMember(ctx context.Context, tx InvitationTx, merchantID uuid.UU
 }
 
 func rejectPendingInvitation(ctx context.Context, tx InvitationTx, merchantID uuid.UUID, email string, now time.Time) error {
-	rows, err := tx.Reader.ListByMerchant(ctx, merchantID)
+	pending, err := tx.Pending.HasPendingInvitation(ctx, merchantID, email, now)
 	if err != nil {
-		return fmt.Errorf("list invitations: %w", err)
+		return fmt.Errorf("pending invitation: %w", err)
 	}
-	for _, inv := range rows {
-		if inv.MerchantID != merchantID {
-			return fmt.Errorf("list invitations: invitation %s is outside the merchant", inv.ID)
-		}
-		// citext compares the stored address case-insensitively. EqualFold
-		// does the same here, so a second case of the same address conflicts.
-		if strings.EqualFold(inv.Email, email) && inv.Pending(now) {
-			return invitationConflict()
-		}
+	if pending {
+		return invitationConflict()
 	}
 	return nil
 }
 
 func invitationConflict() error {
-	return fmt.Errorf("%w: %s", ErrConflict, DetailInvitationConflict)
+	return fmt.Errorf("%w: %s", ErrInvitationConflict, DetailInvitationConflict)
 }
 
 func (uc *InviteMemberUseCase) appendInvited(ctx context.Context, tx InvitationTx, inv domain.Invitation, acted actor.Actor, now time.Time) error {
@@ -227,27 +258,31 @@ func (uc *InviteMemberUseCase) appendInvited(ctx context.Context, tx InvitationT
 }
 
 // deliver runs only after commit. Any failure is logged with the masked
-// address and swallowed: the invitation is already stored.
-func (uc *InviteMemberUseCase) deliver(ctx context.Context, email, token string, role domain.Role, expiresAt time.Time, invitationID uuid.UUID) {
+// address and swallowed: the invitation is already stored. The recipient is
+// the address on the row, not the raw input. token is the plaintext from this
+// call only; it is not stored and the failure line does not include it.
+func (uc *InviteMemberUseCase) deliver(ctx context.Context, created domain.Invitation, token string) {
 	acceptURL, err := invitationAcceptURL(uc.acceptURLBase, token)
 	if err != nil {
-		uc.logMailFailure(ctx, email, invitationID)
+		uc.logMailFailure(ctx, mailStageAcceptURL, created)
 		return
 	}
-	msg, err := uc.render(email, token, role, expiresAt, acceptURL)
+	msg, err := uc.render(created.Email, token, created.Role, created.ExpiresAt, acceptURL)
 	if err != nil {
-		uc.logMailFailure(ctx, email, invitationID)
+		uc.logMailFailure(ctx, mailStageRender, created)
 		return
 	}
 	if err := uc.mail.Send(ctx, msg); err != nil {
-		uc.logMailFailure(ctx, email, invitationID)
+		uc.logMailFailure(ctx, mailStageSend, created)
 	}
 }
 
-func (uc *InviteMemberUseCase) logMailFailure(ctx context.Context, email string, invitationID uuid.UUID) {
+func (uc *InviteMemberUseCase) logMailFailure(ctx context.Context, stage string, created domain.Invitation) {
 	uc.logger.LogAttrs(ctx, slog.LevelWarn, "invitation mail failed",
-		slog.String("recipient", MaskEmail(email)),
-		slog.String("invitation_id", invitationID.String()),
+		slog.String("stage", stage),
+		slog.String("recipient", MaskEmail(created.Email)),
+		slog.String("merchant_id", created.MerchantID.String()),
+		slog.String("invitation_id", created.ID.String()),
 	)
 }
 
@@ -278,7 +313,13 @@ func invitationAcceptURL(base, token string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: accept url base", domain.ErrValidation)
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/" + url.PathEscape(token)
+	// Path keeps the raw token and RawPath keeps it escaped once. String uses
+	// RawPath when it is a valid escaping of Path, so the token is not escaped
+	// a second time. Query and fragment are already rejected on the base.
+	basePath := strings.TrimRight(u.Path, "/")
+	baseEscaped := strings.TrimRight(u.EscapedPath(), "/")
+	u.Path = basePath + "/" + token
+	u.RawPath = baseEscaped + "/" + url.PathEscape(token)
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String(), nil
