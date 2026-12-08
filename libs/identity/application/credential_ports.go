@@ -1,0 +1,85 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/iris-gate/iris-gate/libs/identity/domain"
+)
+
+// Credential ports for spending a user token and writing the credential it
+// authorizes (phase 08 task 08.7). They live apart from ports.go so this work
+// does not collide with the other phase 08 tasks.
+
+// ErrCredentialTxRequired is returned when a credential write is not handed
+// the caller's open transaction, or when that transaction is not the one the
+// store was built on. The token claim, the password or email-verified write,
+// and the refresh-family revocation must commit or roll back together, so
+// there is no fallback to a separate write.
+var ErrCredentialTxRequired = errors.New("credential change needs the caller's transaction")
+
+// UserTokenClaimer spends a single-use user token inside the caller's
+// transaction. Only the hash of the token is stored or looked up.
+type UserTokenClaimer interface {
+	// Claim marks the unused, unexpired token of this purpose and hash used at
+	// now and returns that row, in one statement. Of concurrent claims of one
+	// hash, exactly one succeeds. An unknown hash, a different purpose, an
+	// expired token and an already used token all answer
+	// domain.ErrInvalidCredentials. The message names neither the hash nor an
+	// email, and it is not domain.ErrUserTokenNotFound, so a caller cannot
+	// tell the cases apart.
+	//
+	// now is truncated to microseconds, the precision of timestamptz, and that
+	// same value is written and compared. Single use is the conditional
+	// update. domain.UserToken.Consume only mirrors the claimed row in memory
+	// and does not decide the write. Do not call UserTokenRepo.GetByTokenHash
+	// before Claim: that read answers domain.ErrUserTokenNotFound for an
+	// unknown hash and would tell the cases apart.
+	//
+	// tx is the caller's open transaction (Tx), and it must be the transaction
+	// the store was built on. Anything else answers ErrCredentialTxRequired.
+	// A database error is wrapped ("claim user token: ...") and is not the
+	// sentinel.
+	Claim(ctx context.Context, tx Tx, purpose domain.UserTokenPurpose, tokenHash string, now time.Time) (domain.UserToken, error)
+}
+
+// UserCredentialStore writes a user's password or email verification inside
+// the caller's transaction. The plaintext password never reaches it.
+type UserCredentialStore interface {
+	// SavePassword writes password_hash and password_changed_at. changedAt is
+	// truncated to microseconds. A hash that is not an Argon2id PHC string
+	// with a non-blank suffix, or a zero changedAt, answers
+	// domain.ErrValidation and writes nothing. The message does not contain
+	// the hash. No matching user answers domain.ErrUserNotFound. tx must be
+	// the open transaction the store was built on.
+	SavePassword(ctx context.Context, tx Tx, userID uuid.UUID, passwordHash string, changedAt time.Time) error
+	// MarkEmailVerified writes email_verified_at when it is still null and
+	// leaves the first verification time in place, matching
+	// domain.User.VerifyEmail. verifiedAt is truncated to microseconds. A zero
+	// verifiedAt answers domain.ErrValidation. No matching user answers
+	// domain.ErrUserNotFound. tx must be the open transaction the store was
+	// built on.
+	MarkEmailVerified(ctx context.Context, tx Tx, userID uuid.UUID, verifiedAt time.Time) error
+}
+
+// CredentialTx is one credential transaction. Tx is the open transaction the
+// claim and the user writes take, and Tokens and Users run on it.
+// RefreshTokens is bound to that same transaction, so RevokeAllByUser revokes
+// every refresh family of the user there and rolls back with the claim.
+type CredentialTx struct {
+	Tx            Tx
+	Tokens        UserTokenClaimer
+	Users         UserCredentialStore
+	RefreshTokens RefreshTokenFamilyRevoker
+}
+
+// CredentialTransactor runs fn in one READ COMMITTED transaction. It commits
+// when fn returns nil and rolls back otherwise. Inside fn, take locks in this
+// order: the user_tokens row, then the users row, then the refresh-token
+// session locks.
+type CredentialTransactor interface {
+	InCredentialTx(ctx context.Context, fn func(ctx context.Context, tx CredentialTx) error) error
+}

@@ -4,14 +4,33 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// UsersRepo implements application.UserRepo. Users are not merchant-scoped.
+// argon2idPHCPrefix is the opening of an Argon2id PHC string. SavePassword
+// refuses anything else, and refuses a prefix with an empty or blank suffix,
+// so a plaintext password or a bare prefix cannot be written. The prefix is
+// the one domain.User.ChangePassword requires. The store does not parse the
+// rest of the PHC: the hasher and the aggregate own that shape, and the test
+// fixtures are not full parameter strings.
+const argon2idPHCPrefix = "$argon2id$"
+
+// isArgon2idPHC reports whether hash opens with the Argon2id prefix and has a
+// non-blank suffix. The message of a failed check must not include hash.
+func isArgon2idPHC(hash string) bool {
+	rest, ok := strings.CutPrefix(hash, argon2idPHCPrefix)
+	return ok && strings.TrimSpace(rest) != ""
+}
+
+// UsersRepo implements application.UserRepo and application.UserCredentialStore.
+// Users are not merchant-scoped.
 type UsersRepo struct{ db DBTX }
 
 // NewUsersRepo returns a UsersRepo on db, a pool or a transaction.
@@ -45,6 +64,79 @@ func (r *UsersRepo) GetByID(ctx context.Context, id uuid.UUID) (domain.User, err
 func (r *UsersRepo) GetByEmail(ctx context.Context, email string) (domain.User, error) {
 	const q = `SELECT ` + userColumns + ` FROM users WHERE email = $1`
 	return scanUser(r.db.QueryRow(ctx, q, email))
+}
+
+// SavePassword writes password_hash and password_changed_at inside tx, which
+// must be the transaction this repo was built on. changedAt is truncated to
+// microseconds. A hash that is not an Argon2id PHC string with a non-blank
+// suffix, or a zero changedAt, answers domain.ErrValidation and writes
+// nothing; the message does not contain the hash. No matching user answers
+// domain.ErrUserNotFound. The plaintext password never reaches this method.
+func (r *UsersRepo) SavePassword(
+	ctx context.Context,
+	tx application.Tx,
+	userID uuid.UUID,
+	passwordHash string,
+	changedAt time.Time,
+) error {
+	pgTx, err := credentialTx(tx)
+	if err != nil {
+		return err
+	}
+	if err := requireBoundTx(r.db, pgTx); err != nil {
+		return err
+	}
+	changedAt = clockInstant(changedAt)
+	if !isArgon2idPHC(passwordHash) {
+		return fmt.Errorf("%w: password_hash must be an argon2id PHC string", domain.ErrValidation)
+	}
+	if changedAt.IsZero() {
+		return fmt.Errorf("%w: password_changed_at required", domain.ErrValidation)
+	}
+	const q = `UPDATE users SET password_hash = $2, password_changed_at = $3 WHERE id = $1`
+	tag, err := pgTx.Exec(ctx, q, userID, passwordHash, changedAt)
+	if err != nil {
+		return fmt.Errorf("save password: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}
+
+// MarkEmailVerified writes email_verified_at inside tx, which must be the
+// transaction this repo was built on, when it is still null, and leaves the
+// first verification time in place. verifiedAt is truncated to microseconds.
+// A zero verifiedAt answers domain.ErrValidation. No matching user answers
+// domain.ErrUserNotFound.
+func (r *UsersRepo) MarkEmailVerified(
+	ctx context.Context,
+	tx application.Tx,
+	userID uuid.UUID,
+	verifiedAt time.Time,
+) error {
+	pgTx, err := credentialTx(tx)
+	if err != nil {
+		return err
+	}
+	if err := requireBoundTx(r.db, pgTx); err != nil {
+		return err
+	}
+	verifiedAt = clockInstant(verifiedAt)
+	if verifiedAt.IsZero() {
+		return fmt.Errorf("%w: email_verified_at required", domain.ErrValidation)
+	}
+	// COALESCE keeps the first verification (domain.User.VerifyEmail). The
+	// user row still matches, so a repeat is success and not a lost update.
+	const q = `UPDATE users SET email_verified_at = COALESCE(email_verified_at, $2) WHERE id = $1`
+	tag, err := pgTx.Exec(ctx, q, userID, verifiedAt)
+	if err != nil {
+		return fmt.Errorf("mark email verified: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrUserNotFound
+	}
+	return nil
 }
 
 func scanUser(row pgx.Row) (domain.User, error) {
