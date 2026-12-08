@@ -2,7 +2,6 @@ package pgstore
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -13,37 +12,44 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// errNoActiveOwner is returned when an ownership transfer finds no active
-// owner. Promoting a member without demoting an owner would write an owner
-// the caller did not hold, so the transfer writes nothing.
-var errNoActiveOwner = errors.New("merchant has no active owner")
+// membershipBeginner starts a transaction at a chosen isolation level.
+// pgxpool.Pool satisfies it.
+type membershipBeginner interface {
+	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
+}
 
-// MembershipTransactor implements application.MembershipTransactor. It runs
-// membership changes in one read-committed transaction and locks the
-// merchant's rows before the callback.
-type MembershipTransactor struct{ db TxBeginner }
+// membershipIsolation is the level every membership transaction asks for.
+// Read committed plus the row locks taken once at entry is what keeps two
+// transactions on one merchant from deadlocking: a second SELECT FOR UPDATE
+// could see a membership inserted and committed after the first lock and then
+// wait on it while another transaction, which locked that new row first,
+// waits on a row this transaction already holds.
+var membershipIsolation = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+
+// MembershipTransactor implements application.MembershipTransactor.
+type MembershipTransactor struct{ db membershipBeginner }
 
 // NewMembershipTransactor returns a MembershipTransactor on db.
-func NewMembershipTransactor(db TxBeginner) *MembershipTransactor {
+func NewMembershipTransactor(db membershipBeginner) *MembershipTransactor {
 	return &MembershipTransactor{db: db}
 }
 
-// InMembershipTx locks the merchant's memberships, runs fn, and commits when
-// fn returns nil. Any error, including a domain refusal, rolls the
-// transaction back.
+// InMembershipTx locks the merchant's memberships once, runs fn, and commits
+// when fn returns nil. Any error, including a domain refusal, rolls the
+// transaction back. The locked rows stay on the callback value; later
+// statements in the transaction do not lock them again.
 func (s *MembershipTransactor) InMembershipTx(
 	ctx context.Context,
 	merchantID uuid.UUID,
 	fn func(ctx context.Context, tx application.MembershipTx) error,
 ) error {
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.db, membershipIsolation, func(tx pgx.Tx) error {
 		repo := NewMembershipsRepo(tx)
-		// Lock before the callback so the rows stay locked for the whole
-		// callback, including a second change that runs after the first.
-		if _, err := repo.LockByMerchant(ctx, merchantID); err != nil {
+		rows, err := repo.lockByMerchant(ctx, merchantID)
+		if err != nil {
 			return err
 		}
-		return fn(ctx, &membershipTx{merchantID: merchantID, repo: repo})
+		return fn(ctx, &membershipTx{repo: repo, rows: rows})
 	})
 	if err != nil {
 		return fmt.Errorf("membership transaction: %w", err)
@@ -51,13 +57,18 @@ func (s *MembershipTransactor) InMembershipTx(
 	return nil
 }
 
-// membershipTx applies changes to the merchant whose rows this transaction
-// has locked. Each method locks again so it sees writes made earlier in the
-// same transaction; the locks are already held, so the second read does not
-// wait on itself.
+// membershipTx applies changes to the rows locked for this transaction. It
+// keeps those rows and updates them in place, so a second change in the same
+// transaction sees the first and does not take another row lock.
 type membershipTx struct {
-	merchantID uuid.UUID
-	repo       *MembershipsRepo
+	repo *MembershipsRepo
+	rows []domain.Membership
+}
+
+// Membership returns the user's membership as loaded under the row lock.
+func (t *membershipTx) Membership(userID uuid.UUID) (domain.Membership, error) {
+	_, m, err := t.member(userID)
+	return m, err
 }
 
 // ChangeRole applies Membership.ChangeRole and saves the row.
@@ -82,102 +93,62 @@ func (t *membershipTx) Reactivate(ctx context.Context, userID uuid.UUID, role do
 	})
 }
 
-// TransferOwnership demotes the active owner to admin and then promotes
-// userID to owner. Membership.ChangeRole refuses both halves of that swap, so
-// this is the one change that assigns the roles itself; the checks that the
-// target is a member and that a missing clock is refused still live here, and
-// every other transition goes through the domain methods.
-func (t *membershipTx) TransferOwnership(ctx context.Context, userID uuid.UUID, now time.Time) (domain.Membership, domain.Membership, error) {
-	if now.IsZero() {
-		return domain.Membership{}, domain.Membership{}, fmt.Errorf("%w: now required", domain.ErrValidation)
-	}
-	rows, err := t.repo.LockByMerchant(ctx, t.merchantID)
+// TransferOwnership asks the domain to move ownership from expectedOwner to
+// userID, then stores the demoted owner before the new owner.
+func (t *membershipTx) TransferOwnership(ctx context.Context, expectedOwner, userID uuid.UUID, now time.Time) (domain.Membership, domain.Membership, error) {
+	demoted, promoted, err := domain.TransferOwnership(t.rows, expectedOwner, userID, now)
 	if err != nil {
 		return domain.Membership{}, domain.Membership{}, err
 	}
-	target, err := membershipByUser(rows, userID)
-	if err != nil {
+	if demoted.UserID == promoted.UserID {
+		return demoted, promoted, nil
+	}
+	if err := t.repo.updateMembership(ctx, demoted); err != nil {
 		return domain.Membership{}, domain.Membership{}, err
 	}
-	owner, err := activeOwner(rows)
-	if err != nil {
+	if err := t.repo.updateMembership(ctx, promoted); err != nil {
 		return domain.Membership{}, domain.Membership{}, err
 	}
-	if target.Status != domain.MembershipActive {
-		return domain.Membership{}, domain.Membership{}, fmt.Errorf("%w: cannot transfer ownership to %s",
-			domain.ErrInvalidStatusTransition, target.Status)
-	}
-	if target.UserID == owner.UserID {
-		return owner, owner, nil
-	}
-
-	// merchant_memberships_one_owner_idx is checked row by row, not at commit.
-	// The current owner must leave the index before the target enters it.
-	demoted := owner
-	demoted.Role = domain.RoleAdmin
-	if err := t.repo.Update(ctx, demoted); err != nil {
-		return domain.Membership{}, domain.Membership{}, err
-	}
-	promoted := target
-	promoted.Role = domain.RoleOwner
-	if err := t.repo.Update(ctx, promoted); err != nil {
-		return domain.Membership{}, domain.Membership{}, err
-	}
+	t.store(demoted)
+	t.store(promoted)
 	return demoted, promoted, nil
 }
 
-// apply loads the locked membership, runs the domain transition, and saves
-// the row only when the transition accepts the change.
+// apply runs the domain transition against the locked row and saves it only
+// when the transition accepts the change.
 func (t *membershipTx) apply(ctx context.Context, userID uuid.UUID, fn func(*domain.Membership) error) (domain.Membership, error) {
-	rows, err := t.repo.LockByMerchant(ctx, t.merchantID)
-	if err != nil {
-		return domain.Membership{}, err
-	}
-	m, err := membershipByUser(rows, userID)
+	index, m, err := t.member(userID)
 	if err != nil {
 		return domain.Membership{}, err
 	}
 	if err := fn(&m); err != nil {
 		return domain.Membership{}, err
 	}
-	if err := t.repo.Update(ctx, m); err != nil {
+	if err := t.repo.updateMembership(ctx, m); err != nil {
 		return domain.Membership{}, err
 	}
+	t.rows[index] = m
 	return m, nil
 }
 
-func membershipByUser(rows []domain.Membership, userID uuid.UUID) (domain.Membership, error) {
-	for _, m := range rows {
+func (t *membershipTx) member(userID uuid.UUID) (int, domain.Membership, error) {
+	for i, m := range t.rows {
 		if m.UserID == userID {
-			return m, nil
+			return i, m, nil
 		}
 	}
-	return domain.Membership{}, domain.ErrMembershipNotFound
+	return 0, domain.Membership{}, domain.ErrMembershipNotFound
 }
 
-// activeOwner returns the merchant's one active owner. More than one is a
-// broken invariant: the caller must not write.
-func activeOwner(rows []domain.Membership) (domain.Membership, error) {
-	var found domain.Membership
-	var n int
-	for _, m := range rows {
-		if m.Role == domain.RoleOwner && m.Status == domain.MembershipActive {
-			found = m
-			n++
+func (t *membershipTx) store(m domain.Membership) {
+	for i := range t.rows {
+		if t.rows[i].UserID == m.UserID {
+			t.rows[i] = m
+			return
 		}
-	}
-	switch n {
-	case 1:
-		return found, nil
-	case 0:
-		return domain.Membership{}, errNoActiveOwner
-	default:
-		return domain.Membership{}, fmt.Errorf("%w: %d active owners", domain.ErrMerchantOwnerExists, n)
 	}
 }
 
-// The pgstore adapters implement the membership ports.
-var (
-	_ application.MembershipTransactor = (*MembershipTransactor)(nil)
-	_ application.MembershipTx         = (*membershipTx)(nil)
-)
+// membershipTx implements the locked-membership port. The exported transactor
+// check lives in ports_test.go.
+var _ application.MembershipTx = (*membershipTx)(nil)

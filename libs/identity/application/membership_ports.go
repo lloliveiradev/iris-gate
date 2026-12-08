@@ -17,11 +17,16 @@ import (
 // their row locks. The merchant is fixed when the transaction starts, so a
 // callback cannot touch another merchant's rows.
 //
-// ChangeRole, Remove and Reactivate apply the domain methods and then save.
-// They do not repeat those rules in SQL. TransferOwnership is the one change
-// those methods refuse: it demotes the current owner and then promotes the
-// target, in that order, because the partial unique index is checked per row.
+// ChangeRole, Remove and Reactivate apply those domain methods and then save.
+// TransferOwnership applies domain.TransferOwnership, which refuses a caller
+// whose expected owner is not the active owner and returns the rows in the
+// order they must be stored.
 type MembershipTx interface {
+	// Membership returns the user's membership as loaded under the row lock,
+	// including changes already made in this transaction. A user who is not a
+	// member answers domain.ErrMembershipNotFound.
+	Membership(userID uuid.UUID) (domain.Membership, error)
+
 	// ChangeRole applies Membership.ChangeRole and saves the row. The owner
 	// role, as source or as target, is refused by the domain and nothing is
 	// written.
@@ -35,12 +40,15 @@ type MembershipTx interface {
 	// role as a target is refused by the domain and nothing is written.
 	Reactivate(ctx context.Context, userID uuid.UUID, role domain.Role, now time.Time) (domain.Membership, error)
 
-	// TransferOwnership makes userID the merchant's active owner. It stores
-	// the current owner as admin and then stores userID as owner. userID must
-	// name an active member. When userID is already the active owner, it
-	// writes nothing. It returns the previous owner (now an admin, unless
-	// userID already was the owner) and the membership that is now owner.
-	TransferOwnership(ctx context.Context, userID uuid.UUID, now time.Time) (previous, current domain.Membership, err error)
+	// TransferOwnership makes userID the merchant's active owner when
+	// expectedOwner is that owner. A different active owner answers
+	// domain.ErrOwnerMismatch and nothing is written, so a second transfer
+	// that still names the owner it read before taking the lock cannot demote
+	// the owner the first transfer just installed. userID must name an active
+	// member. When userID already is that owner, it writes nothing. It returns
+	// the previous owner (now an admin, unless userID already was the owner)
+	// and the membership that is now owner.
+	TransferOwnership(ctx context.Context, expectedOwner, userID uuid.UUID, now time.Time) (previous, current domain.Membership, err error)
 }
 
 // MembershipTransactor runs fn in one transaction after locking every

@@ -3,10 +3,12 @@
 package pgstore_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,18 +24,20 @@ import (
 
 const (
 	// membershipRaceRounds is how many times two transactions are released
-	// together, so each of them gets to acquire the row locks first.
-	membershipRaceRounds = 8
+	// together, for each user_id sort order.
+	membershipRaceRounds = 4
 	// sqlStateDeadlockDetected is Postgres SQLSTATE 40P01.
 	sqlStateDeadlockDetected = "40P01"
+	// membershipLockWait is how long a test waits to observe a second
+	// transaction blocked on the merchant's row locks.
+	membershipLockWait = 2 * time.Second
+	// membershipLockPoll is the gap between those observations.
+	membershipLockPoll = 20 * time.Millisecond
 )
 
 // errMembershipRollback is returned from a transaction callback to force a
 // rollback. It is not a domain error.
 var errMembershipRollback = errors.New("roll back membership on purpose")
-
-// The pgstore transactor implements the membership port.
-var _ application.MembershipTransactor = (*pgstore.MembershipTransactor)(nil)
 
 func seedMemberships(ctx context.Context, t *testing.T, pool *pgxpool.Pool, roles ...domain.Role) (uuid.UUID, []domain.User) {
 	t.Helper()
@@ -144,7 +148,7 @@ func TestIntegration_Membership_TransferDemotesThenPromotes(t *testing.T) {
 	var previous, current domain.Membership
 	err := transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
 		var err error
-		previous, current, err = tx.TransferOwnership(ctx, viewer.ID, now)
+		previous, current, err = tx.TransferOwnership(ctx, owner.ID, viewer.ID, now)
 		return err
 	})
 	if err != nil {
@@ -171,7 +175,7 @@ func TestIntegration_Membership_TransferDemotesThenPromotes(t *testing.T) {
 
 	beforeSecond := storedViewer
 	err = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
-		_, _, err := tx.TransferOwnership(ctx, viewer.ID, now)
+		_, _, err := tx.TransferOwnership(ctx, viewer.ID, viewer.ID, now)
 		return err
 	})
 	if err != nil {
@@ -179,6 +183,17 @@ func TestIntegration_Membership_TransferDemotesThenPromotes(t *testing.T) {
 	}
 	requireEqual(t, "owner after repeat transfer", storedMembership(ctx, t, repo, merchantID, viewer.ID), beforeSecond)
 	requireEqual(t, "admin after repeat transfer", storedMembership(ctx, t, repo, merchantID, owner.ID), storedOwner)
+
+	err = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+		_, _, err := tx.TransferOwnership(ctx, owner.ID, admin.ID, now)
+		return err
+	})
+	requireErrorIs(t, "stale owner", err, domain.ErrOwnerMismatch)
+	if errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want only ErrOwnerMismatch", err)
+	}
+	requireEqual(t, "owner after stale transfer", storedMembership(ctx, t, repo, merchantID, viewer.ID), beforeSecond)
+	requireEqual(t, "previous owner after stale transfer", storedMembership(ctx, t, repo, merchantID, owner.ID), storedOwner)
 
 	err = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
 		_, err := tx.Remove(ctx, admin.ID, now)
@@ -193,7 +208,7 @@ func TestIntegration_Membership_TransferDemotesThenPromotes(t *testing.T) {
 	}
 	beforeTransfer := storedMembership(ctx, t, repo, merchantID, viewer.ID)
 	err = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
-		_, _, err := tx.TransferOwnership(ctx, admin.ID, now)
+		_, _, err := tx.TransferOwnership(ctx, viewer.ID, admin.ID, now)
 		return err
 	})
 	requireErrorIs(t, "transfer to removed member", err, domain.ErrInvalidStatusTransition)
@@ -210,7 +225,7 @@ func TestIntegration_Membership_RollbackLeavesRowsUnchanged(t *testing.T) {
 	beforeAdmin := storedMembership(ctx, t, repo, merchantID, users[1].ID)
 
 	err := pgstore.NewMembershipTransactor(pool).InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
-		if _, _, err := tx.TransferOwnership(ctx, users[1].ID, testNow()); err != nil {
+		if _, _, err := tx.TransferOwnership(ctx, users[0].ID, users[1].ID, testNow()); err != nil {
 			return err
 		}
 		return errMembershipRollback
@@ -280,61 +295,101 @@ func TestIntegration_Membership_DomainRefusalsWriteNothing(t *testing.T) {
 	}
 }
 
+func TestIntegration_Membership_SameTransactionSeesItsOwnWrite(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	repo := pgstore.NewMembershipsRepo(pool)
+	merchantID, users := seedMemberships(ctx, t, pool, domain.RoleOwner, domain.RoleAdmin)
+	owner, target := users[0], users[1]
+	now := testNow()
+
+	err := pgstore.NewMembershipTransactor(pool).InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+		locked, err := tx.Membership(owner.ID)
+		if err != nil {
+			return err
+		}
+		if locked.Role != domain.RoleOwner {
+			return errMembershipNotOwner
+		}
+		if _, _, err := tx.TransferOwnership(ctx, owner.ID, target.ID, now); err != nil {
+			return err
+		}
+		demoted, err := tx.Membership(owner.ID)
+		if err != nil {
+			return err
+		}
+		if demoted.Role != domain.RoleAdmin {
+			return errMembershipNotDemoted
+		}
+		_, err = tx.Remove(ctx, owner.ID, now)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("transfer then remove: %v", err)
+	}
+	storedOwner := storedMembership(ctx, t, repo, merchantID, owner.ID)
+	storedTarget := storedMembership(ctx, t, repo, merchantID, target.ID)
+	if storedOwner.Role != domain.RoleAdmin || storedOwner.Status != domain.MembershipRemoved {
+		t.Fatalf("previous owner = %+v, want removed admin", storedOwner)
+	}
+	if storedTarget.Role != domain.RoleOwner || storedTarget.Status != domain.MembershipActive {
+		t.Fatalf("target = %+v, want active owner", storedTarget)
+	}
+}
+
 func TestIntegration_Membership_ConcurrentTransferAndRemove(t *testing.T) {
 	ctx := testContext(t)
 	pool := newRepositoryPool(ctx, t)
 	repo := pgstore.NewMembershipsRepo(pool)
 	transactor := pgstore.NewMembershipTransactor(pool)
 
-	for round := range membershipRaceRounds {
-		merchantID, users := seedMemberships(ctx, t, pool, domain.RoleOwner, domain.RoleAdmin)
-		owner, target := users[0], users[1]
-		now := testNow()
-		var transferErr, removeErr error
-		releaseTogether(
-			func() {
-				transferErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
-					_, _, err := tx.TransferOwnership(ctx, target.ID, now)
-					return err
-				})
-			},
-			func() {
-				removeErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
-					_, err := tx.Remove(ctx, owner.ID, now)
-					return err
-				})
-			},
-		)
-		requireNoDeadlock(t, transferErr)
-		requireNoDeadlock(t, removeErr)
-		if transferErr != nil {
-			t.Fatalf("round %d: transfer err = %v", round, transferErr)
-		}
-
-		storedOwner := storedMembership(ctx, t, repo, merchantID, owner.ID)
-		storedTarget := storedMembership(ctx, t, repo, merchantID, target.ID)
-		if storedTarget.Role != domain.RoleOwner || storedTarget.Status != domain.MembershipActive {
-			t.Fatalf("round %d: target = %+v, want active owner", round, storedTarget)
-		}
-		if storedOwner.Role != domain.RoleAdmin {
-			t.Fatalf("round %d: previous owner = %+v, want admin", round, storedOwner)
-		}
-		switch storedOwner.Status {
-		case domain.MembershipActive:
-			requireErrorIs(t, "remove", removeErr, domain.ErrCannotRemoveOwner)
-		case domain.MembershipRemoved:
-			if removeErr != nil {
-				t.Fatalf("round %d: remove of demoted owner err = %v", round, removeErr)
+	for _, ownerLower := range []bool{true, false} {
+		for round := range membershipRaceRounds {
+			ownerID, targetID := orderedUserIDs(ownerLower)
+			merchantID := seedMembers(ctx, t, pool,
+				memberSeed{ownerID, domain.RoleOwner},
+				memberSeed{targetID, domain.RoleAdmin},
+			)
+			now := testNow()
+			var transferErr, removeErr error
+			releaseTogether(
+				func() {
+					transferErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+						_, _, err := tx.TransferOwnership(ctx, ownerID, targetID, now)
+						return err
+					})
+				},
+				func() {
+					removeErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+						_, err := tx.Remove(ctx, ownerID, now)
+						return err
+					})
+				},
+			)
+			requireNoDeadlock(t, transferErr)
+			requireNoDeadlock(t, removeErr)
+			if transferErr != nil {
+				t.Fatalf("ownerLower=%v round %d: transfer err = %v", ownerLower, round, transferErr)
 			}
-		default:
-			t.Fatalf("round %d: previous owner status %s", round, storedOwner.Status)
-		}
-		active, err := repo.ListActiveByMerchant(ctx, merchantID)
-		if err != nil {
-			t.Fatalf("list: %v", err)
-		}
-		if id, n := countActiveOwners(active); n != 1 || id != target.ID {
-			t.Fatalf("round %d: active owner = %s (%d), want %s", round, id, n, target.ID)
+
+			storedOwner := storedMembership(ctx, t, repo, merchantID, ownerID)
+			storedTarget := storedMembership(ctx, t, repo, merchantID, targetID)
+			if storedTarget.Role != domain.RoleOwner || storedTarget.Status != domain.MembershipActive {
+				t.Fatalf("ownerLower=%v round %d: target = %+v, want active owner", ownerLower, round, storedTarget)
+			}
+			if storedOwner.Role != domain.RoleAdmin {
+				t.Fatalf("ownerLower=%v round %d: previous owner = %+v, want admin", ownerLower, round, storedOwner)
+			}
+			switch storedOwner.Status {
+			case domain.MembershipActive:
+				requireErrorIs(t, "remove", removeErr, domain.ErrCannotRemoveOwner)
+			case domain.MembershipRemoved:
+				if removeErr != nil {
+					t.Fatalf("ownerLower=%v round %d: remove of demoted owner err = %v", ownerLower, round, removeErr)
+				}
+			default:
+				t.Fatalf("ownerLower=%v round %d: previous owner status %s", ownerLower, round, storedOwner.Status)
+			}
 		}
 	}
 }
@@ -345,47 +400,250 @@ func TestIntegration_Membership_ConcurrentTransfersOneOwner(t *testing.T) {
 	repo := pgstore.NewMembershipsRepo(pool)
 	transactor := pgstore.NewMembershipTransactor(pool)
 
-	for round := range membershipRaceRounds {
-		merchantID, users := seedMemberships(ctx, t, pool, domain.RoleOwner, domain.RoleAdmin, domain.RoleDeveloper)
-		original, left, right := users[0], users[1], users[2]
-		now := testNow()
-		var leftErr, rightErr error
-		releaseTogether(
-			func() {
-				leftErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
-					_, _, err := tx.TransferOwnership(ctx, left.ID, now)
-					return err
-				})
-			},
-			func() {
-				rightErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
-					_, _, err := tx.TransferOwnership(ctx, right.ID, now)
-					return err
-				})
-			},
-		)
-		requireNoDeadlock(t, leftErr)
-		requireNoDeadlock(t, rightErr)
-		if leftErr != nil || rightErr != nil {
-			t.Fatalf("round %d: transfer errs = %v / %v", round, leftErr, rightErr)
-		}
-
-		rows := []domain.Membership{
-			storedMembership(ctx, t, repo, merchantID, original.ID),
-			storedMembership(ctx, t, repo, merchantID, left.ID),
-			storedMembership(ctx, t, repo, merchantID, right.ID),
-		}
-		id, n := countActiveOwners(rows)
-		if n != 1 || (id != left.ID && id != right.ID) {
-			t.Fatalf("round %d: active owner = %s (%d), want %s or %s", round, id, n, left.ID, right.ID)
-		}
-		for _, m := range rows {
-			if m.Status != domain.MembershipActive {
-				t.Fatalf("round %d: membership %+v removed", round, m)
+	for _, ownerLower := range []bool{true, false} {
+		for round := range membershipRaceRounds {
+			ownerID, leftID := orderedUserIDs(ownerLower)
+			rightID := uuid.New()
+			merchantID := seedMembers(ctx, t, pool,
+				memberSeed{ownerID, domain.RoleOwner},
+				memberSeed{leftID, domain.RoleAdmin},
+				memberSeed{rightID, domain.RoleDeveloper},
+			)
+			now := testNow()
+			var leftErr, rightErr error
+			releaseTogether(
+				func() {
+					leftErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+						_, _, err := tx.TransferOwnership(ctx, ownerID, leftID, now)
+						return err
+					})
+				},
+				func() {
+					rightErr = transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+						_, _, err := tx.TransferOwnership(ctx, ownerID, rightID, now)
+						return err
+					})
+				},
+			)
+			requireNoDeadlock(t, leftErr)
+			requireNoDeadlock(t, rightErr)
+			if !oneMismatch(leftErr, rightErr) {
+				t.Fatalf("ownerLower=%v round %d: transfer errs = %v / %v, want one success and ErrOwnerMismatch",
+					ownerLower, round, leftErr, rightErr)
 			}
-			if m.UserID != id && m.Role != domain.RoleAdmin {
-				t.Fatalf("round %d: membership %+v, want admin", round, m)
+
+			storedOwner := storedMembership(ctx, t, repo, merchantID, ownerID)
+			storedLeft := storedMembership(ctx, t, repo, merchantID, leftID)
+			storedRight := storedMembership(ctx, t, repo, merchantID, rightID)
+			if storedOwner.Role != domain.RoleAdmin || storedOwner.Status != domain.MembershipActive {
+				t.Fatalf("ownerLower=%v round %d: previous owner = %+v, want active admin", ownerLower, round, storedOwner)
+			}
+			winner := storedLeft
+			loser := storedRight
+			loserRole := domain.RoleDeveloper
+			if leftErr != nil {
+				winner, loser = storedRight, storedLeft
+				loserRole = domain.RoleAdmin
+			}
+			if winner.Role != domain.RoleOwner || winner.Status != domain.MembershipActive {
+				t.Fatalf("ownerLower=%v round %d: winner = %+v, want active owner", ownerLower, round, winner)
+			}
+			if loser.Role != loserRole || loser.Status != domain.MembershipActive {
+				t.Fatalf("ownerLower=%v round %d: loser = %+v, want active %s", ownerLower, round, loser, loserRole)
+			}
+			if _, n := countActiveOwners([]domain.Membership{storedOwner, storedLeft, storedRight}); n != 1 {
+				t.Fatalf("ownerLower=%v round %d: %d active owners", ownerLower, round, n)
 			}
 		}
 	}
 }
+
+func TestIntegration_Membership_LockBlocksTheSecondTransaction(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	transactor := pgstore.NewMembershipTransactor(pool)
+
+	for _, ownerLower := range []bool{true, false} {
+		ownerID, targetID := orderedUserIDs(ownerLower)
+		merchantID := seedMembers(ctx, t, pool,
+			memberSeed{ownerID, domain.RoleOwner},
+			memberSeed{targetID, domain.RoleAdmin},
+		)
+		now := testNow()
+		release, holderDone := holdMembershipLock(t, ctx, transactor, merchantID)
+		waiterDone := make(chan error, 1)
+		go func() {
+			waiterDone <- transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+				_, err := tx.Remove(ctx, targetID, now)
+				return err
+			})
+		}()
+		waitUntil(t, func() bool { return membershipLockWaiting(ctx, t, pool) })
+		select {
+		case err := <-waiterDone:
+			t.Fatalf("ownerLower=%v: second transaction finished while the lock was held: %v", ownerLower, err)
+		default:
+		}
+		release()
+		if err := <-waiterDone; err != nil {
+			t.Fatalf("ownerLower=%v: waiter: %v", ownerLower, err)
+		}
+		if err := <-holderDone; err != nil {
+			t.Fatalf("ownerLower=%v: holder: %v", ownerLower, err)
+		}
+	}
+}
+
+func TestIntegration_Membership_OtherMerchantDoesNotWait(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	repo := pgstore.NewMembershipsRepo(pool)
+	transactor := pgstore.NewMembershipTransactor(pool)
+	heldID, heldUsers := seedMemberships(ctx, t, pool, domain.RoleOwner, domain.RoleAdmin)
+	otherID, otherUsers := seedMemberships(ctx, t, pool, domain.RoleOwner, domain.RoleAdmin)
+	now := testNow()
+
+	release, holderDone := holdMembershipLock(t, ctx, transactor, heldID)
+	otherDone := make(chan error, 1)
+	go func() {
+		otherDone <- transactor.InMembershipTx(ctx, otherID, func(ctx context.Context, tx application.MembershipTx) error {
+			_, _, err := tx.TransferOwnership(ctx, otherUsers[0].ID, otherUsers[1].ID, now)
+			return err
+		})
+	}()
+	select {
+	case err := <-otherDone:
+		if err != nil {
+			t.Fatalf("other merchant: %v", err)
+		}
+	case <-time.After(membershipLockWait):
+		t.Fatal("a transfer on another merchant waited for this merchant's lock")
+	}
+	release()
+	if err := <-holderDone; err != nil {
+		t.Fatalf("holder: %v", err)
+	}
+	if got := storedMembership(ctx, t, repo, otherID, otherUsers[1].ID); got.Role != domain.RoleOwner {
+		t.Fatalf("other merchant target = %+v, want owner", got)
+	}
+	if got := storedMembership(ctx, t, repo, heldID, heldUsers[0].ID); got.Role != domain.RoleOwner {
+		t.Fatalf("held merchant owner = %+v", got)
+	}
+
+	err := transactor.InMembershipTx(ctx, heldID, func(ctx context.Context, tx application.MembershipTx) error {
+		_, _, err := tx.TransferOwnership(ctx, heldUsers[0].ID, otherUsers[1].ID, now)
+		return err
+	})
+	requireErrorIs(t, "target from another merchant", err, domain.ErrMembershipNotFound)
+	if got := storedMembership(ctx, t, repo, heldID, heldUsers[0].ID); got.Role != domain.RoleOwner {
+		t.Fatalf("held owner after cross-merchant target = %+v", got)
+	}
+}
+
+// memberSeed is one membership to create under a new merchant.
+type memberSeed struct {
+	id   uuid.UUID
+	role domain.Role
+}
+
+func seedMembers(ctx context.Context, t *testing.T, pool *pgxpool.Pool, members ...memberSeed) uuid.UUID {
+	t.Helper()
+	merchant := createMerchant(ctx, t, pool)
+	repo := pgstore.NewMembershipsRepo(pool)
+	for _, member := range members {
+		user, err := domain.NewUser(member.id, uniqueEmail(), testNow())
+		if err != nil {
+			t.Fatalf("NewUser: %v", err)
+		}
+		if err := pgstore.NewUsersRepo(pool).Create(ctx, user); err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		createMembership(ctx, t, repo, merchant.ID, user.ID, member.role)
+	}
+	return merchant.ID
+}
+
+// orderedUserIDs returns two ids. ownerLower chooses which one sorts first,
+// which is the order SELECT ... FOR UPDATE walks them.
+func orderedUserIDs(ownerLower bool) (owner, other uuid.UUID) {
+	low, high := uuid.New(), uuid.New()
+	if bytes.Compare(low[:], high[:]) > 0 {
+		low, high = high, low
+	}
+	if ownerLower {
+		return low, high
+	}
+	return high, low
+}
+
+func oneMismatch(left, right error) bool {
+	switch {
+	case left == nil && errors.Is(right, domain.ErrOwnerMismatch):
+		return true
+	case right == nil && errors.Is(left, domain.ErrOwnerMismatch):
+		return true
+	default:
+		return false
+	}
+}
+
+// holdMembershipLock starts a transaction that has already locked the
+// merchant's memberships and keeps it open until release runs. release is
+// also called when the test ends, so a failure cannot leave the pool waiting
+// on that connection.
+func holdMembershipLock(t *testing.T, ctx context.Context, transactor application.MembershipTransactor, merchantID uuid.UUID) (func(), <-chan error) {
+	t.Helper()
+	started := make(chan struct{})
+	stop := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(stop) }) }
+	t.Cleanup(release)
+	done := make(chan error, 1)
+	go func() {
+		done <- transactor.InMembershipTx(ctx, merchantID, func(context.Context, application.MembershipTx) error {
+			close(started)
+			select {
+			case <-stop:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("holder did not take the lock before the test context ended")
+	case <-time.After(membershipLockWait):
+		t.Fatal("holder did not take the lock")
+	}
+	return release, done
+}
+
+func membershipLockWaiting(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bool {
+	t.Helper()
+	var waiting int
+	err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM pg_locks
+		WHERE relation = 'merchant_memberships'::regclass AND NOT granted`).Scan(&waiting)
+	if err != nil {
+		t.Fatalf("pg_locks: %v", err)
+	}
+	return waiting > 0
+}
+
+func waitUntil(t *testing.T, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(membershipLockWait)
+	for time.Now().Before(deadline) {
+		if ready() {
+			return
+		}
+		time.Sleep(membershipLockPoll)
+	}
+	t.Fatal("timed out waiting for the condition")
+}
+
+// Errors the same-transaction test returns when the locked view is stale.
+var (
+	errMembershipNotOwner   = errors.New("locked membership is not owner")
+	errMembershipNotDemoted = errors.New("locked membership was not demoted")
+)

@@ -74,10 +74,11 @@ const lockMembershipsByMerchantSQL = `SELECT ` + membershipColumns + ` FROM merc
 // transaction. On a pool the locks would end with the statement.
 var errMembershipLockNeedsTx = errors.New("membership lock needs a transaction")
 
-// LockByMerchant loads every membership of the merchant, active or removed,
+// lockByMerchant loads every membership of the merchant, active or removed,
 // and locks the rows until the transaction ends. It must run on a pgx.Tx; any
-// other db answers errMembershipLockNeedsTx.
-func (r *MembershipsRepo) LockByMerchant(ctx context.Context, merchantID uuid.UUID) ([]domain.Membership, error) {
+// other db answers errMembershipLockNeedsTx. MembershipTransactor calls it
+// once, at the start of the transaction.
+func (r *MembershipsRepo) lockByMerchant(ctx context.Context, merchantID uuid.UUID) ([]domain.Membership, error) {
 	if _, ok := r.db.(pgx.Tx); !ok {
 		return nil, errMembershipLockNeedsTx
 	}
@@ -88,12 +89,17 @@ func (r *MembershipsRepo) LockByMerchant(ctx context.Context, merchantID uuid.UU
 	return memberships, nil
 }
 
-// Update writes the role and status of an existing membership. It does not
-// insert, and it does not decide whether the change is allowed: the caller
-// applies the domain methods first. A missing row answers
-// domain.ErrMembershipNotFound. A second active owner answers
+// updateMembership writes the role and status of an existing membership. It
+// does not insert and it does not decide whether the change is allowed: the
+// membership transaction applies the domain methods first, on the same
+// transaction that holds the row locks. It must run on a pgx.Tx; a pool would
+// answer errMembershipLockNeedsTx and could not see those locks. A missing
+// row answers domain.ErrMembershipNotFound. A second active owner answers
 // domain.ErrMerchantOwnerExists.
-func (r *MembershipsRepo) Update(ctx context.Context, m domain.Membership) error {
+func (r *MembershipsRepo) updateMembership(ctx context.Context, m domain.Membership) error {
+	if _, ok := r.db.(pgx.Tx); !ok {
+		return errMembershipLockNeedsTx
+	}
 	const q = `UPDATE merchant_memberships SET role = $3, status = $4
 		WHERE merchant_id = $1 AND user_id = $2`
 	tag, err := r.db.Exec(ctx, q, m.MerchantID, m.UserID, string(m.Role), string(m.Status))
