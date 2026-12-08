@@ -61,6 +61,53 @@ func (r *MembershipsRepo) ListActiveByUser(ctx context.Context, userID uuid.UUID
 	return r.list(ctx, q, userID)
 }
 
+// lockMembershipsByMerchantSQL locks every membership of one merchant. The
+// sort is the lock order: Postgres takes FOR UPDATE locks as it walks the
+// sorted rows, and every caller sorts by user_id, so two transactions cannot
+// deadlock on the same merchant. The primary key is (merchant_id, user_id).
+const lockMembershipsByMerchantSQL = `SELECT ` + membershipColumns + ` FROM merchant_memberships
+	WHERE merchant_id = $1
+	ORDER BY user_id
+	FOR UPDATE`
+
+// errMembershipLockNeedsTx answers a membership lock asked outside a
+// transaction. On a pool the locks would end with the statement.
+var errMembershipLockNeedsTx = errors.New("membership lock needs a transaction")
+
+// LockByMerchant loads every membership of the merchant, active or removed,
+// and locks the rows until the transaction ends. It must run on a pgx.Tx; any
+// other db answers errMembershipLockNeedsTx.
+func (r *MembershipsRepo) LockByMerchant(ctx context.Context, merchantID uuid.UUID) ([]domain.Membership, error) {
+	if _, ok := r.db.(pgx.Tx); !ok {
+		return nil, errMembershipLockNeedsTx
+	}
+	memberships, err := r.list(ctx, lockMembershipsByMerchantSQL, merchantID)
+	if err != nil {
+		return nil, fmt.Errorf("lock memberships: %w", err)
+	}
+	return memberships, nil
+}
+
+// Update writes the role and status of an existing membership. It does not
+// insert, and it does not decide whether the change is allowed: the caller
+// applies the domain methods first. A missing row answers
+// domain.ErrMembershipNotFound. A second active owner answers
+// domain.ErrMerchantOwnerExists.
+func (r *MembershipsRepo) Update(ctx context.Context, m domain.Membership) error {
+	const q = `UPDATE merchant_memberships SET role = $3, status = $4
+		WHERE merchant_id = $1 AND user_id = $2`
+	tag, err := r.db.Exec(ctx, q, m.MerchantID, m.UserID, string(m.Role), string(m.Status))
+	switch {
+	case isUniqueViolation(err, "merchant_memberships_one_owner_idx"):
+		return domain.ErrMerchantOwnerExists
+	case err != nil:
+		return fmt.Errorf("update membership: %w", err)
+	case tag.RowsAffected() != 1:
+		return domain.ErrMembershipNotFound
+	}
+	return nil
+}
+
 func (r *MembershipsRepo) list(ctx context.Context, q string, id uuid.UUID) ([]domain.Membership, error) {
 	rows, err := r.db.Query(ctx, q, id)
 	if err != nil {
