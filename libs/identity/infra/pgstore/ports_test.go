@@ -24,4 +24,5 @@ var (
 	_ application.RefreshTokenRotationStore = (*pgstore.RefreshTokensRepo)(nil)
 	_ application.RefreshTokenFamilyRevoker = (*pgstore.RefreshTokensRepo)(nil)
 	_ application.SessionTransactor         = (*pgstore.SessionTransactor)(nil)
+	_ application.MembershipTransactor      = (*pgstore.MembershipTransactor)(nil)
 )

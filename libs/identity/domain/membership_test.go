@@ -424,6 +424,96 @@ func TestMembership_RepeatTransitions(t *testing.T) {
 	}
 }
 
+func TestTransferOwnership(t *testing.T) {
+	t.Parallel()
+
+	ownerID, memberID, otherID := uuid.New(), uuid.New(), uuid.New()
+	owner := domain.Membership{MerchantID: uuid.New(), UserID: ownerID, Role: domain.RoleOwner, Status: domain.MembershipActive, CreatedAt: fixtureNow}
+	member := domain.Membership{MerchantID: owner.MerchantID, UserID: memberID, Role: domain.RoleDeveloper, Status: domain.MembershipActive, CreatedAt: fixtureNow}
+	removed := domain.Membership{MerchantID: owner.MerchantID, UserID: otherID, Role: domain.RoleAdmin, Status: domain.MembershipRemoved, CreatedAt: fixtureNow}
+	rows := []domain.Membership{member, owner, removed}
+
+	t.Run("demotes then promotes", func(t *testing.T) {
+		t.Parallel()
+		before := append([]domain.Membership(nil), rows...)
+		demoted, promoted, err := domain.TransferOwnership(rows, ownerID, memberID, fixtureNow)
+		if err != nil {
+			t.Fatalf("TransferOwnership: %v", err)
+		}
+		if demoted.UserID != ownerID || demoted.Role != domain.RoleAdmin || demoted.Status != domain.MembershipActive {
+			t.Fatalf("demoted = %+v", demoted)
+		}
+		if promoted.UserID != memberID || promoted.Role != domain.RoleOwner || promoted.Status != domain.MembershipActive {
+			t.Fatalf("promoted = %+v", promoted)
+		}
+		if !reflect.DeepEqual(rows, before) {
+			t.Fatalf("input changed: %+v", rows)
+		}
+	})
+
+	t.Run("already owner", func(t *testing.T) {
+		t.Parallel()
+		previous, current, err := domain.TransferOwnership(rows, ownerID, ownerID, fixtureNow)
+		if err != nil {
+			t.Fatalf("TransferOwnership: %v", err)
+		}
+		if previous != owner || current != owner {
+			t.Fatalf("previous = %+v current = %+v, want the owner twice", previous, current)
+		}
+	})
+
+	refused := []struct {
+		name        string
+		memberships []domain.Membership
+		expected    uuid.UUID
+		target      uuid.UUID
+		now         time.Time
+		want        []error
+		notWant     []error
+	}{
+		{
+			name: "stale owner", memberships: rows, expected: memberID, target: otherID, now: fixtureNow,
+			want: []error{domain.ErrOwnerMismatch}, notWant: []error{domain.ErrValidation, domain.ErrCannotChangeOwner},
+		},
+		{
+			name: "no owner", memberships: []domain.Membership{member}, expected: memberID, target: memberID, now: fixtureNow,
+			want: []error{domain.ErrOwnerMismatch},
+		},
+		{
+			name: "two owners",
+			memberships: []domain.Membership{
+				owner,
+				{MerchantID: owner.MerchantID, UserID: memberID, Role: domain.RoleOwner, Status: domain.MembershipActive, CreatedAt: fixtureNow},
+			},
+			expected: ownerID, target: otherID, now: fixtureNow,
+			want: []error{domain.ErrMerchantOwnerExists}, notWant: []error{domain.ErrOwnerMismatch},
+		},
+		{
+			name: "missing target", memberships: rows, expected: ownerID, target: uuid.New(), now: fixtureNow,
+			want: []error{domain.ErrMembershipNotFound},
+		},
+		{
+			name: "removed target", memberships: rows, expected: ownerID, target: otherID, now: fixtureNow,
+			want: []error{domain.ErrInvalidStatusTransition}, notWant: []error{domain.ErrOwnerMismatch, domain.ErrCannotAssignOwner},
+		},
+		{
+			name: "zero time", memberships: rows, expected: ownerID, target: memberID,
+			want: []error{domain.ErrValidation}, notWant: []error{domain.ErrOwnerMismatch},
+		},
+	}
+	for _, tt := range refused {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			before := append([]domain.Membership(nil), tt.memberships...)
+			_, _, err := domain.TransferOwnership(tt.memberships, tt.expected, tt.target, tt.now)
+			assertTransitionErr(t, err, tt.want, tt.notWant)
+			if !reflect.DeepEqual(tt.memberships, before) {
+				t.Fatalf("input changed: %+v", tt.memberships)
+			}
+		})
+	}
+}
+
 func assertTransitionErr(t *testing.T, err error, want, notWant []error) {
 	t.Helper()
 	if err == nil {

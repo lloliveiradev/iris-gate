@@ -45,13 +45,12 @@ const (
 // Membership links a user to a merchant with one role. A user may be a member
 // of many merchants; (MerchantID, UserID) identifies the membership.
 //
-// ChangeRole and Remove leave a row whose role is owner untouched, and none of
-// these transitions assigns the owner role. Reactivate may replace the role of
-// a removed row, including one that was owner, but only with a non-owner role,
-// so it cannot create an active owner. Postgres, through
-// merchant_memberships_one_owner_idx, keeps a merchant to one active owner:
-// that rule spans every membership of the merchant, so this aggregate cannot
-// see it.
+// ChangeRole and Remove leave a row whose role is owner untouched, and
+// Reactivate cannot assign the owner role. TransferOwnership is the one
+// transition that moves it, and it takes every membership of the merchant
+// because the single active owner spans them. Postgres still enforces that
+// rule with merchant_memberships_one_owner_idx, which is checked row by row,
+// so the caller stores the demoted owner before the new one.
 type Membership struct {
 	MerchantID uuid.UUID
 	UserID     uuid.UUID
@@ -100,6 +99,12 @@ var (
 	// ErrCannotRemoveOwner is returned when Remove is asked to remove a
 	// membership whose role is owner. Adapters map it to cannot_remove_owner.
 	ErrCannotRemoveOwner = errors.New("cannot remove owner")
+	// ErrOwnerMismatch is returned when TransferOwnership's expected owner is
+	// not the merchant's active owner, including when the merchant has none.
+	// Nothing is changed. It is not wrapped in ErrValidation or
+	// ErrInvalidStatusTransition, so an adapter can match it before the
+	// generic 400 and 409 branches.
+	ErrOwnerMismatch = errors.New("owner mismatch")
 )
 
 // ChangeRole sets the role of an active membership to admin, developer,
@@ -165,6 +170,73 @@ func (m *Membership) Reactivate(role Role, now time.Time) error {
 	m.Role = role
 	m.Status = MembershipActive
 	return nil
+}
+
+// TransferOwnership moves the active owner to admin and targetUser to owner.
+// expectedOwner must be that active owner: any other id answers
+// ErrOwnerMismatch and the memberships are left unchanged, so a caller acting
+// on a stale owner cannot demote whoever holds the role now. More than one
+// active owner answers ErrMerchantOwnerExists. A missing target answers
+// ErrMembershipNotFound. A target that is not active answers
+// ErrInvalidStatusTransition. The zero time answers ErrValidation. When the
+// target already is that owner, nothing changes and that membership is
+// returned twice.
+//
+// The two results are in the order they must be stored. The partial unique
+// index is checked row by row, so the demoted owner is first and the new
+// owner is second. The input slice is not modified.
+func TransferOwnership(memberships []Membership, expectedOwner, targetUser uuid.UUID, now time.Time) (Membership, Membership, error) {
+	if err := requireClock(now); err != nil {
+		return Membership{}, Membership{}, err
+	}
+	owner, owners := activeOwnerOf(memberships)
+	switch owners {
+	case 0:
+		return Membership{}, Membership{}, fmt.Errorf("%w: no active owner", ErrOwnerMismatch)
+	case 1:
+	default:
+		return Membership{}, Membership{}, fmt.Errorf("%w: %d active owners", ErrMerchantOwnerExists, owners)
+	}
+	if owner.UserID != expectedOwner {
+		return Membership{}, Membership{}, fmt.Errorf("%w: active owner differs", ErrOwnerMismatch)
+	}
+	target, ok := membershipByUser(memberships, targetUser)
+	if !ok {
+		return Membership{}, Membership{}, ErrMembershipNotFound
+	}
+	if target.Status != MembershipActive {
+		return Membership{}, Membership{}, fmt.Errorf("%w: cannot transfer ownership to %s",
+			ErrInvalidStatusTransition, target.Status)
+	}
+	if target.UserID == owner.UserID {
+		return owner, owner, nil
+	}
+	demoted := owner
+	demoted.Role = RoleAdmin
+	promoted := target
+	promoted.Role = RoleOwner
+	return demoted, promoted, nil
+}
+
+func activeOwnerOf(memberships []Membership) (Membership, int) {
+	var found Membership
+	n := 0
+	for _, m := range memberships {
+		if m.Role == RoleOwner && m.Status == MembershipActive {
+			found = m
+			n++
+		}
+	}
+	return found, n
+}
+
+func membershipByUser(memberships []Membership, userID uuid.UUID) (Membership, bool) {
+	for _, m := range memberships {
+		if m.UserID == userID {
+			return m, true
+		}
+	}
+	return Membership{}, false
 }
 
 // requireAssignableRole accepts the roles ChangeRole and Reactivate may set.
