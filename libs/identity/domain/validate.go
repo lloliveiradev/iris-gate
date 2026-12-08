@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,18 @@ func requireEmail(field, value string) error {
 		return fmt.Errorf("%w: %s", ErrValidation, field)
 	}
 	return nil
+}
+
+// CanonicalEmail trims surrounding space and checks the address shape shared
+// by NewUser and NewInvitation. Case is preserved: those constructors do not
+// fold it, and citext compares case-insensitively. The error names the field,
+// never the address.
+func CanonicalEmail(raw string) (string, error) {
+	email := strings.TrimSpace(raw)
+	if err := requireEmail("email", email); err != nil {
+		return "", err
+	}
+	return email, nil
 }
 
 // requireFuture rejects an expiry that is not after now.

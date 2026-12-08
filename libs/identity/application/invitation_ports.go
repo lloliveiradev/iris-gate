@@ -45,3 +45,54 @@ type InvitationRevoker interface {
 // HashInvitationToken returns the digest stored for an invitation token. It
 // is the refresh-token digest (SHA-256, hex): one hash for every opaque token.
 func HashInvitationToken(token string) string { return HashRefreshToken(token) }
+
+// UserEmailReader loads a user by email. GetByEmail returns
+// domain.ErrUserNotFound when the address is unknown. The comparison is
+// case-insensitive, matching the citext column.
+type UserEmailReader interface {
+	GetByEmail(ctx context.Context, email string) (domain.User, error)
+}
+
+// MembershipReader loads one membership whatever its status. Get returns
+// domain.ErrMembershipNotFound when the user has no row in the merchant.
+type MembershipReader interface {
+	Get(ctx context.Context, merchantID, userID uuid.UUID) (domain.Membership, error)
+}
+
+// InvitationCreator inserts one invitation.
+type InvitationCreator interface {
+	Create(ctx context.Context, inv domain.Invitation) error
+}
+
+// InvitationLister lists one merchant's invitations, newest first.
+type InvitationLister interface {
+	ListByMerchant(ctx context.Context, merchantID uuid.UUID) ([]domain.Invitation, error)
+}
+
+// InvitationPendingReader reports whether the merchant already has a pending
+// invitation for an email. Pending means accepted_at and revoked_at are null
+// and expires_at is after now. The comparison is case-insensitive, matching
+// the citext column. The answer is only a bool: the row itself stays in the
+// database.
+type InvitationPendingReader interface {
+	HasPendingInvitation(ctx context.Context, merchantID uuid.UUID, email string, now time.Time) (bool, error)
+}
+
+// InvitationTx is the work of one invitation transaction. Every repository is
+// bound to that transaction. Raw is the open transaction AuditLog.Append
+// requires, so the audit row commits or rolls back with the invitation.
+type InvitationTx struct {
+	Writer      InvitationCreator
+	Pending     InvitationPendingReader
+	Revoker     InvitationRevoker
+	Users       UserEmailReader
+	Memberships MembershipReader
+	Raw         Tx
+}
+
+// InvitationTransactor runs fn in one database transaction. It commits when
+// fn returns nil and rolls back otherwise. The conflict checks, the insert
+// and the audit row of an invitation all happen inside fn.
+type InvitationTransactor interface {
+	InInvitationTx(ctx context.Context, fn func(ctx context.Context, tx InvitationTx) error) error
+}

@@ -101,3 +101,27 @@ func hasControlChar(s string) bool {
 	}
 	return false
 }
+
+// redactedEmailAddress is what MaskEmail returns when the input is not an
+// address, so a log line never falls back to the raw text.
+const redactedEmailAddress = "<redacted>"
+
+// MaskEmail returns a privacy-safe representation of an email address for
+// structured logs. Valid addresses are masked as "<first-rune>***@<domain>"
+// (or "***@<domain>" for a single-character local part). Invalid or empty
+// inputs return "<redacted>" so the raw text is never logged.
+func MaskEmail(raw string) string {
+	addr, err := mail.ParseAddress(raw)
+	if err != nil {
+		return redactedEmailAddress
+	}
+	local, emailDomain, ok := strings.Cut(addr.Address, "@")
+	if !ok || local == "" || emailDomain == "" {
+		return redactedEmailAddress
+	}
+	runes := []rune(local)
+	if len(runes) <= 1 {
+		return "***@" + emailDomain
+	}
+	return string(runes[0]) + "***@" + emailDomain
+}
