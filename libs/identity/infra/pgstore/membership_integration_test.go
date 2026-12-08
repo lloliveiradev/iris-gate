@@ -28,11 +28,16 @@ const (
 	membershipRaceRounds = 4
 	// sqlStateDeadlockDetected is Postgres SQLSTATE 40P01.
 	sqlStateDeadlockDetected = "40P01"
-	// membershipLockWait is how long a test waits to observe a second
-	// transaction blocked on the merchant's row locks.
+	// sqlStateQueryCanceled is Postgres SQLSTATE 57014, returned when a
+	// statement is cancelled while it waits.
+	sqlStateQueryCanceled = "57014"
+	// membershipLockWait bounds the time a test waits for a holder to take
+	// its lock, and for a transaction on another merchant to finish.
 	membershipLockWait = 2 * time.Second
-	// membershipLockPoll is the gap between those observations.
-	membershipLockPoll = 20 * time.Millisecond
+	// membershipLockBlock is how long the second transaction is given to
+	// finish while the first still holds the row locks. An unblocked remove
+	// returns in that window. A blocked one is cancelled with it.
+	membershipLockBlock = 500 * time.Millisecond
 )
 
 // errMembershipRollback is returned from a transaction callback to force a
@@ -461,6 +466,7 @@ func TestIntegration_Membership_ConcurrentTransfersOneOwner(t *testing.T) {
 func TestIntegration_Membership_LockBlocksTheSecondTransaction(t *testing.T) {
 	ctx := testContext(t)
 	pool := newRepositoryPool(ctx, t)
+	repo := pgstore.NewMembershipsRepo(pool)
 	transactor := pgstore.NewMembershipTransactor(pool)
 
 	for _, ownerLower := range []bool{true, false} {
@@ -471,25 +477,38 @@ func TestIntegration_Membership_LockBlocksTheSecondTransaction(t *testing.T) {
 		)
 		now := testNow()
 		release, holderDone := holdMembershipLock(t, ctx, transactor, merchantID)
+
+		// Row locks live in the tuple header, so pg_locks does not show them
+		// on merchant_memberships. A waiter shows up as a transactionid lock
+		// with no relation. Cancelling the second transaction is the check
+		// that it did not finish: without FOR UPDATE the remove returns nil
+		// inside this window.
+		waitCtx, cancel := context.WithTimeout(ctx, membershipLockBlock)
 		waiterDone := make(chan error, 1)
 		go func() {
-			waiterDone <- transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+			waiterDone <- transactor.InMembershipTx(waitCtx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
 				_, err := tx.Remove(ctx, targetID, now)
 				return err
 			})
 		}()
-		waitUntil(t, func() bool { return membershipLockWaiting(ctx, t, pool) })
-		select {
-		case err := <-waiterDone:
-			t.Fatalf("ownerLower=%v: second transaction finished while the lock was held: %v", ownerLower, err)
-		default:
+		err := <-waiterDone
+		cancel()
+		if !errorIsLockWaitCanceled(err) {
+			t.Fatalf("ownerLower=%v: second transaction = %v, want it to stay blocked until cancelled", ownerLower, err)
 		}
+
 		release()
-		if err := <-waiterDone; err != nil {
-			t.Fatalf("ownerLower=%v: waiter: %v", ownerLower, err)
-		}
 		if err := <-holderDone; err != nil {
 			t.Fatalf("ownerLower=%v: holder: %v", ownerLower, err)
+		}
+		if err := transactor.InMembershipTx(ctx, merchantID, func(ctx context.Context, tx application.MembershipTx) error {
+			_, err := tx.Remove(ctx, targetID, now)
+			return err
+		}); err != nil {
+			t.Fatalf("ownerLower=%v: remove after release: %v", ownerLower, err)
+		}
+		if got := storedMembership(ctx, t, repo, merchantID, targetID); got.Status != domain.MembershipRemoved {
+			t.Fatalf("ownerLower=%v: target = %+v, want removed", ownerLower, got)
 		}
 	}
 }
@@ -619,27 +638,12 @@ func holdMembershipLock(t *testing.T, ctx context.Context, transactor applicatio
 	return release, done
 }
 
-func membershipLockWaiting(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bool {
-	t.Helper()
-	var waiting int
-	err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM pg_locks
-		WHERE relation = 'merchant_memberships'::regclass AND NOT granted`).Scan(&waiting)
-	if err != nil {
-		t.Fatalf("pg_locks: %v", err)
+func errorIsLockWaitCanceled(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
 	}
-	return waiting > 0
-}
-
-func waitUntil(t *testing.T, ready func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(membershipLockWait)
-	for time.Now().Before(deadline) {
-		if ready() {
-			return
-		}
-		time.Sleep(membershipLockPoll)
-	}
-	t.Fatal("timed out waiting for the condition")
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == sqlStateQueryCanceled
 }
 
 // Errors the same-transaction test returns when the locked view is stale.
