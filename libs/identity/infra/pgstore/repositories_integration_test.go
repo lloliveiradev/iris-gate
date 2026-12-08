@@ -39,7 +39,9 @@ const (
 	fixtureTokenHashPrefix = "fixture-sha256-"
 	fixtureActor           = "user:fixture"
 	fixturePasswordHash    = "fixture-argon2id-password-hash"
-	fixtureUserName        = "Fixture User"
+	// fixtureArgon2idHash opens like an Argon2id PHC string. It is not a real hash.
+	fixtureArgon2idHash = "$argon2id$fixture-password-hash"
+	fixtureUserName     = "Fixture User"
 	// fixtureAPIKeyPrefixLead starts every generated key prefix; prefixes are
 	// at most 32 characters.
 	fixtureAPIKeyPrefixLead = "fx"
