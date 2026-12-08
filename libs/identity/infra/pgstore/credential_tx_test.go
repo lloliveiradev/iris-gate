@@ -92,7 +92,7 @@ func TestClaim_OneStatementSameClock(t *testing.T) {
 		ExpiresAt: used.Add(time.Hour), UsedAt: &used, CreatedAt: used.Add(-time.Minute),
 	}
 	stub := &stubTx{row: tokenRow{token: stored}}
-	got, err := (*UserTokensRepo)(nil).Claim(context.Background(), stub, domain.UserTokenPasswordReset, unitTokenHash, unitNow)
+	got, err := NewUserTokensRepo(stub).Claim(context.Background(), stub, domain.UserTokenPasswordReset, unitTokenHash, unitNow)
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestClaim_NoRowIsInvalidCredentials(t *testing.T) {
 	t.Parallel()
 
 	stub := &stubTx{}
-	got, err := (*UserTokensRepo)(nil).Claim(context.Background(), stub, domain.UserTokenEmailVerification, unitTokenHash, unitNow)
+	got, err := NewUserTokensRepo(stub).Claim(context.Background(), stub, domain.UserTokenEmailVerification, unitTokenHash, unitNow)
 	if !errors.Is(err, domain.ErrInvalidCredentials) || errors.Is(err, domain.ErrUserTokenNotFound) {
 		t.Fatalf("err = %v, want only ErrInvalidCredentials", err)
 	}
@@ -146,7 +146,8 @@ func TestClaim_NoRowIsInvalidCredentials(t *testing.T) {
 func TestClaim_DatabaseErrorIsNotTheSentinel(t *testing.T) {
 	t.Parallel()
 
-	_, err := (*UserTokensRepo)(nil).Claim(context.Background(), &stubTx{row: errRow{}}, domain.UserTokenPasswordReset, unitTokenHash, unitNow)
+	stub := &stubTx{row: errRow{}}
+	_, err := NewUserTokensRepo(stub).Claim(context.Background(), stub, domain.UserTokenPasswordReset, unitTokenHash, unitNow)
 	if err == nil || errors.Is(err, domain.ErrInvalidCredentials) || strings.Contains(err.Error(), unitTokenHash) {
 		t.Fatalf("err = %v, want a wrapped database error", err)
 	}
@@ -159,8 +160,8 @@ func TestCredentialWrites_RejectAMissingTransactionAndABadClock(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	tokens := (*UserTokensRepo)(nil)
-	users := (*UsersRepo)(nil)
+	tokens := NewUserTokensRepo(&stubTx{})
+	users := NewUsersRepo(&stubTx{})
 	for _, tx := range []application.Tx{nil, "not a transaction"} {
 		if _, err := tokens.Claim(ctx, tx, domain.UserTokenPasswordReset, unitTokenHash, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) {
 			t.Fatalf("Claim tx %v: err = %v", tx, err)
@@ -173,17 +174,35 @@ func TestCredentialWrites_RejectAMissingTransactionAndABadClock(t *testing.T) {
 		}
 	}
 
+	other := &stubTx{}
+	if _, err := tokens.Claim(ctx, other, domain.UserTokenPasswordReset, unitTokenHash, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) || len(other.calls) != 0 {
+		t.Fatalf("unbound Claim: err = %v, statements = %d", err, len(other.calls))
+	}
+	if err := users.SavePassword(ctx, other, lockTestUserID, unitPHCHash, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) || len(other.calls) != 0 {
+		t.Fatalf("unbound SavePassword: err = %v, statements = %d", err, len(other.calls))
+	}
+	if err := users.MarkEmailVerified(ctx, other, lockTestUserID, unitNow); !errors.Is(err, application.ErrCredentialTxRequired) || len(other.calls) != 0 {
+		t.Fatalf("unbound MarkEmailVerified: err = %v, statements = %d", err, len(other.calls))
+	}
+
 	stub := &stubTx{}
-	if _, err := tokens.Claim(ctx, stub, domain.UserTokenPasswordReset, unitTokenHash, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
+	if _, err := NewUserTokensRepo(stub).Claim(ctx, stub, domain.UserTokenPasswordReset, unitTokenHash, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
 		t.Fatalf("zero now: err = %v, statements = %d", err, len(stub.calls))
 	}
-	if err := users.SavePassword(ctx, stub, lockTestUserID, unitPlainSecret, unitNow); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 || strings.Contains(err.Error(), unitPlainSecret) {
+	if err := NewUsersRepo(stub).SavePassword(ctx, stub, lockTestUserID, unitPlainSecret, unitNow); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 || strings.Contains(err.Error(), unitPlainSecret) {
 		t.Fatal("plaintext password was accepted or echoed")
 	}
-	if err := users.SavePassword(ctx, stub, lockTestUserID, unitPHCHash, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
+	for _, hash := range []string{argon2idPHCPrefix, argon2idPHCPrefix + "   "} {
+		blank := &stubTx{}
+		err := NewUsersRepo(blank).SavePassword(ctx, blank, lockTestUserID, hash, unitNow)
+		if !errors.Is(err, domain.ErrValidation) || len(blank.calls) != 0 || strings.Contains(err.Error(), hash) {
+			t.Fatalf("blank PHC %q: err = %v, statements = %d", hash, err, len(blank.calls))
+		}
+	}
+	if err := NewUsersRepo(stub).SavePassword(ctx, stub, lockTestUserID, unitPHCHash, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
 		t.Fatalf("zero password_changed_at: err = %v, statements = %d", err, len(stub.calls))
 	}
-	if err := users.MarkEmailVerified(ctx, stub, lockTestUserID, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
+	if err := NewUsersRepo(stub).MarkEmailVerified(ctx, stub, lockTestUserID, time.Time{}); !errors.Is(err, domain.ErrValidation) || len(stub.calls) != 0 {
 		t.Fatalf("zero email_verified_at: err = %v, statements = %d", err, len(stub.calls))
 	}
 }
@@ -192,11 +211,10 @@ func TestSavePasswordAndMarkEmailVerified_WriteTheClock(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	users := (*UsersRepo)(nil)
 	want := unitInstant()
 
 	password := &stubTx{}
-	if err := users.SavePassword(ctx, password, lockTestUserID, unitPHCHash, unitNow); err != nil {
+	if err := NewUsersRepo(password).SavePassword(ctx, password, lockTestUserID, unitPHCHash, unitNow); err != nil {
 		t.Fatalf("SavePassword: %v", err)
 	}
 	sql := strings.Join(strings.Fields(password.last().sql), " ")
@@ -208,7 +226,7 @@ func TestSavePasswordAndMarkEmailVerified_WriteTheClock(t *testing.T) {
 	}
 
 	verified := &stubTx{}
-	if err := users.MarkEmailVerified(ctx, verified, lockTestUserID, unitNow); err != nil {
+	if err := NewUsersRepo(verified).MarkEmailVerified(ctx, verified, lockTestUserID, unitNow); err != nil {
 		t.Fatalf("MarkEmailVerified: %v", err)
 	}
 	sql = strings.Join(strings.Fields(verified.last().sql), " ")
@@ -220,10 +238,10 @@ func TestSavePasswordAndMarkEmailVerified_WriteTheClock(t *testing.T) {
 	}
 
 	missing := &stubTx{tag: "UPDATE 0"}
-	if err := users.SavePassword(ctx, missing, lockTestUserID, unitPHCHash, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
+	if err := NewUsersRepo(missing).SavePassword(ctx, missing, lockTestUserID, unitPHCHash, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("missing user SavePassword: err = %v", err)
 	}
-	if err := users.MarkEmailVerified(ctx, missing, lockTestUserID, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
+	if err := NewUsersRepo(missing).MarkEmailVerified(ctx, missing, lockTestUserID, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("missing user MarkEmailVerified: err = %v", err)
 	}
 }
@@ -252,5 +270,21 @@ func TestCredentialSessions_ReusesRevokeAllByUser(t *testing.T) {
 	}
 	if !locked || !updated || len(stub.calls) != 2 {
 		t.Fatalf("calls = %d, lock = %t, update = %t; want RevokeAllByUser's lock and update", len(stub.calls), locked, updated)
+	}
+}
+
+func TestCredentialSessions_RejectZeroTime(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	all := &stubTx{}
+	err := credentialSessions{tokens: NewRefreshTokensRepo(all)}.RevokeAllByUser(ctx, lockTestUserID, time.Time{})
+	if !errors.Is(err, domain.ErrValidation) || len(all.calls) != 0 {
+		t.Fatalf("RevokeAllByUser: err = %v, statements = %d", err, len(all.calls))
+	}
+	one := &stubTx{}
+	err = credentialSessions{tokens: NewRefreshTokensRepo(one)}.RevokeFamily(ctx, lockTestUserID, uuid.New(), time.Time{})
+	if !errors.Is(err, domain.ErrValidation) || len(one.calls) != 0 {
+		t.Fatalf("RevokeFamily: err = %v, statements = %d", err, len(one.calls))
 	}
 }

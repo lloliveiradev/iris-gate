@@ -106,7 +106,6 @@ func requireUnused(t *testing.T, tok domain.UserToken) {
 func TestIntegration_UserTokens_ConcurrentClaimsOneWinner(t *testing.T) {
 	ctx := testContext(t)
 	pool := newRepositoryPool(ctx, t)
-	repo := pgstore.NewUserTokensRepo(pool)
 	user := createUser(ctx, t, pool)
 	now := testNow()
 	tok := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
@@ -124,7 +123,7 @@ func TestIntegration_UserTokens_ConcurrentClaimsOneWinner(t *testing.T) {
 			var claimErr error
 			err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				var err error
-				claimed, err = repo.Claim(ctx, tx, domain.UserTokenPasswordReset, tok.TokenHash, at)
+				claimed, err = pgstore.NewUserTokensRepo(tx).Claim(ctx, tx, domain.UserTokenPasswordReset, tok.TokenHash, at)
 				claimErr = err
 				return err
 			})
@@ -172,11 +171,10 @@ func TestIntegration_UserTokens_ClaimFailuresAreIndistinguishable(t *testing.T) 
 	pool := newRepositoryPool(ctx, t)
 	user := createUser(ctx, t, pool)
 	now := testNow()
-	repo := pgstore.NewUserTokensRepo(pool)
 
 	spent := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := repo.Claim(ctx, tx, domain.UserTokenPasswordReset, spent.TokenHash, now)
+		_, err := pgstore.NewUserTokensRepo(tx).Claim(ctx, tx, domain.UserTokenPasswordReset, spent.TokenHash, now)
 		return err
 	}); err != nil {
 		t.Fatalf("first claim: %v", err)
@@ -209,7 +207,7 @@ func TestIntegration_UserTokens_ClaimFailuresAreIndistinguishable(t *testing.T) 
 			var got domain.UserToken
 			err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				var claimErr error
-				got, claimErr = repo.Claim(ctx, tx, tt.purpose, tt.hash, claimAt)
+				got, claimErr = pgstore.NewUserTokensRepo(tx).Claim(ctx, tx, tt.purpose, tt.hash, claimAt)
 				return claimErr
 			})
 			requireInvalidCredentials(t, err, tt.hash, user.Email)
@@ -257,7 +255,7 @@ func claimToken(
 	var got domain.UserToken
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var claimErr error
-		got, claimErr = pgstore.NewUserTokensRepo(pool).Claim(ctx, tx, purpose, hash, at)
+		got, claimErr = pgstore.NewUserTokensRepo(tx).Claim(ctx, tx, purpose, hash, at)
 		return claimErr
 	})
 	return got, err
@@ -434,6 +432,75 @@ func TestIntegration_Credentials_RevokeAllFamiliesWithClaim(t *testing.T) {
 			t.Fatal("rollback revoked a refresh family")
 		}
 	})
+}
+
+// TestIntegration_Credentials_ResetOverwritesPasswordAndRevokesFamilies runs
+// the reset sequence in one transaction: claim the token, replace a password
+// that is already set, and revoke every refresh family of that user.
+func TestIntegration_Credentials_ResetOverwritesPasswordAndRevokesFamilies(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	merchant := createMerchant(ctx, t, pool)
+	now := testNow()
+	user := createUser(ctx, t, pool)
+	other := createUser(ctx, t, pool)
+	prior := now.Add(-time.Hour)
+	err := pgstore.NewCredentialTransactor(pool).InCredentialTx(ctx, func(ctx context.Context, tx application.CredentialTx) error {
+		return tx.Users.SavePassword(ctx, tx.Tx, user.ID, fixtureArgon2idHash, prior)
+	})
+	if err != nil {
+		t.Fatalf("set the existing password: %v", err)
+	}
+	tok := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+	live := newStoredRefreshToken(ctx, t, pool, user.ID, uuid.New(), merchant.ID)
+	outsider := newStoredRefreshToken(ctx, t, pool, other.ID, uuid.New(), merchant.ID)
+
+	err = pgstore.NewCredentialTransactor(pool).InCredentialTx(ctx, func(ctx context.Context, tx application.CredentialTx) error {
+		if _, err := tx.Tokens.Claim(ctx, tx.Tx, domain.UserTokenPasswordReset, tok.TokenHash, now); err != nil {
+			return err
+		}
+		if err := tx.Users.SavePassword(ctx, tx.Tx, user.ID, fixtureArgon2idHashNext, now); err != nil {
+			return err
+		}
+		return tx.RefreshTokens.RevokeAllByUser(ctx, user.ID, now)
+	})
+	if err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	requireTimeEqual(t, "used_at", storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, tok.TokenHash).UsedAt, now)
+	got := storedUser(ctx, t, pool, user.ID)
+	if got.PasswordHash != fixtureArgon2idHashNext {
+		t.Fatal("reset did not replace the existing password")
+	}
+	requireTimeEqual(t, "password_changed_at", got.PasswordChangedAt, now)
+	requireTimeEqual(t, "revoked_at", loadRefreshToken(ctx, t, pool, live.TokenHash).RevokedAt, now)
+	if loadRefreshToken(ctx, t, pool, outsider.TokenHash).RevokedAt != nil {
+		t.Fatal("reset revoked another user's family")
+	}
+}
+
+// TestIntegration_Credentials_TransactionIsReadCommitted checks that a racing
+// claim waits and loses with zero rows, instead of a serialization failure.
+func TestIntegration_Credentials_TransactionIsReadCommitted(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	err := pgstore.NewCredentialTransactor(pool).InCredentialTx(ctx, func(ctx context.Context, tx application.CredentialTx) error {
+		pgTx, ok := tx.Tx.(pgx.Tx)
+		if !ok {
+			t.Fatal("credential transaction is not pgx.Tx")
+		}
+		var isolation string
+		if err := pgTx.QueryRow(ctx, `SELECT current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
+			return err
+		}
+		if isolation != "read committed" {
+			t.Fatalf("isolation = %q, want read committed", isolation)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("InCredentialTx: %v", err)
+	}
 }
 
 func insertRevokedRefreshToken(

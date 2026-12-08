@@ -15,9 +15,19 @@ import (
 )
 
 // argon2idPHCPrefix is the opening of an Argon2id PHC string. SavePassword
-// refuses anything else so a plaintext password cannot be written. It is the
-// same prefix domain.User.ChangePassword requires.
+// refuses anything else, and refuses a prefix with an empty or blank suffix,
+// so a plaintext password or a bare prefix cannot be written. The prefix is
+// the one domain.User.ChangePassword requires. The store does not parse the
+// rest of the PHC: the hasher and the aggregate own that shape, and the test
+// fixtures are not full parameter strings.
 const argon2idPHCPrefix = "$argon2id$"
+
+// isArgon2idPHC reports whether hash opens with the Argon2id prefix and has a
+// non-blank suffix. The message of a failed check must not include hash.
+func isArgon2idPHC(hash string) bool {
+	rest, ok := strings.CutPrefix(hash, argon2idPHCPrefix)
+	return ok && strings.TrimSpace(rest) != ""
+}
 
 // UsersRepo implements application.UserRepo and application.UserCredentialStore.
 // Users are not merchant-scoped.
@@ -56,12 +66,12 @@ func (r *UsersRepo) GetByEmail(ctx context.Context, email string) (domain.User, 
 	return scanUser(r.db.QueryRow(ctx, q, email))
 }
 
-// SavePassword writes password_hash and password_changed_at inside tx.
-// changedAt is truncated to microseconds. A hash that does not start with the
-// Argon2id PHC prefix, or a zero changedAt, answers domain.ErrValidation and
-// writes nothing; the message does not contain the hash. No matching user
-// answers domain.ErrUserNotFound. The plaintext password never reaches this
-// method.
+// SavePassword writes password_hash and password_changed_at inside tx, which
+// must be the transaction this repo was built on. changedAt is truncated to
+// microseconds. A hash that is not an Argon2id PHC string with a non-blank
+// suffix, or a zero changedAt, answers domain.ErrValidation and writes
+// nothing; the message does not contain the hash. No matching user answers
+// domain.ErrUserNotFound. The plaintext password never reaches this method.
 func (r *UsersRepo) SavePassword(
 	ctx context.Context,
 	tx application.Tx,
@@ -73,8 +83,11 @@ func (r *UsersRepo) SavePassword(
 	if err != nil {
 		return err
 	}
+	if err := requireBoundTx(r.db, pgTx); err != nil {
+		return err
+	}
 	changedAt = clockInstant(changedAt)
-	if !strings.HasPrefix(passwordHash, argon2idPHCPrefix) {
+	if !isArgon2idPHC(passwordHash) {
 		return fmt.Errorf("%w: password_hash must be an argon2id PHC string", domain.ErrValidation)
 	}
 	if changedAt.IsZero() {
@@ -91,10 +104,11 @@ func (r *UsersRepo) SavePassword(
 	return nil
 }
 
-// MarkEmailVerified writes email_verified_at inside tx when it is still null,
-// and leaves the first verification time in place. verifiedAt is truncated to
-// microseconds. A zero verifiedAt answers domain.ErrValidation. No matching
-// user answers domain.ErrUserNotFound.
+// MarkEmailVerified writes email_verified_at inside tx, which must be the
+// transaction this repo was built on, when it is still null, and leaves the
+// first verification time in place. verifiedAt is truncated to microseconds.
+// A zero verifiedAt answers domain.ErrValidation. No matching user answers
+// domain.ErrUserNotFound.
 func (r *UsersRepo) MarkEmailVerified(
 	ctx context.Context,
 	tx application.Tx,
@@ -103,6 +117,9 @@ func (r *UsersRepo) MarkEmailVerified(
 ) error {
 	pgTx, err := credentialTx(tx)
 	if err != nil {
+		return err
+	}
+	if err := requireBoundTx(r.db, pgTx); err != nil {
 		return err
 	}
 	verifiedAt = clockInstant(verifiedAt)

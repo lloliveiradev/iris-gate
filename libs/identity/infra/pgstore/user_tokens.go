@@ -53,8 +53,9 @@ func (r *UserTokensRepo) GetByTokenHash(ctx context.Context, purpose domain.User
 //
 // The returned struct is the claimed row, with used_at set. Single use is
 // this statement. domain.UserToken.Consume only mirrors that row in memory.
-// tx must be the caller's open transaction; the claim commits or rolls back
-// with it. A database error is wrapped and is not the sentinel.
+// tx must be the open transaction this repo was built on; anything else
+// answers application.ErrCredentialTxRequired. The claim commits or rolls
+// back with it. A database error is wrapped and is not the sentinel.
 func (r *UserTokensRepo) Claim(
 	ctx context.Context,
 	tx application.Tx,
@@ -64,6 +65,9 @@ func (r *UserTokensRepo) Claim(
 ) (domain.UserToken, error) {
 	pgTx, err := credentialTx(tx)
 	if err != nil {
+		return domain.UserToken{}, err
+	}
+	if err := requireBoundTx(r.db, pgTx); err != nil {
 		return domain.UserToken{}, err
 	}
 	now = clockInstant(now)

@@ -15,9 +15,10 @@ import (
 // does not collide with the other phase 08 tasks.
 
 // ErrCredentialTxRequired is returned when a credential write is not handed
-// the caller's open transaction. The token claim, the password or
-// email-verified write, and the refresh-family revocation must commit or roll
-// back together, so there is no fallback to a separate write.
+// the caller's open transaction, or when that transaction is not the one the
+// store was built on. The token claim, the password or email-verified write,
+// and the refresh-family revocation must commit or roll back together, so
+// there is no fallback to a separate write.
 var ErrCredentialTxRequired = errors.New("credential change needs the caller's transaction")
 
 // UserTokenClaimer spends a single-use user token inside the caller's
@@ -38,9 +39,10 @@ type UserTokenClaimer interface {
 	// before Claim: that read answers domain.ErrUserTokenNotFound for an
 	// unknown hash and would tell the cases apart.
 	//
-	// tx is the caller's open transaction (Tx). Anything else answers
-	// ErrCredentialTxRequired. A database error is wrapped ("claim user
-	// token: ...") and is not the sentinel.
+	// tx is the caller's open transaction (Tx), and it must be the transaction
+	// the store was built on. Anything else answers ErrCredentialTxRequired.
+	// A database error is wrapped ("claim user token: ...") and is not the
+	// sentinel.
 	Claim(ctx context.Context, tx Tx, purpose domain.UserTokenPurpose, tokenHash string, now time.Time) (domain.UserToken, error)
 }
 
@@ -48,16 +50,18 @@ type UserTokenClaimer interface {
 // the caller's transaction. The plaintext password never reaches it.
 type UserCredentialStore interface {
 	// SavePassword writes password_hash and password_changed_at. changedAt is
-	// truncated to microseconds. A hash that is not an Argon2id PHC string, or
-	// a zero changedAt, answers domain.ErrValidation and writes nothing. The
-	// message does not contain the hash. No matching user answers
-	// domain.ErrUserNotFound. tx must be the caller's open transaction.
+	// truncated to microseconds. A hash that is not an Argon2id PHC string
+	// with a non-blank suffix, or a zero changedAt, answers
+	// domain.ErrValidation and writes nothing. The message does not contain
+	// the hash. No matching user answers domain.ErrUserNotFound. tx must be
+	// the open transaction the store was built on.
 	SavePassword(ctx context.Context, tx Tx, userID uuid.UUID, passwordHash string, changedAt time.Time) error
 	// MarkEmailVerified writes email_verified_at when it is still null and
 	// leaves the first verification time in place, matching
 	// domain.User.VerifyEmail. verifiedAt is truncated to microseconds. A zero
 	// verifiedAt answers domain.ErrValidation. No matching user answers
-	// domain.ErrUserNotFound. tx must be the caller's open transaction.
+	// domain.ErrUserNotFound. tx must be the open transaction the store was
+	// built on.
 	MarkEmailVerified(ctx context.Context, tx Tx, userID uuid.UUID, verifiedAt time.Time) error
 }
 
@@ -72,8 +76,10 @@ type CredentialTx struct {
 	RefreshTokens RefreshTokenFamilyRevoker
 }
 
-// CredentialTransactor runs fn in one database transaction. It commits when
-// fn returns nil and rolls back otherwise.
+// CredentialTransactor runs fn in one READ COMMITTED transaction. It commits
+// when fn returns nil and rolls back otherwise. Inside fn, take locks in this
+// order: the user_tokens row, then the users row, then the refresh-token
+// session locks.
 type CredentialTransactor interface {
 	InCredentialTx(ctx context.Context, fn func(ctx context.Context, tx CredentialTx) error) error
 }

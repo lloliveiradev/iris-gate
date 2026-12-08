@@ -9,25 +9,41 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/iris-gate/iris-gate/libs/identity/application"
+	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// CredentialTransactor implements application.CredentialTransactor.
-type CredentialTransactor struct{ db TxBeginner }
+// credentialBeginner starts one transaction at an explicit isolation level.
+// pgxpool.Pool satisfies it. pgx.Tx does not have BeginTx, so the transaction
+// handed to fn cannot be opened again as a nested credential transaction.
+type credentialBeginner interface {
+	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
+}
 
-// NewCredentialTransactor returns a CredentialTransactor on db.
-func NewCredentialTransactor(db TxBeginner) *CredentialTransactor {
+// CredentialTransactor implements application.CredentialTransactor.
+type CredentialTransactor struct{ db credentialBeginner }
+
+// NewCredentialTransactor returns a CredentialTransactor on db. db is a pool:
+// it must start a transaction at READ COMMITTED, which pgx.Tx cannot do.
+func NewCredentialTransactor(db credentialBeginner) *CredentialTransactor {
 	return &CredentialTransactor{db: db}
 }
 
 // InCredentialTx commits when fn returns nil and rolls back otherwise. The
-// stores and Tx in the CredentialTx are the same transaction: the token
-// claim, the password or email-verified write, and RevokeAllByUser commit or
-// roll back together.
+// transaction is READ COMMITTED: a claim that waits on the row lock rechecks
+// used_at and expires_at and answers ErrInvalidCredentials, rather than
+// failing the transaction with a serialization error (40001). The stores and
+// Tx are that same transaction.
+//
+// Lock order inside fn, which callers keep so two credential transactions
+// cannot deadlock: the user_tokens row (Claim), then the users row
+// (SavePassword or MarkEmailVerified), then the refresh-token session locks.
+// RevokeAllByUser takes the user lock exclusively. RevokeFamily takes it
+// shared and then the family lock.
 func (c *CredentialTransactor) InCredentialTx(
 	ctx context.Context,
 	fn func(ctx context.Context, tx application.CredentialTx) error,
 ) error {
-	err := pgx.BeginFunc(ctx, c.db, func(pgTx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, c.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(pgTx pgx.Tx) error {
 		return fn(ctx, application.CredentialTx{
 			Tx:            pgTx,
 			Tokens:        NewUserTokensRepo(pgTx),
@@ -47,14 +63,24 @@ func (c *CredentialTransactor) InCredentialTx(
 type credentialSessions struct{ tokens *RefreshTokensRepo }
 
 // RevokeAllByUser revokes every refresh family of the user inside the
-// transaction the repo was built on.
+// transaction the repo was built on. A zero at answers domain.ErrValidation
+// and writes nothing.
 func (s credentialSessions) RevokeAllByUser(ctx context.Context, userID uuid.UUID, at time.Time) error {
-	return s.tokens.RevokeAllByUser(ctx, userID, clockInstant(at))
+	at = clockInstant(at)
+	if at.IsZero() {
+		return fmt.Errorf("%w: now required", domain.ErrValidation)
+	}
+	return s.tokens.RevokeAllByUser(ctx, userID, at)
 }
 
-// RevokeFamily revokes one refresh family inside that same transaction.
+// RevokeFamily revokes one refresh family inside that same transaction. A
+// zero at answers domain.ErrValidation and writes nothing.
 func (s credentialSessions) RevokeFamily(ctx context.Context, userID, familyID uuid.UUID, at time.Time) error {
-	return s.tokens.RevokeFamily(ctx, userID, familyID, clockInstant(at))
+	at = clockInstant(at)
+	if at.IsZero() {
+		return fmt.Errorf("%w: now required", domain.ErrValidation)
+	}
+	return s.tokens.RevokeFamily(ctx, userID, familyID, at)
 }
 
 // The adapter must keep satisfying the port the credential transaction hands out.
@@ -69,6 +95,17 @@ func credentialTx(tx application.Tx) (pgx.Tx, error) {
 		return nil, application.ErrCredentialTxRequired
 	}
 	return pgTx, nil
+}
+
+// requireBoundTx reports whether the store was built on pgTx. A pool, or a
+// different transaction, answers application.ErrCredentialTxRequired so the
+// write cannot land on a connection other than the one the caller passed.
+func requireBoundTx(bound DBTX, pgTx pgx.Tx) error {
+	boundTx, ok := bound.(pgx.Tx)
+	if !ok || boundTx == nil || boundTx != pgTx {
+		return application.ErrCredentialTxRequired
+	}
+	return nil
 }
 
 // clockInstant truncates t to microseconds in UTC, the precision of
