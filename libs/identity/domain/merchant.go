@@ -57,6 +57,23 @@ var (
 // the path irisctl create-merchant takes. It does no I/O: the caller (a use
 // case) injects the id and the clock.
 func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time) (Merchant, error) {
+	return newMerchant(id, legalName, document, email, MerchantSalesLed, now)
+}
+
+// NewSelfSignupMerchant validates its input and returns a pending merchant
+// that signed up itself. Onboarding is self_signup and ApprovedAt stays nil
+// until the platform approves the merchant. It does no I/O: the caller (a
+// use case) injects the id and the clock.
+func NewSelfSignupMerchant(id uuid.UUID, legalName, document, email string, now time.Time) (Merchant, error) {
+	return newMerchant(id, legalName, document, email, MerchantSelfSignup, now)
+}
+
+func newMerchant(
+	id uuid.UUID,
+	legalName, document, email string,
+	onboarding MerchantOnboarding,
+	now time.Time,
+) (Merchant, error) {
 	if err := requireID("id", id); err != nil {
 		return Merchant{}, err
 	}
@@ -76,7 +93,7 @@ func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time)
 		Document:     document,
 		ContactEmail: email,
 		Status:       MerchantPending,
-		Onboarding:   MerchantSalesLed,
+		Onboarding:   onboarding,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}, nil
