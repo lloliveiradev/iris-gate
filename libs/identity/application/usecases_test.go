@@ -128,7 +128,7 @@ func TestIssueAPIKey_OK(t *testing.T) {
 	if out.APIKey.Kind != domain.APIKeySecret || out.APIKey.Name != domain.LegacyAPIKeyName {
 		t.Errorf("kind = %q, name = %q; want %q, %q", out.APIKey.Kind, out.APIKey.Name, domain.APIKeySecret, domain.LegacyAPIKeyName)
 	}
-	stored, err := h.keys.GetByID(context.Background(), out.APIKey.ID)
+	stored, err := h.keys.GetByID(context.Background(), m.ID, out.APIKey.ID)
 	if err != nil || stored.Kind != domain.APIKeySecret || stored.Name != domain.LegacyAPIKeyName {
 		t.Errorf("stored key kind = %q, name = %q, err = %v", stored.Kind, stored.Name, err)
 	}
@@ -174,7 +174,7 @@ func TestAuthenticateAPIKey_FullFlow(t *testing.T) {
 
 	t.Run("revoked token", func(t *testing.T) {
 		revokeUC := application.NewRevokeAPIKeyUseCase(h.keys, h.clock)
-		if _, err := revokeUC.Execute(context.Background(), out.APIKey.ID); err != nil {
+		if _, err := revokeUC.Execute(context.Background(), m.ID, out.APIKey.ID); err != nil {
 			t.Fatalf("revoke: %v", err)
 		}
 		_, err := authUC.Execute(context.Background(), out.Token)

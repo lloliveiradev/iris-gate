@@ -15,11 +15,11 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// fakeMerchantRepo é um repo in-memory para testes.
+// fakeMerchantRepo is an in-memory MerchantRepo for tests.
 type fakeMerchantRepo struct {
-	mu      sync.Mutex
-	byID    map[uuid.UUID]domain.Merchant
-	byDoc   map[string]uuid.UUID
+	mu    sync.Mutex
+	byID  map[uuid.UUID]domain.Merchant
+	byDoc map[string]uuid.UUID
 }
 
 func newFakeMerchantRepo() *fakeMerchantRepo {
@@ -84,11 +84,11 @@ func (r *fakeAPIKeyRepo) Create(_ context.Context, k domain.APIKey) error {
 	return nil
 }
 
-func (r *fakeAPIKeyRepo) GetByID(_ context.Context, id uuid.UUID) (domain.APIKey, error) {
+func (r *fakeAPIKeyRepo) GetByID(_ context.Context, merchantID, id uuid.UUID) (domain.APIKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k, ok := r.byID[id]
-	if !ok {
+	if !ok || k.MerchantID != merchantID {
 		return domain.APIKey{}, domain.ErrAPIKeyNotFound
 	}
 	return k, nil
@@ -111,10 +111,9 @@ func (r *fakeAPIKeyRepo) Revoke(_ context.Context, id uuid.UUID, at time.Time) (
 	if !ok {
 		return domain.APIKey{}, domain.ErrAPIKeyNotFound
 	}
-	k.Status = domain.APIKeyRevoked
-	k.RevokedAt = &at
-	r.byID[id] = k
-	return k, nil
+	revoked, _ := k.Revoke(at)
+	r.byID[id] = revoked
+	return revoked, nil
 }
 
 func (r *fakeAPIKeyRepo) TouchLastUsed(_ context.Context, id uuid.UUID, at time.Time) error {
@@ -129,7 +128,7 @@ func (r *fakeAPIKeyRepo) TouchLastUsed(_ context.Context, id uuid.UUID, at time.
 	return nil
 }
 
-// Hasher de teste — SHA-256 hex (NÃO usar em prod).
+// fakeHasher is a fast test Hasher backed by SHA-256 hex (never for production).
 type fakeHasher struct{}
 
 func (fakeHasher) Hash(secret string) (string, error) {
@@ -142,7 +141,7 @@ func (fakeHasher) Verify(secret, hash string) (bool, error) {
 	return got == hash, nil
 }
 
-// SecretGen determinístico (índices crescentes) — fácil de afirmar em testes.
+// seqSecrets is a deterministic SecretGen with sequential outputs for tests.
 type seqSecrets struct {
 	mu sync.Mutex
 	n  int
@@ -155,12 +154,12 @@ func (s *seqSecrets) NewToken() (string, string, error) {
 	return "prefix" + strconv.Itoa(s.n), "secret" + strconv.Itoa(s.n), nil
 }
 
-// Clock fixo.
+// fixedClock returns one fixed timestamp.
 type fixedClock struct{ t time.Time }
 
 func (c fixedClock) Now() time.Time { return c.t }
 
-// IDGen determinístico baseado em uuid.NewMD5 (estável por nome).
+// seqIDs is a deterministic IDGen based on uuid.NewMD5.
 type seqIDs struct {
 	mu sync.Mutex
 	n  int

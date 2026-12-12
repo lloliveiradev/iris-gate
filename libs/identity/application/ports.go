@@ -28,7 +28,7 @@ type MerchantRepo interface {
 type APIKeyRepo interface {
 	Create(ctx context.Context, k domain.APIKey) error
 	GetByPrefix(ctx context.Context, prefix string) (domain.APIKey, error)
-	GetByID(ctx context.Context, id uuid.UUID) (domain.APIKey, error)
+	GetByID(ctx context.Context, merchantID, id uuid.UUID) (domain.APIKey, error)
 	Revoke(ctx context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error)
 	TouchLastUsed(ctx context.Context, id uuid.UUID, at time.Time) error
 }

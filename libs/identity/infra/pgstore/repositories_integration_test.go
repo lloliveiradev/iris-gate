@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
 )
@@ -564,5 +565,96 @@ func TestIntegration_APIKeys_KindsRoundTrip(t *testing.T) {
 	} {
 		err := repo.CreateAPIKey(ctx, k)
 		requireViolation(t, name, err, sqlStateCheckViolation, hashMatchesKindCheck)
+	}
+}
+
+type integrationFixedClock struct{ now time.Time }
+
+func (c integrationFixedClock) Now() time.Time { return c.now }
+
+// TestIntegration_APIKeys_ScopedToMerchant proves that APIKeysRepo.GetByID
+// filters by merchant_id (returning ErrAPIKeyNotFound for both a missing id
+// and another merchant's id), GetByPrefix stays pre-merchant, and
+// RevokeAPIKeyUseCase revokes only the owning merchant's key idempotently.
+func TestIntegration_APIKeys_ScopedToMerchant(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	_, keys := pgstore.New(pool).Repos()
+	merchantA, merchantB := createMerchant(ctx, t, pool), createMerchant(ctx, t, pool)
+	now := testNow()
+
+	keyA := domain.APIKey{
+		ID: uuid.New(), MerchantID: merchantA.ID, Kind: domain.APIKeySecret, Name: domain.LegacyAPIKeyName,
+		Prefix: uniqueAPIKeyPrefix(), Hash: fixtureKeyHash, Status: domain.APIKeyActive,
+		Scopes: []string{}, CreatedByActor: fixtureActor, CreatedAt: now,
+	}
+	pubA := domain.APIKey{
+		ID: uuid.New(), MerchantID: merchantA.ID, Kind: domain.APIKeyPublishable, Name: domain.LegacyAPIKeyName,
+		Prefix: uniqueAPIKeyPrefix(), Hash: "", Status: domain.APIKeyActive,
+		Scopes: []string{}, CreatedByActor: fixtureActor, CreatedAt: now,
+	}
+	keyB := domain.APIKey{
+		ID: uuid.New(), MerchantID: merchantB.ID, Kind: domain.APIKeyRestricted, Name: domain.LegacyAPIKeyName,
+		Prefix: uniqueAPIKeyPrefix(), Hash: fixtureKeyHash, Status: domain.APIKeyActive,
+		Scopes: []string{fixtureRestrictedScope}, CreatedByActor: fixtureActor, CreatedAt: now,
+	}
+	for _, k := range []domain.APIKey{keyA, pubA, keyB} {
+		if err := keys.Create(ctx, k); err != nil {
+			t.Fatalf("create %s key: %v", k.Kind, err)
+		}
+	}
+
+	gotA, err := keys.GetByID(ctx, merchantA.ID, keyA.ID)
+	if err != nil {
+		t.Fatalf("GetByID A: %v", err)
+	}
+	requireEqual(t, "secret key of A", gotA, keyA)
+
+	gotPubA, err := keys.GetByID(ctx, merchantA.ID, pubA.ID)
+	if err != nil {
+		t.Fatalf("GetByID publishable A: %v", err)
+	}
+	requireEqual(t, "publishable key of A", gotPubA, pubA)
+
+	_, err = keys.GetByID(ctx, merchantA.ID, keyB.ID)
+	requireErrorIs(t, "key of B read under A", err, domain.ErrAPIKeyNotFound)
+	_, err = keys.GetByID(ctx, merchantB.ID, keyA.ID)
+	requireErrorIs(t, "key of A read under B", err, domain.ErrAPIKeyNotFound)
+	_, err = keys.GetByID(ctx, merchantA.ID, uuid.New())
+	requireErrorIs(t, "unknown key id", err, domain.ErrAPIKeyNotFound)
+
+	gotByPrefix, err := keys.GetByPrefix(ctx, keyB.Prefix)
+	if err != nil {
+		t.Fatalf("GetByPrefix B: %v", err)
+	}
+	requireEqual(t, "key of B by prefix", gotByPrefix, keyB)
+
+	revokedAt := now.Add(time.Minute)
+	revokeUC := application.NewRevokeAPIKeyUseCase(keys, integrationFixedClock{now: revokedAt})
+	_, err = revokeUC.Execute(ctx, merchantA.ID, keyB.ID)
+	requireErrorIs(t, "revoke key of B under A", err, domain.ErrAPIKeyNotFound)
+
+	stillActiveB, err := keys.GetByID(ctx, merchantB.ID, keyB.ID)
+	if err != nil {
+		t.Fatalf("reload key B: %v", err)
+	}
+	if stillActiveB.Status != domain.APIKeyActive {
+		t.Fatalf("key B status = %q, want active", stillActiveB.Status)
+	}
+
+	revokedA, err := revokeUC.Execute(ctx, merchantA.ID, keyA.ID)
+	if err != nil {
+		t.Fatalf("revoke key A: %v", err)
+	}
+	if revokedA.Status != domain.APIKeyRevoked || revokedA.RevokedAt == nil || !revokedA.RevokedAt.UTC().Equal(revokedAt) {
+		t.Fatalf("revoked key A = %+v, want revoked at %v", revokedA, revokedAt)
+	}
+
+	repeatA, err := keys.Revoke(ctx, keyA.ID, revokedAt.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("repeat revoke key A: %v", err)
+	}
+	if repeatA.RevokedAt == nil || !repeatA.RevokedAt.UTC().Equal(revokedAt) {
+		t.Fatalf("repeat revoke RevokedAt = %v, want original %v", repeatA.RevokedAt, revokedAt)
 	}
 }
