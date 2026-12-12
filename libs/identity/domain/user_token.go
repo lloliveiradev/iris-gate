@@ -18,6 +18,10 @@ const (
 	UserTokenPasswordSetup     UserTokenPurpose = "password_setup"
 )
 
+// EmailVerificationTTL is how long an email-verification token stays
+// claimable after signup issues it.
+const EmailVerificationTTL = 24 * time.Hour
+
 // Valid reports whether p is one of the user token purposes.
 func (p UserTokenPurpose) Valid() bool {
 	switch p {
