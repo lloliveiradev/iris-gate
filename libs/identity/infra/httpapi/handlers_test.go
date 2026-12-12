@@ -87,11 +87,11 @@ func (r *fakeAPIKeyRepo) Create(_ context.Context, k domain.APIKey) error {
 	return nil
 }
 
-func (r *fakeAPIKeyRepo) GetByID(_ context.Context, id uuid.UUID) (domain.APIKey, error) {
+func (r *fakeAPIKeyRepo) GetByID(_ context.Context, merchantID, id uuid.UUID) (domain.APIKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k, ok := r.byID[id]
-	if !ok {
+	if !ok || k.MerchantID != merchantID {
 		return domain.APIKey{}, domain.ErrAPIKeyNotFound
 	}
 	return k, nil
@@ -114,10 +114,9 @@ func (r *fakeAPIKeyRepo) Revoke(_ context.Context, id uuid.UUID, at time.Time) (
 	if !ok {
 		return domain.APIKey{}, domain.ErrAPIKeyNotFound
 	}
-	k.Status = domain.APIKeyRevoked
-	k.RevokedAt = &at
-	r.byID[id] = k
-	return k, nil
+	revoked, _ := k.Revoke(at)
+	r.byID[id] = revoked
+	return revoked, nil
 }
 
 func (r *fakeAPIKeyRepo) TouchLastUsed(_ context.Context, id uuid.UUID, at time.Time) error {

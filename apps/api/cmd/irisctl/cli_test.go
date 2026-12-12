@@ -67,18 +67,20 @@ func (f *fakeIssuer) Execute(_ context.Context, in identityapp.IssueAPIKeyInput)
 }
 
 type fakeRevoker struct {
-	got uuid.UUID
-	err error
-	n   int
+	gotMerchantID uuid.UUID
+	gotID         uuid.UUID
+	err           error
+	n             int
 }
 
-func (f *fakeRevoker) Execute(_ context.Context, id uuid.UUID) (domain.APIKey, error) {
+func (f *fakeRevoker) Execute(_ context.Context, merchantID, id uuid.UUID) (domain.APIKey, error) {
 	f.n++
-	f.got = id
+	f.gotMerchantID = merchantID
+	f.gotID = id
 	if f.err != nil {
 		return domain.APIKey{}, f.err
 	}
-	return domain.APIKey{ID: id, Status: domain.APIKeyRevoked}, nil
+	return domain.APIKey{ID: id, MerchantID: merchantID, Status: domain.APIKeyRevoked}, nil
 }
 
 type rig struct {
@@ -207,12 +209,15 @@ func TestRevokeAPIKey_PrintsStatusWithoutSecret(t *testing.T) {
 	t.Parallel()
 	r := newRig()
 
-	code := r.run("revoke-api-key", "--id", testKeyID)
+	code := r.run("revoke-api-key", "--merchant-id", testMerchantID, "--id", testKeyID)
 	if code != exitOK {
 		t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
 	}
-	if r.revoker.got.String() != testKeyID {
-		t.Fatalf("id = %s", r.revoker.got)
+	if r.revoker.gotMerchantID.String() != testMerchantID {
+		t.Fatalf("merchant id = %s, want %s", r.revoker.gotMerchantID, testMerchantID)
+	}
+	if r.revoker.gotID.String() != testKeyID {
+		t.Fatalf("id = %s, want %s", r.revoker.gotID, testKeyID)
 	}
 	var out revokedKeyOutput
 	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
@@ -234,8 +239,10 @@ func TestUsageErrors_ExitTwoAndRunNoUseCase(t *testing.T) {
 		"create stray argument":       {"create-merchant", "--legal-name", "A", "--document", "1", "--contact-email", "e", "extra"},
 		"issue missing merchant":      {"issue-api-key"},
 		"issue malformed merchant":    {"issue-api-key", "--merchant-id", "not-a-uuid"},
-		"revoke missing id":           {"revoke-api-key"},
-		"revoke malformed id":         {"revoke-api-key", "--id", "not-a-uuid"},
+		"revoke missing merchant":     {"revoke-api-key", "--id", testKeyID},
+		"revoke malformed merchant":   {"revoke-api-key", "--merchant-id", "not-a-uuid", "--id", testKeyID},
+		"revoke missing id":           {"revoke-api-key", "--merchant-id", testMerchantID},
+		"revoke malformed id":         {"revoke-api-key", "--merchant-id", testMerchantID, "--id", "not-a-uuid"},
 		"secret flag is not accepted": {"issue-api-key", "--merchant-id", testMerchantID, "--secret", "x"},
 	}
 	for name, args := range cases {

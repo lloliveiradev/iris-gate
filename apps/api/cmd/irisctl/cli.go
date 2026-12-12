@@ -33,7 +33,7 @@ const usageText = `irisctl: operator CLI for merchants and API keys.
 Usage:
   irisctl create-merchant --legal-name <name> --document <14 digits> --contact-email <email> [--active]
   irisctl issue-api-key   --merchant-id <uuid> [--scopes <a,b>]
-  irisctl revoke-api-key  --id <uuid>
+  irisctl revoke-api-key  --merchant-id <uuid> --id <uuid>
 
 Pass --active on create-merchant for local/dev onboarding so the merchant starts
 active and can call payment routes immediately; without it, new merchants start
@@ -53,7 +53,7 @@ type (
 		Execute(ctx context.Context, in identityapp.IssueAPIKeyInput) (identityapp.IssueAPIKeyOutput, error)
 	}
 	apiKeyRevoker interface {
-		Execute(ctx context.Context, id uuid.UUID) (domain.APIKey, error)
+		Execute(ctx context.Context, merchantID, id uuid.UUID) (domain.APIKey, error)
 	}
 )
 
@@ -212,8 +212,13 @@ type revokedKeyOutput struct {
 
 func (c cli) runRevokeAPIKey(ctx context.Context, args []string) (any, error) {
 	fs := c.newFlagSet(cmdRevokeAPIKey)
+	merchantIDFlag := fs.String("merchant-id", "", "merchant UUID (required)")
 	keyID := fs.String("id", "", "API key UUID (required)")
 	if err := parse(fs, args); err != nil {
+		return nil, err
+	}
+	merchantID, err := parseUUIDFlag("--merchant-id", *merchantIDFlag)
+	if err != nil {
 		return nil, err
 	}
 	id, err := parseUUIDFlag("--id", *keyID)
@@ -221,7 +226,7 @@ func (c cli) runRevokeAPIKey(ctx context.Context, args []string) (any, error) {
 		return nil, err
 	}
 
-	k, err := c.revokeAPIKey.Execute(ctx, id)
+	k, err := c.revokeAPIKey.Execute(ctx, merchantID, id)
 	if err != nil {
 		return nil, fmt.Errorf("revoke api key: %w", err)
 	}

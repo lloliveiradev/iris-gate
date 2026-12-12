@@ -116,10 +116,11 @@ func (r *Repo) GetAPIKeyByPrefix(ctx context.Context, prefix string) (domain.API
 	return scanAPIKey(r.db.QueryRow(ctx, q, prefix))
 }
 
-// GetAPIKeyByID loads a key by id. Only the operator CLI uses it.
-func (r *Repo) GetAPIKeyByID(ctx context.Context, id uuid.UUID) (domain.APIKey, error) {
-	const q = `SELECT ` + apiKeyColumns + ` FROM api_keys WHERE id = $1`
-	return scanAPIKey(r.db.QueryRow(ctx, q, id))
+// GetAPIKeyByID loads one of the merchant's API keys. Another merchant's key
+// answers domain.ErrAPIKeyNotFound, the same as a missing id.
+func (r *Repo) GetAPIKeyByID(ctx context.Context, merchantID, id uuid.UUID) (domain.APIKey, error) {
+	const q = `SELECT ` + apiKeyColumns + ` FROM api_keys WHERE merchant_id = $1 AND id = $2`
+	return scanAPIKey(r.db.QueryRow(ctx, q, merchantID, id))
 }
 
 // RevokeAPIKey revokes an active key and returns it. Revoking a key that is
@@ -127,18 +128,11 @@ func (r *Repo) GetAPIKeyByID(ctx context.Context, id uuid.UUID) (domain.APIKey, 
 func (r *Repo) RevokeAPIKey(ctx context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error) {
 	const q = `
 		UPDATE api_keys
-		SET status = 'revoked', revoked_at = $2
-		WHERE id = $1 AND status = 'active'
+		SET status = 'revoked',
+		    revoked_at = CASE WHEN status = 'active' THEN $2 ELSE revoked_at END
+		WHERE id = $1
 		RETURNING ` + apiKeyColumns
-	k, err := scanAPIKey(r.db.QueryRow(ctx, q, id, at))
-	if errors.Is(err, domain.ErrAPIKeyNotFound) {
-		// No row means the key is missing or already revoked; a lookup tells
-		// the two apart.
-		if existing, gerr := r.GetAPIKeyByID(ctx, id); gerr == nil {
-			return existing, nil
-		}
-	}
-	return k, err
+	return scanAPIKey(r.db.QueryRow(ctx, q, id, at))
 }
 
 // TouchAPIKeyLastUsed records when a key was last used.
@@ -198,8 +192,8 @@ func (k APIKeysRepo) Create(ctx context.Context, x domain.APIKey) error {
 }
 
 // GetByID delegates to Repo.GetAPIKeyByID.
-func (k APIKeysRepo) GetByID(ctx context.Context, id uuid.UUID) (domain.APIKey, error) {
-	return k.r.GetAPIKeyByID(ctx, id)
+func (k APIKeysRepo) GetByID(ctx context.Context, merchantID, id uuid.UUID) (domain.APIKey, error) {
+	return k.r.GetAPIKeyByID(ctx, merchantID, id)
 }
 
 // GetByPrefix delegates to Repo.GetAPIKeyByPrefix.
