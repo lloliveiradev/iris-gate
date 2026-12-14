@@ -21,40 +21,6 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/infra/mailer"
 )
 
-// phcDigest is an Argon2id-shaped stand-in. It is not a real hash.
-func phcDigest(secret string) string {
-	sum, _ := (fakeHasher{}).Hash(secret)
-	return "$argon2id$" + sum
-}
-
-// phcHasher counts Argon2id work and returns PHC-shaped hashes, so the
-// credential store accepts them the way it accepts a production hash.
-type phcHasher struct {
-	verifies atomic.Int64
-	hashes   atomic.Int64
-	fail     error
-	// seenHashes are the hash arguments of Verify, in call order. The dummy
-	// work and a real password check must be comparable across paths.
-	seenHashes []string
-}
-
-func (h *phcHasher) Hash(secret string) (string, error) {
-	h.hashes.Add(1)
-	if h.fail != nil {
-		return "", h.fail
-	}
-	return phcDigest(secret), nil
-}
-
-func (h *phcHasher) Verify(secret, hash string) (bool, error) {
-	h.verifies.Add(1)
-	h.seenHashes = append(h.seenHashes, hash)
-	if h.fail != nil {
-		return false, h.fail
-	}
-	return phcDigest(secret) == hash, nil
-}
-
 // resetTokens numbers the password-reset tokens it hands out.
 type resetTokens struct{ n int }
 
