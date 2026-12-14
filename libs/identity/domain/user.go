@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -52,6 +53,24 @@ func NewUser(id uuid.UUID, email string, now time.Time) (User, error) {
 		Status:    UserActive,
 		CreatedAt: now,
 	}, nil
+}
+
+// maxUserNameRunes is the longest display name a user may set, counted in
+// runes so a multibyte character counts as one. It matches the signup
+// contract (SignUpRequest name maxLength).
+const maxUserNameRunes = 120
+
+// SetName stores a display name of 1 to 120 runes, with surrounding space
+// removed. A blank name or one past the limit is ErrValidation. The error
+// text does not contain the name, and the user is left unchanged.
+func (u *User) SetName(raw string) error {
+	name := strings.TrimSpace(raw)
+	n := utf8.RuneCountInString(name)
+	if n < 1 || n > maxUserNameRunes {
+		return fmt.Errorf("%w: name length %d", ErrValidation, n)
+	}
+	u.Name = name
+	return nil
 }
 
 // VerifyEmail records that the email was verified at now. A zero now is

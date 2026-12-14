@@ -4,11 +4,36 @@ import "time"
 
 // Fake values shared by the domain tests. None is a real credential.
 const (
-	fixtureEmail          = "member@example.com"
-	fixtureMixedCaseEmail = "Member@Example.com"
-	fixtureBadEmail       = "not-an-email"
-	fixtureTokenHash      = "fixture-sha256-token-hash"
-	fixtureActorRef       = "user:fixture"
+	fixtureLocal            = "member"
+	fixtureHostLabel        = "example"
+	fixtureTLD              = "com"
+	fixtureDomain           = fixtureHostLabel + "." + fixtureTLD
+	fixtureEmail            = fixtureLocal + "@" + fixtureDomain
+	fixtureMixedCaseLocal   = "Member"
+	fixtureMixedCaseDomain  = "Example." + fixtureTLD
+	fixtureMixedCaseEmail   = fixtureMixedCaseLocal + "@" + fixtureMixedCaseDomain
+	fixtureCanonicalEmail   = fixtureMixedCaseLocal + "@" + fixtureDomain
+	fixtureUpperDomainEmail = fixtureMixedCaseLocal + "@EXAMPLE." + fixtureTLD
+	fixtureBadEmail         = "not-an-email"
+	// fixtureDisplayNameEmail and the forms below are the same mailbox written
+	// so citext would store a second row, or so the mailer would refuse it.
+	fixtureDisplayNameEmail  = "Name <" + fixtureEmail + ">"
+	fixtureTightDisplayEmail = "Name<" + fixtureEmail + ">"
+	fixtureAngleAddrEmail    = "<" + fixtureEmail + ">"
+	fixtureQuotedLocalEmail  = `"` + fixtureLocal + `"@` + fixtureDomain
+	fixtureControlNULEmail   = fixtureLocal + "\x00@" + fixtureDomain
+	fixtureControlLFEmail    = fixtureLocal + "\n@" + fixtureDomain
+	fixtureControlCREmail    = fixtureLocal + "\r@" + fixtureDomain
+	fixtureTrailingLFEmail   = "\n" + fixtureEmail + "\r\n"
+	fixtureTabEmail          = fixtureLocal + "\t@" + fixtureDomain
+	fixtureNBSPEmail         = fixtureLocal + "\u00a0@" + fixtureDomain
+	fixtureSpacedEmail       = fixtureLocal + " @" + fixtureDomain
+	fixtureDotDotEmail       = fixtureLocal + "@" + fixtureHostLabel + ".." + fixtureTLD
+	fixtureNoDotEmail        = fixtureLocal + "@localhost"
+	fixtureDocument          = "12345678000199"
+	fixtureLegalName         = "ACME Pagamentos LTDA"
+	fixtureTokenHash         = "fixture-sha256-token-hash"
+	fixtureActorRef          = "user:fixture"
 	// fixturePasswordHash and fixturePasswordHashNext open like an Argon2id
 	// PHC string. They are not real hashes.
 	fixturePasswordHash      = "$argon2id$fixture-password-hash"

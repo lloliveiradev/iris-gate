@@ -10,6 +10,14 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
+func TestEmailVerificationTTL(t *testing.T) {
+	t.Parallel()
+
+	if domain.EmailVerificationTTL != 24*time.Hour {
+		t.Fatalf("EmailVerificationTTL = %v, want 24h", domain.EmailVerificationTTL)
+	}
+}
+
 func TestNewUserToken(t *testing.T) {
 	t.Parallel()
 

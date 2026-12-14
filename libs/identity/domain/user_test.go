@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -45,6 +46,48 @@ func TestNewUser_Invalid(t *testing.T) {
 				t.Fatalf("err = %v, want ErrValidation", err)
 			}
 		})
+	}
+}
+
+func TestUser_SetName(t *testing.T) {
+	t.Parallel()
+
+	const secretName = "name-must-not-leak"
+
+	u := newTestUser(t)
+	if err := u.ChangePassword(fixturePasswordHash, fixtureNow); err != nil {
+		t.Fatalf("ChangePassword err = %v", err)
+	}
+	if err := u.SetName("  Ada Lovelace  "); err != nil {
+		t.Fatalf("SetName err = %v", err)
+	}
+	if u.Name != "Ada Lovelace" || u.Email != fixtureEmail || u.PasswordHash != fixturePasswordHash {
+		t.Fatalf("name = %q, email = %q, hash = %q", u.Name, u.Email, u.PasswordHash)
+	}
+
+	if err := u.SetName(strings.Repeat("é", 120)); err != nil {
+		t.Fatalf("120 runes err = %v", err)
+	}
+	if utf8.RuneCountInString(u.Name) != 120 {
+		t.Fatalf("name runes = %d", utf8.RuneCountInString(u.Name))
+	}
+
+	rejected := secretName + strings.Repeat("n", 120)
+	err := u.SetName(rejected)
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	if strings.Contains(err.Error(), secretName) || strings.Contains(err.Error(), rejected) {
+		t.Fatalf("error contains the name: %v", err)
+	}
+	if utf8.RuneCountInString(u.Name) != 120 {
+		t.Fatal("rejected name replaced the stored one")
+	}
+
+	for _, raw := range []string{"", "   ", strings.Repeat("a", 121)} {
+		if err := u.SetName(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("SetName(%q) err = %v, want ErrValidation", raw, err)
+		}
 	}
 }
 

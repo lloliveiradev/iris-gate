@@ -46,17 +46,29 @@ type Merchant struct {
 // Merchant field limits.
 const maxLegalNameLength = 200
 
-var (
-	documentRE = regexp.MustCompile(`^[0-9]{14}$`)
-	// emailRE is deliberately permissive: strict validation belongs at the edge
-	// (the format the user sees) or in a dedicated adapter.
-	emailRE = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
-)
+var documentRE = regexp.MustCompile(`^[0-9]{14}$`)
 
 // NewMerchant validates its input and returns a pending, sales-led merchant,
 // the path irisctl create-merchant takes. It does no I/O: the caller (a use
 // case) injects the id and the clock.
 func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time) (Merchant, error) {
+	return newMerchant(id, legalName, document, email, MerchantSalesLed, now)
+}
+
+// NewSelfSignupMerchant validates its input and returns a pending merchant
+// that signed up itself. Onboarding is self_signup and ApprovedAt stays nil
+// until the platform approves the merchant. It does no I/O: the caller (a
+// use case) injects the id and the clock.
+func NewSelfSignupMerchant(id uuid.UUID, legalName, document, email string, now time.Time) (Merchant, error) {
+	return newMerchant(id, legalName, document, email, MerchantSelfSignup, now)
+}
+
+func newMerchant(
+	id uuid.UUID,
+	legalName, document, email string,
+	onboarding MerchantOnboarding,
+	now time.Time,
+) (Merchant, error) {
 	if err := requireID("id", id); err != nil {
 		return Merchant{}, err
 	}
@@ -67,8 +79,8 @@ func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time)
 	if !documentRE.MatchString(document) {
 		return Merchant{}, fmt.Errorf("%w: document must be 14 digits", ErrValidation)
 	}
-	if !emailRE.MatchString(email) {
-		return Merchant{}, fmt.Errorf("%w: contact_email", ErrValidation)
+	if err := requireEmail("contact_email", email); err != nil {
+		return Merchant{}, err
 	}
 	return Merchant{
 		ID:           id,
@@ -76,7 +88,7 @@ func NewMerchant(id uuid.UUID, legalName, document, email string, now time.Time)
 		Document:     document,
 		ContactEmail: email,
 		Status:       MerchantPending,
-		Onboarding:   MerchantSalesLed,
+		Onboarding:   onboarding,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}, nil
