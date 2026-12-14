@@ -26,6 +26,7 @@ import (
 const (
 	fixtureRemovedMemberEmail   = "former-member@example.com"
 	fixtureInviteEmailOtherCase = "Member@Example.com"
+	fixtureCanonicalInviteEmail = "Member@example.com"
 	fixtureInviteTokenPrefix    = "fixture-invite-token-"
 	fixtureInviteTokenWithSlash = fixtureInviteTokenPrefix + "a/b"
 	fixtureExistingInviteHash   = "fixture-sha256-existing-invitation"

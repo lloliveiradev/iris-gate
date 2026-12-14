@@ -46,12 +46,7 @@ type Merchant struct {
 // Merchant field limits.
 const maxLegalNameLength = 200
 
-var (
-	documentRE = regexp.MustCompile(`^[0-9]{14}$`)
-	// emailRE is deliberately permissive: strict validation belongs at the edge
-	// (the format the user sees) or in a dedicated adapter.
-	emailRE = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
-)
+var documentRE = regexp.MustCompile(`^[0-9]{14}$`)
 
 // NewMerchant validates its input and returns a pending, sales-led merchant,
 // the path irisctl create-merchant takes. It does no I/O: the caller (a use
@@ -84,8 +79,8 @@ func newMerchant(
 	if !documentRE.MatchString(document) {
 		return Merchant{}, fmt.Errorf("%w: document must be 14 digits", ErrValidation)
 	}
-	if !emailRE.MatchString(email) {
-		return Merchant{}, fmt.Errorf("%w: contact_email", ErrValidation)
+	if err := requireEmail("contact_email", email); err != nil {
+		return Merchant{}, err
 	}
 	return Merchant{
 		ID:           id,

@@ -43,7 +43,7 @@ func TestSignUp_CreatesPendingMerchantAndMailsAfterCommit(t *testing.T) {
 	if got.UserID != user.ID || got.MerchantID != merchant.ID || got.MerchantStatus != domain.MerchantPending {
 		t.Fatalf("result = %+v", got)
 	}
-	if user.Email != fixtureInviteEmailOtherCase || user.Name != fixtureSignupName || user.Status != domain.UserActive || user.EmailVerifiedAt != nil {
+	if user.Email != fixtureCanonicalInviteEmail || user.Name != fixtureSignupName || user.Status != domain.UserActive || user.EmailVerifiedAt != nil {
 		t.Fatalf("user = %+v", user)
 	}
 	wantHash := phcDigest(fixtureSignupPassword)
@@ -191,6 +191,53 @@ func TestSignUp_DuplicateEmailAndDocument(t *testing.T) {
 		}
 		assertSignupRejected(t, h, err, secrets, 0, 1)
 	})
+}
+
+func TestSignUp_RejectsUnverifiableEmailBeforeAnyRow(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		email string
+	}{
+		{name: "display name", email: fixtureSignupDisplayNameEmail},
+		{name: "display name without space", email: fixtureSignupTightDisplayEmail},
+		{name: "angle brackets", email: fixtureSignupAngleEmail},
+		{name: "quoted local part", email: fixtureSignupQuotedLocalEmail},
+		{name: "line feed", email: fixtureSignupControlLFEmail},
+		{name: "carriage return", email: fixtureSignupControlCREmail},
+		{name: "nul", email: fixtureSignupNULEmail},
+		{name: "tab", email: fixtureSignupTabEmail},
+		{name: "nbsp", email: fixtureSignupNBSPEmail},
+		{name: "internal space", email: fixtureSignupSpacedEmail},
+		{name: "consecutive dots", email: fixtureSignupDotDotEmail},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := newSignupDB()
+			h := newSignupHarness(t, db)
+			_, err := h.uc.Execute(t.Context(), h.input(tt.email))
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			if strings.Contains(err.Error(), tt.email) || strings.Contains(err.Error(), fixtureLoginEmail) || strings.Contains(err.Error(), fixtureSignupDocument) {
+				t.Fatalf("error contains a secret: %v", err)
+			}
+			users, merchants, memberships, tokens := db.state()
+			if h.hasher.calls != 0 || db.attempts.Load() != 0 || db.commits.Load() != 0 || len(h.mail.Messages()) != 0 ||
+				len(users)+len(merchants)+len(memberships)+len(tokens) != 0 {
+				t.Fatal("rejected address wrote a row or sent mail")
+			}
+			if _, err := h.uc.Execute(t.Context(), h.input(fixtureLoginEmail)); err != nil {
+				t.Fatalf("bare address after rejection: %v", err)
+			}
+			users, merchants, _, _ = db.state()
+			if len(users) != 1 || len(merchants) != 1 || merchants[0].Document != fixtureSignupDocument || users[0].Email != fixtureLoginEmail {
+				t.Fatalf("users=%d merchants=%d", len(users), len(merchants))
+			}
+		})
+	}
 }
 
 func TestSignUp_ValidationWritesNothing(t *testing.T) {

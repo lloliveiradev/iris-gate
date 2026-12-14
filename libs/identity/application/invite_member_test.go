@@ -332,11 +332,11 @@ func TestInviteMember_NormalizesEmailBeforeChecks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if got.Email != fixtureInviteEmailOtherCase {
+		if got.Email != fixtureCanonicalInviteEmail {
 			t.Fatalf("summary email = %q", got.Email)
 		}
 		stored, ok := db.invitation(got.ID)
-		if !ok || stored.Email != fixtureInviteEmailOtherCase {
+		if !ok || stored.Email != fixtureCanonicalInviteEmail {
 			t.Fatalf("stored email = %+v", stored.Email)
 		}
 		messages := h.mail.Messages()

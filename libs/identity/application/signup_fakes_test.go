@@ -34,6 +34,38 @@ const (
 	fixtureVerifyTokenOther     = "fixture-verify-token-other"
 )
 
+// Addresses signup must refuse before it inserts a user or a merchant. They
+// are built from fixtureLoginEmail so the mailbox literal stays in one place.
+var (
+	fixtureSignupDisplayNameEmail  = "Name <" + fixtureLoginEmail + ">"
+	fixtureSignupTightDisplayEmail = "Name<" + fixtureLoginEmail + ">"
+	fixtureSignupAngleEmail        = "<" + fixtureLoginEmail + ">"
+	fixtureSignupQuotedLocalEmail  = quoteLocal(fixtureLoginEmail)
+	fixtureSignupControlLFEmail    = insertInLocal(fixtureLoginEmail, "\n")
+	fixtureSignupControlCREmail    = insertInLocal(fixtureLoginEmail, "\r")
+	fixtureSignupNULEmail          = insertInLocal(fixtureLoginEmail, "\x00")
+	fixtureSignupTabEmail          = insertInLocal(fixtureLoginEmail, "\t")
+	fixtureSignupNBSPEmail         = insertInLocal(fixtureLoginEmail, "\u00a0")
+	fixtureSignupSpacedEmail       = insertInLocal(fixtureLoginEmail, " ")
+	fixtureSignupDotDotEmail       = doubleDotHost(fixtureLoginEmail)
+)
+
+func quoteLocal(email string) string {
+	local, host, _ := strings.Cut(email, "@")
+	return `"` + local + `"@` + host
+}
+
+func insertInLocal(email, extra string) string {
+	local, host, _ := strings.Cut(email, "@")
+	return local + extra + "@" + host
+}
+
+func doubleDotHost(email string) string {
+	local, host, _ := strings.Cut(email, "@")
+	label, tld, _ := strings.Cut(host, ".")
+	return local + "@" + label + ".." + tld
+}
+
 // phcHasher stands in for Argon2id. The digest is not a real PHC string; it
 // only opens with the prefix domain.User.ChangePassword requires.
 type phcHasher struct {
