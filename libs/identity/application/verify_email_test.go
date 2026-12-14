@@ -251,7 +251,7 @@ func (db *credentialFake) InCredentialTx(ctx context.Context, fn func(context.Co
 	return nil
 }
 
-func (db *credentialFake) clone() *credentialSnap {
+func (db *credentialFake) clone() *verifyEmailSnap {
 	tokens := make(map[string]domain.UserToken, len(db.tokens))
 	for k, v := range db.tokens {
 		tokens[k] = v
@@ -260,16 +260,18 @@ func (db *credentialFake) clone() *credentialSnap {
 	for k, v := range db.verified {
 		verified[k] = v
 	}
-	return &credentialSnap{parent: db, tokens: tokens, verified: verified}
+	return &verifyEmailSnap{parent: db, tokens: tokens, verified: verified}
 }
 
-type credentialSnap struct {
+// verifyEmailSnap is the in-transaction copy of an email verification.
+// Password tests keep a separate credentialSnap; the two stores differ.
+type verifyEmailSnap struct {
 	parent   *credentialFake
 	tokens   map[string]domain.UserToken
 	verified map[uuid.UUID]time.Time
 }
 
-func (s *credentialSnap) Claim(_ context.Context, tx application.Tx, purpose domain.UserTokenPurpose, tokenHash string, now time.Time) (domain.UserToken, error) {
+func (s *verifyEmailSnap) Claim(_ context.Context, tx application.Tx, purpose domain.UserTokenPurpose, tokenHash string, now time.Time) (domain.UserToken, error) {
 	if tx == nil {
 		return domain.UserToken{}, application.ErrCredentialTxRequired
 	}
@@ -285,12 +287,17 @@ func (s *credentialSnap) Claim(_ context.Context, tx application.Tx, purpose dom
 	return tok, nil
 }
 
-func (s *credentialSnap) SavePassword(context.Context, application.Tx, uuid.UUID, string, time.Time) error {
+func (s *verifyEmailSnap) SavePassword(context.Context, application.Tx, uuid.UUID, string, time.Time) error {
 	s.parent.passwordWrites++
 	return errors.New("password write is not part of email verification")
 }
 
-func (s *credentialSnap) MarkEmailVerified(_ context.Context, tx application.Tx, userID uuid.UUID, verifiedAt time.Time) error {
+func (s *verifyEmailSnap) ReplacePassword(context.Context, application.Tx, uuid.UUID, string, string, time.Time) error {
+	s.parent.passwordWrites++
+	return errors.New("password write is not part of email verification")
+}
+
+func (s *verifyEmailSnap) MarkEmailVerified(_ context.Context, tx application.Tx, userID uuid.UUID, verifiedAt time.Time) error {
 	s.parent.markCalls++
 	if tx == nil {
 		return application.ErrCredentialTxRequired
@@ -313,6 +320,6 @@ func credentialKey(purpose domain.UserTokenPurpose, hash string) string {
 
 var (
 	_ application.CredentialTransactor = (*credentialFake)(nil)
-	_ application.UserTokenClaimer     = (*credentialSnap)(nil)
-	_ application.UserCredentialStore  = (*credentialSnap)(nil)
+	_ application.UserTokenClaimer     = (*verifyEmailSnap)(nil)
+	_ application.UserCredentialStore  = (*verifyEmailSnap)(nil)
 )

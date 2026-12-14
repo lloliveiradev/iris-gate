@@ -3,8 +3,6 @@ package application_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -64,33 +62,6 @@ func doubleDotHost(email string) string {
 	local, host, _ := strings.Cut(email, "@")
 	label, tld, _ := strings.Cut(host, ".")
 	return local + "@" + label + ".." + tld
-}
-
-// phcHasher stands in for Argon2id. The digest is not a real PHC string; it
-// only opens with the prefix domain.User.ChangePassword requires.
-type phcHasher struct {
-	calls int
-	err   error
-}
-
-func (h *phcHasher) Hash(secret string) (string, error) {
-	h.calls++
-	if h.err != nil {
-		return "", h.err
-	}
-	return phcDigest(secret), nil
-}
-
-func (h *phcHasher) Verify(secret, hash string) (bool, error) {
-	if h.err != nil {
-		return false, h.err
-	}
-	return phcDigest(secret) == hash, nil
-}
-
-func phcDigest(secret string) string {
-	sum := sha256.Sum256([]byte(secret))
-	return "$argon2id$" + hex.EncodeToString(sum[:])
 }
 
 // signupTokens is a deterministic stand-in for RandomOpaqueTokens.
