@@ -19,6 +19,7 @@ import (
 const (
 	unitTokenHash   = "fixture-sha256-unit-token"
 	unitPHCHash     = argon2idPHCPrefix + "fixture-password-hash"
+	unitNextPHCHash = argon2idPHCPrefix + "fixture-next-password-hash"
 	unitPlainSecret = "plaintext-password"
 )
 
@@ -243,6 +244,56 @@ func TestSavePasswordAndMarkEmailVerified_WriteTheClock(t *testing.T) {
 	}
 	if err := NewUsersRepo(missing).MarkEmailVerified(ctx, missing, lockTestUserID, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("missing user MarkEmailVerified: err = %v", err)
+	}
+}
+
+func TestReplacePassword_ComparesTheCurrentHash(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	stub := &stubTx{}
+	if err := NewUsersRepo(stub).ReplacePassword(ctx, stub, lockTestUserID, unitPHCHash, unitNextPHCHash, unitNow); err != nil {
+		t.Fatalf("ReplacePassword: %v", err)
+	}
+	if len(stub.calls) != 1 {
+		t.Fatalf("statements = %d, want 1", len(stub.calls))
+	}
+	sql := strings.Join(strings.Fields(stub.last().sql), " ")
+	if strings.Contains(strings.ToLower(sql), "select") {
+		t.Fatal("replace SQL reads before it writes")
+	}
+	for _, part := range []string{
+		"UPDATE users", "password_hash = $2", "password_changed_at = $3",
+		"id = $1", "password_hash = $4", "status = $5",
+	} {
+		if !strings.Contains(sql, part) {
+			t.Fatalf("SQL %q missing %q", sql, part)
+		}
+	}
+	args := stub.last().args
+	if len(args) != 5 || args[0] != lockTestUserID || args[1] != unitNextPHCHash || args[3] != unitPHCHash || args[4] != string(domain.UserActive) {
+		t.Fatalf("arguments = %#v", args)
+	}
+	at, ok := args[2].(time.Time)
+	if !ok || !at.Equal(unitInstant()) || at.Location() != time.UTC {
+		t.Fatal("replace did not bind one microsecond UTC clock")
+	}
+	if strings.Contains(sql, unitPHCHash) || strings.Contains(sql, unitNextPHCHash) {
+		t.Fatal("replace SQL interpolates a hash")
+	}
+
+	missed := &stubTx{tag: "UPDATE 0"}
+	err := NewUsersRepo(missed).ReplacePassword(ctx, missed, lockTestUserID, unitPHCHash, unitNextPHCHash, unitNow)
+	if !errors.Is(err, application.ErrPasswordNotCurrent) || errors.Is(err, domain.ErrUserNotFound) || errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("no row: err = %v, want ErrPasswordNotCurrent", err)
+	}
+	if strings.Contains(err.Error(), unitPHCHash) || strings.Contains(err.Error(), unitNextPHCHash) {
+		t.Fatalf("error echoes a hash: %v", err)
+	}
+
+	plain := &stubTx{}
+	if err := NewUsersRepo(plain).ReplacePassword(ctx, plain, lockTestUserID, unitPHCHash, unitPlainSecret, unitNow); !errors.Is(err, domain.ErrValidation) || len(plain.calls) != 0 || strings.Contains(err.Error(), unitPlainSecret) {
+		t.Fatalf("plaintext new hash: err = %v, statements = %d", err, len(plain.calls))
 	}
 }
 

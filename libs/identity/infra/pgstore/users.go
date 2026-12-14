@@ -104,6 +104,48 @@ func (r *UsersRepo) SavePassword(
 	return nil
 }
 
+// ReplacePassword writes password_hash and password_changed_at inside tx only
+// when the stored hash is still currentHash and the user is active. changedAt
+// is truncated to microseconds. A new hash that is not an Argon2id PHC string
+// with a non-blank suffix, or a zero changedAt, answers domain.ErrValidation
+// and writes nothing; the message contains neither hash. No matching row
+// answers application.ErrPasswordNotCurrent, including a hash that changed
+// after the caller read it, a user who is no longer active, and a missing
+// user. The plaintext password never reaches this method.
+func (r *UsersRepo) ReplacePassword(
+	ctx context.Context,
+	tx application.Tx,
+	userID uuid.UUID,
+	currentHash, newHash string,
+	changedAt time.Time,
+) error {
+	pgTx, err := credentialTx(tx)
+	if err != nil {
+		return err
+	}
+	if err := requireBoundTx(r.db, pgTx); err != nil {
+		return err
+	}
+	changedAt = clockInstant(changedAt)
+	if !isArgon2idPHC(newHash) {
+		return fmt.Errorf("%w: password_hash must be an argon2id PHC string", domain.ErrValidation)
+	}
+	if changedAt.IsZero() {
+		return fmt.Errorf("%w: password_changed_at required", domain.ErrValidation)
+	}
+	const q = `UPDATE users
+		SET password_hash = $2, password_changed_at = $3
+		WHERE id = $1 AND password_hash = $4 AND status = $5`
+	tag, err := pgTx.Exec(ctx, q, userID, newHash, changedAt, currentHash, string(domain.UserActive))
+	if err != nil {
+		return fmt.Errorf("replace password: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return application.ErrPasswordNotCurrent
+	}
+	return nil
+}
+
 // MarkEmailVerified writes email_verified_at inside tx, which must be the
 // transaction this repo was built on, when it is still null, and leaves the
 // first verification time in place. verifiedAt is truncated to microseconds.

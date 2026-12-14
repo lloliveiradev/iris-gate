@@ -21,6 +21,13 @@ import (
 // there is no fallback to a separate write.
 var ErrCredentialTxRequired = errors.New("credential change needs the caller's transaction")
 
+// ErrPasswordNotCurrent is returned when a compare-and-swap password update
+// matches no row. The stored hash is no longer the one the caller checked,
+// the user is not active, or the user is gone. It is not a database error,
+// and it is not domain.ErrInvalidCredentials or domain.ErrUserNotFound: the
+// use case maps it to domain.ErrInvalidCredentials. The text carries no hash.
+var ErrPasswordNotCurrent = errors.New("password was not current")
+
 // UserTokenClaimer spends a single-use user token inside the caller's
 // transaction. Only the hash of the token is stored or looked up.
 type UserTokenClaimer interface {
@@ -56,6 +63,14 @@ type UserCredentialStore interface {
 	// the hash. No matching user answers domain.ErrUserNotFound. tx must be
 	// the open transaction the store was built on.
 	SavePassword(ctx context.Context, tx Tx, userID uuid.UUID, passwordHash string, changedAt time.Time) error
+	// ReplacePassword writes password_hash and password_changed_at only when
+	// the stored hash is still currentHash and the user is active. changedAt
+	// is truncated to microseconds. A new hash that is not an Argon2id PHC
+	// string with a non-blank suffix, or a zero changedAt, answers
+	// domain.ErrValidation and writes nothing. The message does not contain
+	// either hash. No matching row answers ErrPasswordNotCurrent. tx must be
+	// the open transaction the store was built on.
+	ReplacePassword(ctx context.Context, tx Tx, userID uuid.UUID, currentHash, newHash string, changedAt time.Time) error
 	// MarkEmailVerified writes email_verified_at when it is still null and
 	// leaves the first verification time in place, matching
 	// domain.User.VerifyEmail. verifiedAt is truncated to microseconds. A zero
@@ -69,11 +84,14 @@ type UserCredentialStore interface {
 // claim and the user writes take, and Tokens and Users run on it.
 // RefreshTokens is bound to that same transaction, so RevokeAllByUser revokes
 // every refresh family of the user there and rolls back with the claim.
+// PasswordResets retires unused password_reset tokens on that same
+// transaction.
 type CredentialTx struct {
-	Tx            Tx
-	Tokens        UserTokenClaimer
-	Users         UserCredentialStore
-	RefreshTokens RefreshTokenFamilyRevoker
+	Tx             Tx
+	Tokens         UserTokenClaimer
+	Users          UserCredentialStore
+	RefreshTokens  RefreshTokenFamilyRevoker
+	PasswordResets PasswordResetRetirer
 }
 
 // CredentialTransactor runs fn in one READ COMMITTED transaction. It commits

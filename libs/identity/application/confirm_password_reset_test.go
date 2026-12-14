@@ -1,0 +1,321 @@
+package application_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/iris-gate/iris-gate/libs/identity/application"
+	"github.com/iris-gate/iris-gate/libs/identity/domain"
+)
+
+func TestConfirmPasswordReset_PasswordResetToken(t *testing.T) {
+	t.Parallel()
+
+	h := newConfirmHarness(t)
+	h.seedReset(t, fixtureUnknownResetToken)
+	h.seedFamilies(t)
+
+	if err := h.uc.Execute(t.Context(), h.input(fixtureUnknownResetToken)); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(h.db.claims) != 1 || h.db.claims[0] != domain.UserTokenPasswordReset {
+		t.Fatalf("claims = %v, want one password_reset claim", h.db.claims)
+	}
+	h.assertSpent(t, fixtureUnknownResetToken, fakePassword, fixtureNewPassword)
+	assertStillOpenToken(t, h.db, fixtureSetupPlaintext)
+
+	if err := h.uc.Execute(t.Context(), h.input(fixtureUnknownResetToken)); !errors.Is(err, application.ErrPasswordTokenInvalid) {
+		t.Fatalf("second Execute err = %v, want ErrPasswordTokenInvalid", err)
+	}
+	if h.db.commits.Load() != 1 {
+		t.Fatal("a used token committed a second time")
+	}
+	h.assertPassword(t, fixtureNewPassword)
+}
+
+func TestConfirmPasswordReset_PasswordSetupToken(t *testing.T) {
+	t.Parallel()
+
+	h := newConfirmHarness(t)
+	h.db.addToken(t, fakeUserID, domain.UserTokenPasswordSetup, fixtureSetupPlaintext, sessionNow.Add(time.Hour), nil)
+	h.db.addToken(t, fakeUserID, domain.UserTokenPasswordReset, fixtureUnknownResetToken, sessionNow.Add(time.Hour), nil)
+	h.seedFamilies(t)
+
+	if err := h.uc.Execute(t.Context(), h.input(fixtureSetupPlaintext)); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(h.db.claims) != 2 || h.db.claims[0] != domain.UserTokenPasswordReset || h.db.claims[1] != domain.UserTokenPasswordSetup {
+		t.Fatalf("claims = %v, want password_reset then password_setup", h.db.claims)
+	}
+	h.assertSpent(t, fixtureSetupPlaintext, fakePassword, fixtureNewPassword)
+	assertStillOpenToken(t, h.db, fixtureUnknownResetToken)
+}
+
+func TestConfirmPasswordReset_InvalidTokensShareOneError(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		purpose domain.UserTokenPurpose
+		token   string
+		expires time.Time
+		used    bool
+	}{
+		{name: "unknown", token: fixtureUnknownResetToken},
+		{name: "expired reset", purpose: domain.UserTokenPasswordReset, token: fixtureExpiredResetToken, expires: sessionNow},
+		{name: "expired setup", purpose: domain.UserTokenPasswordSetup, token: fixtureExpiredSetupToken, expires: sessionNow},
+		{name: "used reset", purpose: domain.UserTokenPasswordReset, token: fixtureUsedResetToken, expires: sessionNow.Add(time.Hour), used: true},
+		{name: "used setup", purpose: domain.UserTokenPasswordSetup, token: fixtureUsedSetupToken, expires: sessionNow.Add(time.Hour), used: true},
+		{name: "email verification", purpose: domain.UserTokenEmailVerification, token: fixtureVerifyPlaintext, expires: sessionNow.Add(time.Hour)},
+	}
+	ref := newConfirmHarness(t)
+	refErr := ref.uc.Execute(t.Context(), ref.input(fixtureUnknownResetToken))
+	if !errors.Is(refErr, application.ErrPasswordTokenInvalid) {
+		t.Fatalf("reference err = %v, want ErrPasswordTokenInvalid", refErr)
+	}
+	want := refErr.Error()
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newConfirmHarness(t)
+			if tt.purpose != "" {
+				var usedAt *time.Time
+				if tt.used {
+					spent := fixtureSpentAt
+					usedAt = &spent
+				}
+				h.db.addToken(t, fakeUserID, tt.purpose, tt.token, tt.expires, usedAt)
+			}
+			h.seedFamilies(t)
+			err := h.uc.Execute(t.Context(), h.input(tt.token))
+			if !errors.Is(err, application.ErrPasswordTokenInvalid) {
+				t.Fatalf("err = %v, want ErrPasswordTokenInvalid", err)
+			}
+			if errors.Is(err, domain.ErrInvalidCredentials) || errors.Is(err, domain.ErrUserTokenNotFound) {
+				t.Fatalf("err = %v also matches a distinguishing sentinel", err)
+			}
+			assertNoSecrets(t, err.Error(), []string{tt.token, application.HashUserToken(tt.token), fixtureNewPassword, fakePassword})
+			if err.Error() != want {
+				t.Fatalf("err = %q, want the same text as an unknown token %q", err, want)
+			}
+			if h.db.commits.Load() != 0 {
+				t.Fatal("invalid token committed")
+			}
+			h.assertPassword(t, fakePassword)
+			assertFamiliesOpen(t, h.db, fakeUserID)
+			if tt.purpose != "" {
+				tok, ok := h.db.tokenByPlaintext(tt.token)
+				if !ok {
+					t.Fatal("token row disappeared")
+				}
+				if tt.used {
+					if tok.UsedAt == nil || !tok.UsedAt.Equal(fixtureSpentAt) {
+						t.Fatalf("used_at = %v, want the original", tok.UsedAt)
+					}
+				} else if tok.UsedAt != nil {
+					t.Fatal("refused token was consumed")
+				}
+			}
+		})
+	}
+}
+
+func TestConfirmPasswordReset_ShortPasswordDoesNotSpendTheToken(t *testing.T) {
+	t.Parallel()
+
+	h := newConfirmHarness(t)
+	h.seedReset(t, fixtureUnknownResetToken)
+	h.seedFamilies(t)
+	err := h.uc.Execute(t.Context(), application.ConfirmPasswordResetInput{
+		Token: fixtureUnknownResetToken, NewPassword: fixtureTooShortPassword,
+	})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	assertNoSecrets(t, err.Error(), []string{fixtureTooShortPassword, fixtureUnknownResetToken, fakePassword})
+	if h.db.commits.Load() != 0 || len(h.db.claims) != 0 {
+		t.Fatalf("commits=%d claims=%v", h.db.commits.Load(), h.db.claims)
+	}
+	assertStillOpenToken(t, h.db, fixtureUnknownResetToken)
+	h.assertPassword(t, fakePassword)
+	assertFamiliesOpen(t, h.db, fakeUserID)
+}
+
+func TestConfirmPasswordReset_RollsBackTogether(t *testing.T) {
+	t.Parallel()
+
+	t.Run("save failure", func(t *testing.T) {
+		t.Parallel()
+		h := newConfirmHarness(t)
+		h.seedReset(t, fixtureUnknownResetToken)
+		h.seedFamilies(t)
+		h.db.failSave = errStoreBroken
+		err := h.uc.Execute(t.Context(), h.input(fixtureUnknownResetToken))
+		if !errors.Is(err, errStoreBroken) || errors.Is(err, application.ErrPasswordTokenInvalid) {
+			t.Fatalf("err = %v, want the save error", err)
+		}
+		if h.db.commits.Load() != 0 {
+			t.Fatal("save failure committed")
+		}
+		assertStillOpenToken(t, h.db, fixtureUnknownResetToken)
+		h.assertPassword(t, fakePassword)
+		assertFamiliesOpen(t, h.db, fakeUserID)
+	})
+
+	t.Run("revoke failure", func(t *testing.T) {
+		t.Parallel()
+		h := newConfirmHarness(t)
+		h.seedReset(t, fixtureUnknownResetToken)
+		h.seedFamilies(t)
+		h.db.failRevoke = errStoreBroken
+		if err := h.uc.Execute(t.Context(), h.input(fixtureUnknownResetToken)); !errors.Is(err, errStoreBroken) {
+			t.Fatalf("err = %v, want the revoke error", err)
+		}
+		assertStillOpenToken(t, h.db, fixtureUnknownResetToken)
+		h.assertPassword(t, fakePassword)
+		assertFamiliesOpen(t, h.db, fakeUserID)
+	})
+
+	t.Run("claim failure is not an invalid token", func(t *testing.T) {
+		t.Parallel()
+		h := newConfirmHarness(t)
+		h.seedReset(t, fixtureUnknownResetToken)
+		h.db.failClaim = errStoreBroken
+		err := h.uc.Execute(t.Context(), h.input(fixtureUnknownResetToken))
+		if !errors.Is(err, errStoreBroken) || errors.Is(err, application.ErrPasswordTokenInvalid) {
+			t.Fatalf("err = %v, want the claim error", err)
+		}
+		assertStillOpenToken(t, h.db, fixtureUnknownResetToken)
+	})
+}
+
+func TestNewConfirmPasswordResetUseCase_RejectsNilCollaborators(t *testing.T) {
+	t.Parallel()
+
+	db := newCredentialDB()
+	deps := application.ConfirmPasswordResetDeps{Transactor: db, Hasher: &phcHasher{}, Clock: fixedClock{t: sessionNow}}
+	if _, err := application.NewConfirmPasswordResetUseCase(deps); err != nil {
+		t.Fatalf("valid deps: %v", err)
+	}
+	deps.Transactor = nil
+	if _, err := application.NewConfirmPasswordResetUseCase(deps); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+}
+
+type confirmHarness struct {
+	db     *credentialDB
+	uc     *application.ConfirmPasswordResetUseCase
+	hasher *phcHasher
+}
+
+func newConfirmHarness(t *testing.T) *confirmHarness {
+	t.Helper()
+	db := newCredentialDB()
+	db.addUser(withPassword(t, mustVerifiedUser(t, fakeUserID, fixtureLoginEmail), fakePassword))
+	db.addUser(withPassword(t, mustVerifiedUser(t, fixtureOtherUserID, fixtureUnknownEmail), fakePassword))
+	hasher := &phcHasher{}
+	uc, err := application.NewConfirmPasswordResetUseCase(application.ConfirmPasswordResetDeps{
+		Transactor: db, Hasher: hasher, Clock: fixedClock{t: sessionNow},
+	})
+	if err != nil {
+		t.Fatalf("NewConfirmPasswordResetUseCase: %v", err)
+	}
+	return &confirmHarness{db: db, uc: uc, hasher: hasher}
+}
+
+func (h *confirmHarness) seedReset(t *testing.T, plaintext string) {
+	t.Helper()
+	h.db.addToken(t, fakeUserID, domain.UserTokenPasswordReset, plaintext, sessionNow.Add(time.Hour), nil)
+	h.db.addToken(t, fakeUserID, domain.UserTokenPasswordSetup, fixtureSetupPlaintext, sessionNow.Add(time.Hour), nil)
+}
+
+func (h *confirmHarness) seedFamilies(t *testing.T) {
+	t.Helper()
+	h.db.addRefresh(t, fakeUserID, fixtureFamilyOne)
+	h.db.addRefresh(t, fakeUserID, fixtureFamilyTwo)
+	h.db.addRefresh(t, fixtureOtherUserID, fixtureOtherFamily)
+}
+
+func (h *confirmHarness) input(token string) application.ConfirmPasswordResetInput {
+	return application.ConfirmPasswordResetInput{Token: token, NewPassword: fixtureNewPassword}
+}
+
+func (h *confirmHarness) assertSpent(t *testing.T, plaintext, previous, next string) {
+	t.Helper()
+	if h.db.commits.Load() != 1 {
+		t.Fatalf("commits = %d, want 1", h.db.commits.Load())
+	}
+	tok, ok := h.db.tokenByPlaintext(plaintext)
+	if !ok || tok.UsedAt == nil || !tok.UsedAt.Equal(sessionNow) || tok.TokenHash == plaintext {
+		t.Fatalf("spent token = %+v", tok)
+	}
+	if tok.TokenHash != application.HashUserToken(plaintext) {
+		t.Fatalf("hash = %s", tok.TokenHash)
+	}
+	h.assertPassword(t, next)
+	if strings.Contains(h.db.mustUser(t, fakeUserID).PasswordHash, previous) {
+		t.Fatal("stored hash contains the previous password")
+	}
+	assertFamiliesRevoked(t, h.db, fakeUserID, sessionNow)
+	assertFamiliesOpen(t, h.db, fixtureOtherUserID)
+}
+
+func (h *confirmHarness) assertPassword(t *testing.T, password string) {
+	t.Helper()
+	u := h.db.mustUser(t, fakeUserID)
+	if u.PasswordHash != phcDigest(password) || u.PasswordChangedAt == nil || !u.PasswordChangedAt.Equal(sessionNow) {
+		t.Fatalf("user password = %+v, want the hash of the expected password at %s", u.PasswordHash, sessionNow)
+	}
+	if strings.Contains(u.PasswordHash, password) {
+		t.Fatal("stored hash contains the plaintext password")
+	}
+}
+
+func assertStillOpenToken(t *testing.T, db *credentialDB, plaintext string) {
+	t.Helper()
+	tok, ok := db.tokenByPlaintext(plaintext)
+	if !ok || tok.UsedAt != nil {
+		t.Fatalf("token %s = %+v, want it unused", plaintext, tok)
+	}
+}
+
+func assertFamiliesRevoked(t *testing.T, db *credentialDB, userID uuid.UUID, at time.Time) {
+	t.Helper()
+	rows := db.refreshOf(userID)
+	if len(rows) == 0 {
+		t.Fatal("no refresh tokens")
+	}
+	for _, row := range rows {
+		if row.RevokedAt == nil || !row.RevokedAt.Equal(at) {
+			t.Fatalf("token %s revoked at %v, want %s", row.ID, row.RevokedAt, at)
+		}
+	}
+}
+
+func assertFamiliesOpen(t *testing.T, db *credentialDB, userID uuid.UUID) {
+	t.Helper()
+	rows := db.refreshOf(userID)
+	if len(rows) == 0 {
+		t.Fatal("no refresh tokens")
+	}
+	for _, row := range rows {
+		if row.RevokedAt != nil {
+			t.Fatalf("token %s was revoked", row.ID)
+		}
+	}
+}
+
+func (db *credentialDB) mustUser(t *testing.T, id uuid.UUID) domain.User {
+	t.Helper()
+	u, ok := db.user(id)
+	if !ok {
+		t.Fatal("user missing")
+	}
+	return u
+}
