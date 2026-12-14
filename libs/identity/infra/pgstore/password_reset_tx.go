@@ -12,14 +12,24 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
+// passwordResetLockNamespace is the advisory-lock namespace for unused
+// password_reset tokens of one user. It is not the refresh-token session
+// namespace, so a reset does not take that lock. The key is derived from the
+// user id and is the same in every process.
+const passwordResetLockNamespace = "identity.user_tokens.password_reset"
+
 // RetireUnusedPasswordResets marks used_at on every unused password_reset
 // token of the user. Tokens of any other purpose stay unused, and a
 // password_reset token that already has used_at keeps that value. now is
 // truncated to microseconds. A zero now, or a nil user id, answers
 // domain.ErrValidation and writes nothing.
 //
-// The repo must be the one built on the password-reset transaction. On a pool
-// this statement would commit by itself, ahead of the insert of the new token.
+// The repo must be the one built on the open transaction. The method takes
+// pg_advisory_xact_lock on the user before the update and holds it until that
+// transaction ends, so a second reset of the same user waits, sees the first
+// token, and retires it before inserting another. On a pool the lock would
+// release at the end of this statement, so a caller that is not a transaction
+// answers application.ErrCredentialTxRequired and writes nothing.
 func (r *UserTokensRepo) RetireUnusedPasswordResets(ctx context.Context, userID uuid.UUID, now time.Time) error {
 	now = clockInstant(now)
 	if now.IsZero() {
@@ -28,10 +38,17 @@ func (r *UserTokensRepo) RetireUnusedPasswordResets(ctx context.Context, userID 
 	if userID == uuid.Nil {
 		return fmt.Errorf("%w: user_id required", domain.ErrValidation)
 	}
+	pgTx, ok := r.db.(pgx.Tx)
+	if !ok || pgTx == nil {
+		return fmt.Errorf("%w: password reset lock", application.ErrCredentialTxRequired)
+	}
+	if _, err := pgTx.Exec(ctx, lockExclusiveSQL, advisoryLockKey(passwordResetLockNamespace, userID)); err != nil {
+		return fmt.Errorf("lock password reset tokens: %w", err)
+	}
 	const q = `UPDATE user_tokens
 		SET used_at = $3
 		WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL`
-	if _, err := r.db.Exec(ctx, q, userID, string(domain.UserTokenPasswordReset), now); err != nil {
+	if _, err := pgTx.Exec(ctx, q, userID, string(domain.UserTokenPasswordReset), now); err != nil {
 		return fmt.Errorf("retire password reset tokens: %w", err)
 	}
 	return nil

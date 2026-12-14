@@ -1,10 +1,12 @@
 package application_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -129,14 +131,19 @@ func TestRequestPasswordReset_IssuesTokenAndRetiresPriorReset(t *testing.T) {
 	if err != nil || first != refused {
 		t.Fatalf("issued result %v (%v) differs from an unknown address %v", first, err, refused)
 	}
-	if h.hasher.verifies.Load() != 0 || h.hasher.hashes.Load() != 1 {
-		t.Fatalf("happy path did password work: verifies=%d hashes=%d", h.hasher.verifies.Load(), h.hasher.hashes.Load())
+	if h.hasher.verifies.Load() != 1 || h.hasher.hashes.Load() != 1 || len(h.hasher.seenHashes) != 1 ||
+		h.hasher.seenHashes[0] != refusedHarnessDummy(t) || h.hasher.seenHashes[0] == phcDigest(fakePassword) {
+		t.Fatalf("issued path password work verifies=%d hashes=%d seen=%v",
+			h.hasher.verifies.Load(), h.hasher.hashes.Load(), h.hasher.seenHashes)
 	}
-	if h.gate.early.Load() || h.db.commits.Load() != 1 {
-		t.Fatalf("mail before commit=%v commits=%d", h.gate.early.Load(), h.db.commits.Load())
+	if h.db.commits.Load() != 1 {
+		t.Fatalf("commits=%d, want the token committed", h.db.commits.Load())
 	}
 	plaintext := fixtureResetTokenPrefix + "1"
 	assertIssuedReset(t, h, plaintext)
+	if h.gate.early.Load() {
+		t.Fatal("mail ran before commit")
+	}
 	assertRetired(t, h.db, fixturePriorResetHash, &sessionNow)
 	assertRetired(t, h.db, fixtureSpentResetHash, &fixtureSpentAt)
 	assertStillUnused(t, h.db, fixtureSetupHash)
@@ -148,11 +155,14 @@ func TestRequestPasswordReset_IssuesTokenAndRetiresPriorReset(t *testing.T) {
 	if _, err := h.uc.Execute(t.Context(), application.RequestPasswordResetInput{Email: fixtureLoginEmail}); err != nil {
 		t.Fatalf("second Execute: %v", err)
 	}
-	if h.db.commits.Load() != 2 || len(h.mail.Messages()) != 2 {
-		t.Fatalf("commits=%d mail=%d, want a second token and a second mail", h.db.commits.Load(), len(h.mail.Messages()))
+	if h.db.commits.Load() != 2 {
+		t.Fatalf("commits=%d, want a second token", h.db.commits.Load())
 	}
 	assertRetired(t, h.db, application.HashUserToken(plaintext), &sessionNow)
 	assertIssuedReset(t, h, fixtureResetTokenPrefix+"2")
+	if len(h.mail.Messages()) != 2 {
+		t.Fatalf("mail=%d, want a second mail", len(h.mail.Messages()))
+	}
 	assertStillUnused(t, h.db, fixtureSetupHash)
 	assertStillUnused(t, h.db, fixtureOtherResetHash)
 	assertRetired(t, h.db, fixtureSpentResetHash, &fixtureSpentAt)
@@ -182,13 +192,13 @@ func TestRequestPasswordReset_MailFailureAfterCommitStillSucceeds(t *testing.T) 
 		if _, ok := h.db.byHash(tokenHash); !ok {
 			t.Fatal("token was not kept after the mail failure")
 		}
-		logged := h.logs.String()
+		logged := awaitLog(t, h, "stage="+fixtureMailStageSend)
 		assertNoSecrets(t, logged, secrets)
 		if strings.Contains(logged, "send failed") {
 			t.Fatalf("log contains the mailer error: %s", logged)
 		}
-		if !strings.Contains(logged, "stage="+fixtureMailStageSend) || !strings.Contains(logged, application.MaskEmail(fixtureLoginEmail)) {
-			t.Fatalf("log %q, want stage %s and the masked recipient", logged, fixtureMailStageSend)
+		if !strings.Contains(logged, application.MaskEmail(fixtureLoginEmail)) {
+			t.Fatalf("log %q, want the masked recipient", logged)
 		}
 	})
 
@@ -205,12 +215,53 @@ func TestRequestPasswordReset_MailFailureAfterCommitStillSucceeds(t *testing.T) 
 		if h.db.commits.Load() != 1 || len(h.mail.Messages()) != 0 {
 			t.Fatalf("commits=%d mail=%d", h.db.commits.Load(), len(h.mail.Messages()))
 		}
-		logged := h.logs.String()
+		logged := awaitLog(t, h, "stage="+fixtureMailStageRender)
 		assertNoSecrets(t, logged, secrets)
-		if !strings.Contains(logged, "stage="+fixtureMailStageRender) || !strings.Contains(logged, application.MaskEmail(fixtureLoginEmail)) {
-			t.Fatalf("log %q, want stage %s and the masked recipient", logged, fixtureMailStageRender)
+		if !strings.Contains(logged, application.MaskEmail(fixtureLoginEmail)) {
+			t.Fatalf("log %q, want the masked recipient", logged)
+		}
+		if len(h.mail.Messages()) != 0 {
+			t.Fatal("a failed render sent mail")
 		}
 	})
+}
+
+func TestRequestPasswordReset_DoesNotWaitForTheMailer(t *testing.T) {
+	t.Parallel()
+
+	h := newResetHarness(t)
+	h.db.addUser(mustVerifiedUser(t, fakeUserID, fixtureLoginEmail))
+	releaseCh := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(releaseCh) }) }
+	t.Cleanup(release)
+	gate := &commitGate{db: h.db, inner: &holdingMailer{release: releaseCh, inner: h.mail}}
+	uc := h.useCase(t, gate, mailer.PasswordResetMessage, h.tokens)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := uc.Execute(ctx, application.RequestPasswordResetInput{Email: fixtureLoginEmail})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+	case <-time.After(fixtureAsyncWait):
+		t.Fatal("Execute waited for the mailer")
+	}
+	if h.db.commits.Load() != 1 {
+		t.Fatal("the token was not committed before the response")
+	}
+	cancel()
+	release()
+	msg := awaitResetMail(t, h, fixtureResetTokenPrefix+"1")
+	if msg.To != fixtureLoginEmail || gate.early.Load() {
+		t.Fatalf("mail = %+v early=%v", msg, gate.early.Load())
+	}
 }
 
 func TestRequestPasswordReset_DoesNotMailWhenNothingIsCommitted(t *testing.T) {
@@ -267,9 +318,9 @@ func TestRequestPasswordReset_NormalizesEmail(t *testing.T) {
 	if _, err := h.uc.Execute(t.Context(), application.RequestPasswordResetInput{Email: padded}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	messages := h.mail.Messages()
-	if len(messages) != 1 || messages[0].To != fixtureLoginEmail || strings.Contains(messages[0].Text, padded) {
-		t.Fatalf("mail = %+v, want the stored address and not the raw input", messages)
+	msg := awaitResetMail(t, h, fixtureResetTokenPrefix+"1")
+	if msg.To != fixtureLoginEmail || strings.Contains(msg.Text, padded) {
+		t.Fatalf("mail = %+v, want the stored address and not the raw input", msg)
 	}
 }
 
@@ -295,13 +346,10 @@ func TestRequestPasswordReset_EscapesTheTokenOnce(t *testing.T) {
 	if _, err := uc.Execute(t.Context(), application.RequestPasswordResetInput{Email: fixtureLoginEmail}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	messages := h.mail.Messages()
-	if len(messages) != 1 {
-		t.Fatalf("messages = %d, log %q", len(messages), h.logs.String())
-	}
+	msg := awaitResetMail(t, h, url.PathEscape(fixtureResetTokenWithSlash))
 	escaped := url.PathEscape(fixtureResetTokenWithSlash)
-	if !strings.Contains(messages[0].Text, escaped) || strings.Contains(messages[0].Text, "%252F") {
-		t.Fatalf("body = %s", messages[0].Text)
+	if !strings.Contains(msg.Text, escaped) || strings.Contains(msg.Text, "%252F") {
+		t.Fatalf("body = %s", msg.Text)
 	}
 	if strings.Contains(h.logs.String(), fixtureResetTokenWithSlash) || strings.Contains(h.logs.String(), escaped) {
 		t.Fatalf("log contains the token: %s", h.logs.String())
@@ -367,11 +415,7 @@ func assertIssuedReset(t *testing.T, h *resetHarness, plaintext string) {
 		stored.UserID != fakeUserID || !stored.ExpiresAt.Equal(sessionNow.Add(time.Hour)) {
 		t.Fatalf("stored token = %+v", stored)
 	}
-	messages := h.mail.Messages()
-	if len(messages) == 0 {
-		t.Fatal("no reset mail")
-	}
-	msg := messages[len(messages)-1]
+	msg := awaitResetMail(t, h, plaintext)
 	wantURL := fixtureResetURLBase + "/" + plaintext
 	if msg.To != fixtureLoginEmail || !strings.Contains(msg.Text, plaintext) || !strings.Contains(msg.Text, wantURL) {
 		t.Fatalf("mail = %+v", msg)
@@ -382,6 +426,63 @@ func assertIssuedReset(t *testing.T, h *resetHarness, plaintext string) {
 	if strings.Contains(msg.Text, hash) {
 		t.Fatal("mail carries the token hash")
 	}
+}
+
+func refusedHarnessDummy(t *testing.T) string {
+	t.Helper()
+	h := newResetHarness(t)
+	if _, err := h.uc.Execute(t.Context(), application.RequestPasswordResetInput{Email: fixtureUnknownEmail}); err != nil {
+		t.Fatalf("reference: %v", err)
+	}
+	if h.hasher.verifies.Load() != 1 || len(h.hasher.seenHashes) != 1 {
+		t.Fatalf("reference verifies=%d seen=%d", h.hasher.verifies.Load(), len(h.hasher.seenHashes))
+	}
+	return h.hasher.seenHashes[0]
+}
+
+func awaitResetMail(t *testing.T, h *resetHarness, plaintext string) application.Message {
+	t.Helper()
+	deadline := time.Now().Add(fixtureAsyncWait)
+	for {
+		for _, msg := range h.mail.Messages() {
+			if strings.Contains(msg.Text, plaintext) {
+				return msg
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reset mail did not arrive; log %q", h.logs.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func awaitLog(t *testing.T, h *resetHarness, fragment string) string {
+	t.Helper()
+	deadline := time.Now().Add(fixtureAsyncWait)
+	for {
+		logged := h.logs.String()
+		if strings.Contains(logged, fragment) {
+			return logged
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("log %q, want %s", logged, fragment)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+type holdingMailer struct {
+	release <-chan struct{}
+	inner   application.Mailer
+}
+
+func (m *holdingMailer) Send(ctx context.Context, msg application.Message) error {
+	select {
+	case <-m.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return m.inner.Send(ctx, msg)
 }
 
 func assertRetired(t *testing.T, db *resetDB, hash string, usedAt *time.Time) {

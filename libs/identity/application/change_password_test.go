@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,6 +16,7 @@ func TestChangePassword_UpdatesHashAndRevokesEveryFamily(t *testing.T) {
 	t.Parallel()
 
 	h := newChangeHarness(t)
+	seedPasswordChangeTokens(t, h.db)
 	if err := h.uc.Execute(t.Context(), h.input(fakePassword, fixtureNewPassword)); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -31,6 +33,10 @@ func TestChangePassword_UpdatesHashAndRevokesEveryFamily(t *testing.T) {
 	}
 	assertFamiliesRevoked(t, h.db, fakeUserID, sessionNow)
 	assertFamiliesOpen(t, h.db, fixtureOtherUserID)
+	assertCredentialUsed(t, h.db, fixtureOutstandingResetToken, sessionNow)
+	assertCredentialUsed(t, h.db, fixtureSpentResetToken, fixtureSpentAt)
+	assertCredentialUnused(t, h.db, fixtureSetupPlaintext)
+	assertCredentialUnused(t, h.db, fixtureOtherResetToken)
 	if other := h.db.mustUser(t, fixtureOtherUserID); other.PasswordHash != phcDigest(fakePassword) {
 		t.Fatal("another user's password changed")
 	}
@@ -121,6 +127,31 @@ func TestChangePassword_RejectsWithoutWriting(t *testing.T) {
 	}
 }
 
+func TestChangePassword_DoesNotApplyAStaleHash(t *testing.T) {
+	t.Parallel()
+
+	h := newChangeHarness(t)
+	seedPasswordChangeTokens(t, h.db)
+	h.db.divergedUser = fakeUserID
+	h.db.divergedHash = fixtureDivergedPasswordHash
+	err := h.uc.Execute(t.Context(), h.input(fakePassword, fixtureNewPassword))
+	if !errors.Is(err, domain.ErrInvalidCredentials) || errors.Is(err, application.ErrPasswordNotCurrent) {
+		t.Fatalf("err = %v, want ErrInvalidCredentials and not the store sentinel", err)
+	}
+	assertNoSecrets(t, err.Error(), []string{fakePassword, fixtureNewPassword, fixtureDivergedPasswordHash, phcDigest(fakePassword)})
+	if h.db.commits.Load() != 0 || h.hasher.verifies.Load() != 1 {
+		t.Fatalf("commits=%d verifies=%d", h.db.commits.Load(), h.hasher.verifies.Load())
+	}
+	if h.db.mustUser(t, fakeUserID).PasswordHash != phcDigest(fakePassword) {
+		t.Fatal("a stale hash was replaced")
+	}
+	assertFamiliesOpen(t, h.db, fakeUserID)
+	assertCredentialUnused(t, h.db, fixtureOutstandingResetToken)
+	assertCredentialUnused(t, h.db, fixtureSetupPlaintext)
+	assertCredentialUnused(t, h.db, fixtureOtherResetToken)
+	assertCredentialUsed(t, h.db, fixtureSpentResetToken, fixtureSpentAt)
+}
+
 func TestChangePassword_RollsBackTogether(t *testing.T) {
 	t.Parallel()
 
@@ -149,6 +180,22 @@ func TestChangePassword_RollsBackTogether(t *testing.T) {
 			t.Fatal("revoke failure kept the new password")
 		}
 		assertFamiliesOpen(t, h.db, fakeUserID)
+	})
+
+	t.Run("retire failure", func(t *testing.T) {
+		t.Parallel()
+		h := newChangeHarness(t)
+		seedPasswordChangeTokens(t, h.db)
+		h.db.failRetire = errStoreBroken
+		err := h.uc.Execute(t.Context(), h.input(fakePassword, fixtureNewPassword))
+		if !errors.Is(err, errStoreBroken) || errors.Is(err, domain.ErrInvalidCredentials) {
+			t.Fatalf("err = %v, want the retire error", err)
+		}
+		if h.db.mustUser(t, fakeUserID).PasswordHash != phcDigest(fakePassword) || h.db.commits.Load() != 0 {
+			t.Fatal("retire failure changed the password")
+		}
+		assertFamiliesOpen(t, h.db, fakeUserID)
+		assertCredentialUnused(t, h.db, fixtureOutstandingResetToken)
 	})
 
 	t.Run("lookup failure", func(t *testing.T) {
@@ -202,4 +249,30 @@ func newChangeHarness(t *testing.T) *changeHarness {
 
 func (h *changeHarness) input(current, next string) application.ChangePasswordInput {
 	return application.ChangePasswordInput{UserID: fakeUserID, CurrentPassword: current, NewPassword: next}
+}
+
+func seedPasswordChangeTokens(t *testing.T, db *credentialDB) {
+	t.Helper()
+	live := sessionNow.Add(time.Hour)
+	spent := fixtureSpentAt
+	db.addToken(t, fakeUserID, domain.UserTokenPasswordReset, fixtureOutstandingResetToken, live, nil)
+	db.addToken(t, fakeUserID, domain.UserTokenPasswordReset, fixtureSpentResetToken, live, &spent)
+	db.addToken(t, fakeUserID, domain.UserTokenPasswordSetup, fixtureSetupPlaintext, live, nil)
+	db.addToken(t, fixtureOtherUserID, domain.UserTokenPasswordReset, fixtureOtherResetToken, live, nil)
+}
+
+func assertCredentialUsed(t *testing.T, db *credentialDB, plaintext string, used time.Time) {
+	t.Helper()
+	tok, ok := db.tokenByPlaintext(plaintext)
+	if !ok || tok.UsedAt == nil || !tok.UsedAt.Equal(used) {
+		t.Fatalf("token %s used at %v, want %s", plaintext, tok.UsedAt, used)
+	}
+}
+
+func assertCredentialUnused(t *testing.T, db *credentialDB, plaintext string) {
+	t.Helper()
+	tok, ok := db.tokenByPlaintext(plaintext)
+	if !ok || tok.UsedAt != nil {
+		t.Fatalf("token %s = %+v, want it unused", plaintext, tok)
+	}
 }

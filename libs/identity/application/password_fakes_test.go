@@ -203,16 +203,19 @@ func (s *resetTokenSnap) Create(_ context.Context, token domain.UserToken) error
 // token claim, the password write and the refresh revocation share one copy
 // and land only when the callback returns nil.
 type credentialDB struct {
-	mu         sync.Mutex
-	users      map[uuid.UUID]domain.User
-	tokens     map[uuid.UUID]domain.UserToken
-	refresh    map[uuid.UUID]domain.RefreshToken
-	commits    atomic.Int32
-	failGet    error
-	failClaim  error
-	failSave   error
-	failRevoke error
-	claims     []domain.UserTokenPurpose
+	mu           sync.Mutex
+	users        map[uuid.UUID]domain.User
+	tokens       map[uuid.UUID]domain.UserToken
+	refresh      map[uuid.UUID]domain.RefreshToken
+	commits      atomic.Int32
+	failGet      error
+	failClaim    error
+	failSave     error
+	failRetire   error
+	failRevoke   error
+	claims       []domain.UserTokenPurpose
+	divergedUser uuid.UUID
+	divergedHash string
 }
 
 func newCredentialDB() *credentialDB {
@@ -278,13 +281,21 @@ func (db *credentialDB) InCredentialTx(ctx context.Context, fn func(context.Cont
 		refresh:    maps.Clone(db.refresh),
 		failClaim:  db.failClaim,
 		failSave:   db.failSave,
+		failRetire: db.failRetire,
 		failRevoke: db.failRevoke,
 	}
+	if db.divergedUser != uuid.Nil {
+		if u, ok := snap.users[db.divergedUser]; ok {
+			u.PasswordHash = db.divergedHash
+			snap.users[db.divergedUser] = u
+		}
+	}
 	err := fn(ctx, application.CredentialTx{
-		Tx:            db,
-		Tokens:        snap,
-		Users:         snap,
-		RefreshTokens: snap,
+		Tx:             db,
+		Tokens:         snap,
+		Users:          snap,
+		RefreshTokens:  snap,
+		PasswordResets: snap,
 	})
 	if err != nil {
 		return fmt.Errorf("credential transaction: %w", err)
@@ -334,6 +345,7 @@ type credentialSnap struct {
 	refresh    map[uuid.UUID]domain.RefreshToken
 	failClaim  error
 	failSave   error
+	failRetire error
 	failRevoke error
 }
 
@@ -358,6 +370,42 @@ func (s *credentialSnap) Claim(_ context.Context, tx application.Tx, purpose dom
 		return tok, nil
 	}
 	return domain.UserToken{}, domain.ErrInvalidCredentials
+}
+
+func (s *credentialSnap) ReplacePassword(_ context.Context, tx application.Tx, userID uuid.UUID, currentHash, newHash string, changedAt time.Time) error {
+	if tx != s.db {
+		return application.ErrCredentialTxRequired
+	}
+	if s.failSave != nil {
+		return s.failSave
+	}
+	u, ok := s.users[userID]
+	if !ok || u.PasswordHash != currentHash || u.Status != domain.UserActive {
+		return application.ErrPasswordNotCurrent
+	}
+	if err := u.ChangePassword(newHash, changedAt); err != nil {
+		return err
+	}
+	s.users[userID] = u
+	return nil
+}
+
+func (s *credentialSnap) RetireUnusedPasswordResets(_ context.Context, userID uuid.UUID, now time.Time) error {
+	if s.failRetire != nil {
+		return s.failRetire
+	}
+	if now.IsZero() {
+		return fmt.Errorf("%w: now required", domain.ErrValidation)
+	}
+	for id, tok := range s.tokens {
+		if tok.UserID != userID || tok.Purpose != domain.UserTokenPasswordReset || tok.UsedAt != nil {
+			continue
+		}
+		used := now
+		tok.UsedAt = &used
+		s.tokens[id] = tok
+	}
+	return nil
 }
 
 func (s *credentialSnap) SavePassword(_ context.Context, tx application.Tx, userID uuid.UUID, passwordHash string, changedAt time.Time) error {
@@ -427,7 +475,7 @@ type resetHarness struct {
 	gate   *commitGate
 	hasher *phcHasher
 	tokens *resetTokens
-	logs   *bytes.Buffer
+	logs   *safeLog
 }
 
 func newResetHarness(t *testing.T) *resetHarness {
@@ -440,7 +488,7 @@ func newResetHarness(t *testing.T) *resetHarness {
 		gate:   &commitGate{db: db, inner: mail},
 		hasher: &phcHasher{},
 		tokens: &resetTokens{},
-		logs:   &bytes.Buffer{},
+		logs:   &safeLog{},
 	}
 	h.uc = h.useCase(t, h.gate, mailer.PasswordResetMessage, h.tokens)
 	return h
@@ -503,4 +551,29 @@ var (
 	_ application.UserCredentialStore       = (*credentialSnap)(nil)
 	_ application.RefreshTokenFamilyRevoker = (*credentialSnap)(nil)
 	_ application.UserByID                  = (*credentialDB)(nil)
+	_ application.PasswordResetRetirer      = (*credentialSnap)(nil)
 )
+
+// safeLog is a writer the reset mail goroutine and the test can share.
+type safeLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *safeLog) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *safeLog) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func (s *safeLog) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Len()
+}

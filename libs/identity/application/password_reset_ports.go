@@ -36,17 +36,26 @@ type UserByID interface {
 	GetByID(ctx context.Context, id uuid.UUID) (domain.User, error)
 }
 
-// PasswordResetTokenStore issues password_reset tokens inside one transaction.
-// The plaintext token never reaches it.
-type PasswordResetTokenStore interface {
+// PasswordResetRetirer marks unused password_reset tokens used inside the
+// caller's transaction. A token of another purpose stays unused.
+type PasswordResetRetirer interface {
 	// RetireUnusedPasswordResets sets used_at to now on every unused
 	// password_reset token of the user. A token of another purpose, including
 	// password_setup and email_verification, is left unused. An already used
 	// password_reset token keeps the used_at it already has. now is truncated
 	// by the store to microseconds. A zero now answers domain.ErrValidation
 	// and writes nothing. The store must be the one bound to the open
-	// password-reset transaction; on a pool the statement would commit alone.
+	// transaction; on a pool the statement would commit alone. The store takes
+	// a transaction-scoped advisory lock on the user before the update, and
+	// holds it until the transaction ends, so a second reset of that user
+	// cannot insert another unused password_reset token.
 	RetireUnusedPasswordResets(ctx context.Context, userID uuid.UUID, now time.Time) error
+}
+
+// PasswordResetTokenStore issues password_reset tokens inside one transaction.
+// The plaintext token never reaches it.
+type PasswordResetTokenStore interface {
+	PasswordResetRetirer
 	// Create inserts the token. The caller built it with domain.NewUserToken.
 	Create(ctx context.Context, token domain.UserToken) error
 }

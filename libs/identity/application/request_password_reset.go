@@ -124,12 +124,14 @@ func requirePasswordResetDeps(deps RequestPasswordResetDeps) error {
 }
 
 // Execute returns the same success result for an unknown address, a disabled
-// user and an unverified user, after the one Argon2id verification login runs
-// when it issues nothing. An active user with a verified email gets one new
+// user and an unverified user. Every path that returns that result does the
+// one Argon2id verification login runs when it issues nothing, including the
+// path that stores a token. An active user with a verified email gets one new
 // password_reset token. In that same transaction every other unused
 // password_reset token of the user is marked used; tokens of any other
-// purpose are left untouched. The mail is sent only after commit. A mail
-// failure is logged with MaskEmail and still returns success.
+// purpose are left untouched. The mail starts only after commit and does not
+// block the result. A mail failure is logged with MaskEmail and still returns
+// success.
 func (uc *RequestPasswordResetUseCase) Execute(ctx context.Context, in RequestPasswordResetInput) (PasswordResetRequestResult, error) {
 	email, err := domain.CanonicalEmail(in.Email)
 	if err != nil {
@@ -139,8 +141,11 @@ func (uc *RequestPasswordResetUseCase) Execute(ctx context.Context, in RequestPa
 	if err != nil && !errors.Is(err, domain.ErrUserNotFound) {
 		return PasswordResetRequestResult{}, fmt.Errorf("load user: %w", err)
 	}
+	if parityErr := uc.spendTimingParity(); parityErr != nil {
+		return PasswordResetRequestResult{}, parityErr
+	}
 	if err != nil || !passwordResetAllowed(user) {
-		return uc.notIssued()
+		return PasswordResetRequestResult{}, nil
 	}
 	raw, expiresAt, err := uc.issue(ctx, user, uc.clock.Now())
 	if err != nil {
@@ -157,14 +162,16 @@ func passwordResetAllowed(user domain.User) bool {
 	return user.Status == domain.UserActive && user.EmailVerifiedAt != nil
 }
 
-// notIssued does the Argon2id verification login runs when it issues no
-// session, then returns the only success result. The boolean is discarded:
-// the work is what hides the timing, and the result does not depend on it.
-func (uc *RequestPasswordResetUseCase) notIssued() (PasswordResetRequestResult, error) {
+// spendTimingParity does the Argon2id verification login runs when it issues
+// no session. Every success path calls it once, so an account that receives a
+// token does the same password work as an unknown address. The boolean is
+// discarded: the work is what hides the timing, and the result does not
+// depend on it.
+func (uc *RequestPasswordResetUseCase) spendTimingParity() error {
 	if _, err := uc.hasher.Verify(timingParitySecret, uc.dummyHash); err != nil {
-		return PasswordResetRequestResult{}, fmt.Errorf("verify password: %w", err)
+		return fmt.Errorf("verify password: %w", err)
 	}
-	return PasswordResetRequestResult{}, nil
+	return nil
 }
 
 // issue stores one password_reset token and retires the user's other unused
@@ -202,10 +209,17 @@ func (uc *RequestPasswordResetUseCase) issue(ctx context.Context, user domain.Us
 	return raw, expiresAt, nil
 }
 
-// deliver runs only after commit. Any failure is logged with the masked
+// deliver starts the mail after commit and returns without waiting for it.
+// The send keeps going if the caller cancels ctx, which is what a handler
+// does when it writes the response. Any failure is logged with the masked
 // address and swallowed: the token is already stored. The recipient is the
 // address on the user row. token is the plaintext from this call only.
 func (uc *RequestPasswordResetUseCase) deliver(ctx context.Context, to, token string, expiresAt time.Time) {
+	ctx = context.WithoutCancel(ctx)
+	go uc.sendResetMail(ctx, to, token, expiresAt)
+}
+
+func (uc *RequestPasswordResetUseCase) sendResetMail(ctx context.Context, to, token string, expiresAt time.Time) {
 	resetURL, err := passwordResetURL(uc.resetURLBase, token)
 	if err != nil {
 		uc.logMailFailure(ctx, mailStageResetURL, to)
