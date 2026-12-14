@@ -51,8 +51,8 @@ Merchants and API keys are managed with `irisctl`, not over HTTP (`POST /v1/merc
 
 ```bash
 make irisctl ARGS="create-merchant --legal-name <name> --document <14 digits> --contact-email <email>"
-make irisctl ARGS="issue-api-key --merchant-id <uuid> [--scopes a,b]"
-make irisctl ARGS="revoke-api-key --id <uuid>"
+make irisctl ARGS="issue-api-key --merchant-id <uuid> [--kind restricted --scopes a,b]"
+make irisctl ARGS="revoke-api-key --merchant-id <uuid> --id <uuid>"
 ```
 
 Each command prints one JSON object on stdout. `issue-api-key` is the only one that prints a secret (field `secret`, the bearer token); it appears once and is not stored. A repeated document fails with `document already exists`. `irisctl` connects as `iris_app` through `IRIS_APP_DATABASE_URL` (default: local Compose Postgres) and expects `make migrate` to have run at least once.

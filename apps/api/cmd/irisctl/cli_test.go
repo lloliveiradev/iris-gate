@@ -59,6 +59,7 @@ func (f *fakeIssuer) Execute(_ context.Context, in identityapp.IssueAPIKeyInput)
 		APIKey: domain.APIKey{
 			ID:         uuid.MustParse(testKeyID),
 			MerchantID: in.MerchantID,
+			Kind:       in.Kind,
 			Prefix:     "pfx123",
 			Scopes:     in.Scopes,
 		},
@@ -165,7 +166,7 @@ func TestIssueAPIKey_PrintsSecretExactlyOnceAndNothingElseSecret(t *testing.T) {
 	t.Parallel()
 	r := newRig()
 
-	code := r.run("issue-api-key", "--merchant-id", testMerchantID, "--scopes", "payments:read, payments:write,")
+	code := r.run("issue-api-key", "--merchant-id", testMerchantID, "--kind", "restricted", "--scopes", "payments:read, payments:write,")
 	if code != exitOK {
 		t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
 	}
@@ -178,6 +179,9 @@ func TestIssueAPIKey_PrintsSecretExactlyOnceAndNothingElseSecret(t *testing.T) {
 	if r.stderr.Len() != 0 {
 		t.Fatalf("stderr should be empty on success, got %q", r.stderr)
 	}
+	if r.issuer.got.Kind != domain.APIKeyRestricted {
+		t.Fatalf("kind = %q, want %q", r.issuer.got.Kind, domain.APIKeyRestricted)
+	}
 	if got := strings.Join(r.issuer.got.Scopes, "|"); got != "payments:read|payments:write" {
 		t.Fatalf("scopes = %q", got)
 	}
@@ -188,20 +192,54 @@ func TestIssueAPIKey_PrintsSecretExactlyOnceAndNothingElseSecret(t *testing.T) {
 	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
 		t.Fatalf("stdout is not JSON: %q", r.stdout)
 	}
-	if out.Secret != testSecret || out.Prefix != "pfx123" || out.ID != testKeyID {
+	if out.Secret != testSecret || out.Prefix != "pfx123" || out.ID != testKeyID || out.Kind != string(domain.APIKeyRestricted) {
 		t.Fatalf("output = %+v", out)
 	}
 }
 
-func TestIssueAPIKey_NoScopesMeansEmptyList(t *testing.T) {
+func TestIssueAPIKey_NoKindAndNoScopesDefaultsToSecret(t *testing.T) {
 	t.Parallel()
 	r := newRig()
 
 	if code := r.run("issue-api-key", "--merchant-id", testMerchantID); code != exitOK {
 		t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
 	}
+	if r.issuer.got.Kind != domain.APIKeySecret {
+		t.Fatalf("kind = %q, want %q", r.issuer.got.Kind, domain.APIKeySecret)
+	}
 	if r.issuer.got.Scopes == nil || len(r.issuer.got.Scopes) != 0 {
 		t.Fatalf("scopes = %#v, want empty non-nil", r.issuer.got.Scopes)
+	}
+	var out issuedKeyOutput
+	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
+		t.Fatalf("stdout is not JSON: %q", r.stdout)
+	}
+	if out.Kind != string(domain.APIKeySecret) {
+		t.Fatalf("output kind = %q, want %q", out.Kind, domain.APIKeySecret)
+	}
+}
+
+func TestIssueAPIKey_ExplicitKindsWithoutScopes(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []domain.APIKeyKind{domain.APIKeySecret, domain.APIKeyRestricted, domain.APIKeyPublishable} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			r := newRig()
+			if code := r.run("issue-api-key", "--merchant-id", testMerchantID, "--kind", string(kind)); code != exitOK {
+				t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
+			}
+			if r.issuer.got.Kind != kind {
+				t.Fatalf("kind = %q, want %q", r.issuer.got.Kind, kind)
+			}
+			var out issuedKeyOutput
+			if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
+				t.Fatalf("stdout is not JSON: %q", r.stdout)
+			}
+			if out.Kind != string(kind) {
+				t.Fatalf("output kind = %q, want %q", out.Kind, kind)
+			}
+		})
 	}
 }
 
@@ -239,6 +277,10 @@ func TestUsageErrors_ExitTwoAndRunNoUseCase(t *testing.T) {
 		"create stray argument":       {"create-merchant", "--legal-name", "A", "--document", "1", "--contact-email", "e", "extra"},
 		"issue missing merchant":      {"issue-api-key"},
 		"issue malformed merchant":    {"issue-api-key", "--merchant-id", "not-a-uuid"},
+		"issue scopes without kind":   {"issue-api-key", "--merchant-id", testMerchantID, "--scopes", "payments.read"},
+		"issue secret with scopes":    {"issue-api-key", "--merchant-id", testMerchantID, "--kind", "secret", "--scopes", "payments.read"},
+		"issue publishable scopes":    {"issue-api-key", "--merchant-id", testMerchantID, "--kind", "publishable", "--scopes", "payments.read"},
+		"issue unknown kind":          {"issue-api-key", "--merchant-id", testMerchantID, "--kind", "admin"},
 		"revoke missing merchant":     {"revoke-api-key", "--id", testKeyID},
 		"revoke malformed merchant":   {"revoke-api-key", "--merchant-id", "not-a-uuid", "--id", testKeyID},
 		"revoke missing id":           {"revoke-api-key", "--merchant-id", testMerchantID},

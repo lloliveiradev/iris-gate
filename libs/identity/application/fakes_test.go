@@ -104,11 +104,11 @@ func (r *fakeAPIKeyRepo) GetByPrefix(_ context.Context, prefix string) (domain.A
 	return r.byID[id], nil
 }
 
-func (r *fakeAPIKeyRepo) Revoke(_ context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error) {
+func (r *fakeAPIKeyRepo) Revoke(_ context.Context, merchantID, id uuid.UUID, at time.Time) (domain.APIKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k, ok := r.byID[id]
-	if !ok {
+	if !ok || k.MerchantID != merchantID {
 		return domain.APIKey{}, domain.ErrAPIKeyNotFound
 	}
 	revoked, _ := k.Revoke(at)

@@ -630,6 +630,9 @@ func TestIntegration_APIKeys_ScopedToMerchant(t *testing.T) {
 	requireEqual(t, "key of B by prefix", gotByPrefix, keyB)
 
 	revokedAt := now.Add(time.Minute)
+	_, err = keys.Revoke(ctx, merchantA.ID, keyB.ID, revokedAt)
+	requireErrorIs(t, "direct repo revoke key of B under A", err, domain.ErrAPIKeyNotFound)
+
 	revokeUC := application.NewRevokeAPIKeyUseCase(keys, integrationFixedClock{now: revokedAt})
 	_, err = revokeUC.Execute(ctx, merchantA.ID, keyB.ID)
 	requireErrorIs(t, "revoke key of B under A", err, domain.ErrAPIKeyNotFound)
@@ -650,7 +653,7 @@ func TestIntegration_APIKeys_ScopedToMerchant(t *testing.T) {
 		t.Fatalf("revoked key A = %+v, want revoked at %v", revokedA, revokedAt)
 	}
 
-	repeatA, err := keys.Revoke(ctx, keyA.ID, revokedAt.Add(time.Hour))
+	repeatA, err := keys.Revoke(ctx, merchantA.ID, keyA.ID, revokedAt.Add(time.Hour))
 	if err != nil {
 		t.Fatalf("repeat revoke key A: %v", err)
 	}

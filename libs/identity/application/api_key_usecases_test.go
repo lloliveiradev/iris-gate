@@ -53,9 +53,9 @@ func (r *spyAPIKeyRepo) GetByID(ctx context.Context, merchantID, id uuid.UUID) (
 	return r.fakeAPIKeyRepo.GetByID(ctx, merchantID, id)
 }
 
-func (r *spyAPIKeyRepo) Revoke(ctx context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error) {
+func (r *spyAPIKeyRepo) Revoke(ctx context.Context, merchantID, id uuid.UUID, at time.Time) (domain.APIKey, error) {
 	r.revokeCalls++
-	return r.fakeAPIKeyRepo.Revoke(ctx, id, at)
+	return r.fakeAPIKeyRepo.Revoke(ctx, merchantID, id, at)
 }
 
 // mismatchedOwnerKeyRepo simulates a buggy repository that ignores merchantID
@@ -70,10 +70,17 @@ func (r *mismatchedOwnerKeyRepo) GetByID(context.Context, uuid.UUID, uuid.UUID) 
 	return r.returned, nil
 }
 
-func (r *mismatchedOwnerKeyRepo) Revoke(context.Context, uuid.UUID, time.Time) (domain.APIKey, error) {
+func (r *mismatchedOwnerKeyRepo) Revoke(context.Context, uuid.UUID, uuid.UUID, time.Time) (domain.APIKey, error) {
 	r.revokeCalls++
 	return domain.APIKey{}, errors.New("unexpected revoke call")
 }
+
+// emptyHasher simulates a broken Hasher that returns an empty hash without
+// error, so tests can prove IssueAPIKeyUseCase checks the kind/hash invariant
+// before persisting.
+type emptyHasher struct{ fakeHasher }
+
+func (emptyHasher) Hash(string) (string, error) { return "", nil }
 
 // mutableClock lets a test advance time between calls.
 type mutableClock struct{ now time.Time }
@@ -112,11 +119,11 @@ func TestFakeAPIKeyRepo_GetByID_ScopedToMerchant(t *testing.T) {
 	merchantA, merchantB := seedTwoMerchants(t, h)
 	issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, h.hasher, h.secrets, h.clock, h.ids)
 
-	keyA, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantA.ID})
+	keyA, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantA.ID, Kind: domain.APIKeySecret})
 	if err != nil {
 		t.Fatalf("issue key A: %v", err)
 	}
-	keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantB.ID})
+	keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantB.ID, Kind: domain.APIKeySecret})
 	if err != nil {
 		t.Fatalf("issue key B: %v", err)
 	}
@@ -143,6 +150,16 @@ func TestFakeAPIKeyRepo_GetByID_ScopedToMerchant(t *testing.T) {
 				t.Fatalf("GetByID err = %v, want ErrAPIKeyNotFound", err)
 			}
 		})
+	}
+
+	// Revoke is also scoped by merchant: another merchant's id returns
+	// ErrAPIKeyNotFound and leaves the key active.
+	if _, err := h.keys.Revoke(ctx, merchantA.ID, keyB.APIKey.ID, h.clock.t.Add(time.Minute)); !errors.Is(err, domain.ErrAPIKeyNotFound) {
+		t.Fatalf("cross-merchant Revoke err = %v, want ErrAPIKeyNotFound", err)
+	}
+	stillB, err := h.keys.GetByID(ctx, merchantB.ID, keyB.APIKey.ID)
+	if err != nil || stillB.Status != domain.APIKeyActive {
+		t.Fatalf("key B after cross-merchant Revoke = %+v, err=%v; want active", stillB, err)
 	}
 
 	// GetByPrefix stays pre-merchant so authentication can look up any key.
@@ -226,12 +243,6 @@ func TestIssueAPIKey_SecretAndRestrictedHashSecret(t *testing.T) {
 		scopes    []string
 		wantPerms []domain.Permission
 	}{
-		"default kind is secret": {
-			inputKind: "",
-			wantKind:  domain.APIKeySecret,
-			scheme:    domain.TokenScheme,
-			wantPerms: domain.SecretKeyPermissions(),
-		},
 		"explicit secret": {
 			inputKind: domain.APIKeySecret,
 			wantKind:  domain.APIKeySecret,
@@ -315,23 +326,64 @@ func TestIssueAPIKey_SecretAndRestrictedHashSecret(t *testing.T) {
 	}
 }
 
-func TestIssueAPIKey_RejectsUnknownKind(t *testing.T) {
+func TestIssueAPIKey_RejectsInvalidKindOrScopes(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	h := newHarness(t)
-	merchantA, _ := seedTwoMerchants(t, h)
-	spy := &spyHasher{}
-	issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
 
-	_, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
-		MerchantID: merchantA.ID,
-		Kind:       apiKeyTestUnknownKind,
-	})
-	if !errors.Is(err, domain.ErrValidation) {
-		t.Fatalf("err = %v, want ErrValidation", err)
+	cases := map[string]struct {
+		kind   domain.APIKeyKind
+		scopes []string
+	}{
+		"empty kind":         {kind: ""},
+		"unknown kind":       {kind: apiKeyTestUnknownKind},
+		"secret with scopes": {kind: domain.APIKeySecret, scopes: []string{string(domain.PermPaymentsRead)}},
 	}
-	if spy.hashCalls != 0 {
-		t.Fatalf("hasher.Hash called %d times on invalid kind, want 0", spy.hashCalls)
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			h := newHarness(t)
+			merchantA, _ := seedTwoMerchants(t, h)
+			spy := &spyHasher{}
+			issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
+
+			_, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
+				MerchantID: merchantA.ID,
+				Kind:       tc.kind,
+				Scopes:     tc.scopes,
+			})
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			if spy.hashCalls != 0 {
+				t.Fatalf("hasher.Hash called %d times on invalid input, want 0", spy.hashCalls)
+			}
+		})
+	}
+}
+
+func TestIssueAPIKey_RejectsEmptyHashForSecretAndRestricted(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []domain.APIKeyKind{domain.APIKeySecret, domain.APIKeyRestricted} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			h := newHarness(t)
+			merchantA, _ := seedTwoMerchants(t, h)
+			issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, emptyHasher{}, h.secrets, h.clock, h.ids)
+
+			_, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
+				MerchantID: merchantA.ID,
+				Kind:       kind,
+			})
+			if !errors.Is(err, domain.ErrAPIKeyInvalid) {
+				t.Fatalf("err = %v, want ErrAPIKeyInvalid", err)
+			}
+			if _, lookupErr := h.keys.GetByPrefix(ctx, apiKeyTestRawPrefix); !errors.Is(lookupErr, domain.ErrAPIKeyNotFound) {
+				t.Fatalf("key was persisted despite empty hash: err = %v", lookupErr)
+			}
+		})
 	}
 }
 
@@ -349,10 +401,14 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 				keys := &spyAPIKeyRepo{fakeAPIKeyRepo: h.keys}
 				issueUC := application.NewIssueAPIKeyUseCase(h.merchants, keys, h.hasher, h.secrets, h.clock, h.ids)
 
+				var scopes []string
+				if kind == domain.APIKeyRestricted {
+					scopes = []string{string(domain.PermPaymentsRead)}
+				}
 				out, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 					MerchantID: merchantA.ID,
 					Kind:       kind,
-					Scopes:     []string{string(domain.PermPaymentsRead)},
+					Scopes:     scopes,
 				})
 				if err != nil {
 					t.Fatalf("issue: %v", err)
@@ -401,7 +457,7 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 		keys := &spyAPIKeyRepo{fakeAPIKeyRepo: h.keys}
 		issueUC := application.NewIssueAPIKeyUseCase(h.merchants, keys, h.hasher, h.secrets, h.clock, h.ids)
 
-		keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantB.ID})
+		keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantB.ID, Kind: domain.APIKeySecret})
 		if err != nil {
 			t.Fatalf("issue key B: %v", err)
 		}

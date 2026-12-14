@@ -32,12 +32,13 @@ const usageText = `irisctl: operator CLI for merchants and API keys.
 
 Usage:
   irisctl create-merchant --legal-name <name> --document <14 digits> --contact-email <email> [--active]
-  irisctl issue-api-key   --merchant-id <uuid> [--scopes <a,b>]
+  irisctl issue-api-key   --merchant-id <uuid> [--kind secret|restricted|publishable] [--scopes <a,b>]
   irisctl revoke-api-key  --merchant-id <uuid> --id <uuid>
 
 Pass --active on create-merchant for local/dev onboarding so the merchant starts
 active and can call payment routes immediately; without it, new merchants start
-pending.
+pending. For issue-api-key, --kind defaults to secret when --scopes is empty;
+--scopes requires --kind restricted.
 
 Output is one JSON object on stdout. The API key secret is printed once, by
 issue-api-key, and is never stored or logged. Environment: IRIS_APP_DATABASE_URL.
@@ -172,6 +173,7 @@ func (c cli) runCreateMerchant(ctx context.Context, args []string) (any, error) 
 type issuedKeyOutput struct {
 	ID         string   `json:"id"`
 	MerchantID string   `json:"merchant_id"`
+	Kind       string   `json:"kind"`
 	Prefix     string   `json:"prefix"`
 	Scopes     []string `json:"scopes"`
 	Secret     string   `json:"secret"`
@@ -180,7 +182,8 @@ type issuedKeyOutput struct {
 func (c cli) runIssueAPIKey(ctx context.Context, args []string) (any, error) {
 	fs := c.newFlagSet(cmdIssueAPIKey)
 	merchantID := fs.String("merchant-id", "", "merchant UUID (required)")
-	scopes := fs.String("scopes", "", "comma-separated scopes (optional)")
+	kindFlag := fs.String("kind", "", "API key kind: secret, restricted, or publishable (default: secret when --scopes is empty)")
+	scopesFlag := fs.String("scopes", "", "comma-separated scopes (only with --kind restricted)")
 	if err := parse(fs, args); err != nil {
 		return nil, err
 	}
@@ -188,10 +191,16 @@ func (c cli) runIssueAPIKey(ctx context.Context, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	scopes := splitScopes(*scopesFlag)
+	kind, err := resolveIssueKeyKind(*kindFlag, scopes)
+	if err != nil {
+		return nil, err
+	}
 
 	issued, err := c.issueAPIKey.Execute(ctx, identityapp.IssueAPIKeyInput{
 		MerchantID: id,
-		Scopes:     splitScopes(*scopes),
+		Kind:       kind,
+		Scopes:     scopes,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("issue api key: %w", err)
@@ -199,10 +208,31 @@ func (c cli) runIssueAPIKey(ctx context.Context, args []string) (any, error) {
 	return issuedKeyOutput{
 		ID:         issued.APIKey.ID.String(),
 		MerchantID: issued.APIKey.MerchantID.String(),
+		Kind:       string(issued.APIKey.Kind),
 		Prefix:     issued.APIKey.Prefix,
 		Scopes:     issued.APIKey.Scopes,
 		Secret:     issued.Token,
 	}, nil
+}
+
+func resolveIssueKeyKind(rawKind string, scopes []string) (domain.APIKeyKind, error) {
+	if rawKind == "" {
+		if len(scopes) > 0 {
+			return "", usageError{msg: "--scopes requires --kind restricted"}
+		}
+		return domain.APIKeySecret, nil
+	}
+	switch kind := domain.APIKeyKind(rawKind); kind {
+	case domain.APIKeySecret, domain.APIKeyPublishable:
+		if len(scopes) > 0 {
+			return "", usageError{msg: fmt.Sprintf("--scopes cannot be used with --kind %s; use --kind restricted", kind)}
+		}
+		return kind, nil
+	case domain.APIKeyRestricted:
+		return kind, nil
+	default:
+		return "", usageError{msg: fmt.Sprintf("unknown --kind %q: must be secret, restricted, or publishable", rawKind)}
+	}
 }
 
 type revokedKeyOutput struct {

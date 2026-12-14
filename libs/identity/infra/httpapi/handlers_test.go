@@ -107,11 +107,11 @@ func (r *fakeAPIKeyRepo) GetByPrefix(_ context.Context, p string) (domain.APIKey
 	return r.byID[id], nil
 }
 
-func (r *fakeAPIKeyRepo) Revoke(_ context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error) {
+func (r *fakeAPIKeyRepo) Revoke(_ context.Context, merchantID, id uuid.UUID, at time.Time) (domain.APIKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k, ok := r.byID[id]
-	if !ok {
+	if !ok || k.MerchantID != merchantID {
 		return domain.APIKey{}, domain.ErrAPIKeyNotFound
 	}
 	revoked, _ := k.Revoke(at)
@@ -209,7 +209,10 @@ func newRig(t *testing.T) (*rig, application.IssueAPIKeyOutput) {
 	if err != nil {
 		t.Fatalf("seed merchant: %v", err)
 	}
-	out, err := issueAPIKey.Execute(context.Background(), application.IssueAPIKeyInput{MerchantID: m.ID})
+	out, err := issueAPIKey.Execute(context.Background(), application.IssueAPIKeyInput{
+		MerchantID: m.ID,
+		Kind:       domain.APIKeySecret,
+	})
 	if err != nil {
 		t.Fatalf("seed api key: %v", err)
 	}
@@ -271,7 +274,7 @@ func TestAuth_RevokedKey_Returns403(t *testing.T) {
 	r, issued := newRig(t)
 
 	// Revoke through the repository: no HTTP route revokes keys any more.
-	if _, err := r.keys.Revoke(context.Background(), issued.APIKey.ID, time.Now()); err != nil {
+	if _, err := r.keys.Revoke(context.Background(), issued.APIKey.MerchantID, issued.APIKey.ID, time.Now()); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 

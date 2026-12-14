@@ -115,7 +115,10 @@ func TestIssueAPIKey_OK(t *testing.T) {
 	}
 
 	issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, h.hasher, h.secrets, h.clock, h.ids)
-	out, err := issueUC.Execute(context.Background(), application.IssueAPIKeyInput{MerchantID: m.ID})
+	out, err := issueUC.Execute(context.Background(), application.IssueAPIKeyInput{
+		MerchantID: m.ID,
+		Kind:       domain.APIKeySecret,
+	})
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -144,7 +147,10 @@ func TestAuthenticateAPIKey_FullFlow(t *testing.T) {
 	})
 
 	issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, h.hasher, h.secrets, h.clock, h.ids)
-	out, _ := issueUC.Execute(context.Background(), application.IssueAPIKeyInput{MerchantID: m.ID})
+	out, _ := issueUC.Execute(context.Background(), application.IssueAPIKeyInput{
+		MerchantID: m.ID,
+		Kind:       domain.APIKeySecret,
+	})
 
 	authUC := application.NewAuthenticateAPIKeyUseCase(h.keys, h.merchants, h.hasher, h.clock)
 

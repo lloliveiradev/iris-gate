@@ -35,5 +35,5 @@ func (uc *RevokeAPIKeyUseCase) Execute(ctx context.Context, merchantID, id uuid.
 	if !changed {
 		return revoked, nil
 	}
-	return uc.keys.Revoke(ctx, key.ID, now)
+	return uc.keys.Revoke(ctx, merchantID, key.ID, now)
 }

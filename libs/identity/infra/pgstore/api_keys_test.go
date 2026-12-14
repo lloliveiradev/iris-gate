@@ -189,10 +189,10 @@ func (db *apiKeyStubDB) QueryRow(_ context.Context, sql string, args ...any) pgx
 		}
 		return stubNoRows{}
 
-	case strings.HasPrefix(normalized, "UPDATE api_keys") && strings.Contains(normalized, "WHERE id = $1"):
-		id, at := args[0].(uuid.UUID), args[1].(time.Time)
+	case strings.HasPrefix(normalized, "UPDATE api_keys") && strings.Contains(normalized, "WHERE merchant_id = $1 AND id = $2"):
+		merchantID, id, at := args[0].(uuid.UUID), args[1].(uuid.UUID), args[2].(time.Time)
 		row, ok := db.keys[id]
-		if !ok {
+		if !ok || row.merchantID != merchantID {
 			return stubNoRows{}
 		}
 		if row.status == string(domain.APIKeyActive) {
@@ -415,6 +415,19 @@ func TestAPIKeysRepo_Revoke_IdempotentAndMerchantScopedUseCase(t *testing.T) {
 	}
 	db.calls = nil
 
+	// Direct Repo.Revoke with another merchant's id filters by merchant_id,
+	// returns ErrAPIKeyNotFound, and leaves the key active.
+	if _, err := keys.Revoke(ctx, merchantB, keyA.ID, revokedAt); !errors.Is(err, domain.ErrAPIKeyNotFound) {
+		t.Fatalf("direct cross-merchant Revoke err = %v, want ErrAPIKeyNotFound", err)
+	}
+	if len(db.calls) != 1 || !strings.Contains(db.calls[0].sql, "WHERE merchant_id = $1 AND id = $2") {
+		t.Fatalf("direct cross-merchant Revoke SQL = %+v, want WHERE merchant_id = $1 AND id = $2", db.calls)
+	}
+	if db.keys[keyA.ID].status != string(domain.APIKeyActive) {
+		t.Fatalf("key A status after cross-merchant Revoke = %q, want active", db.keys[keyA.ID].status)
+	}
+	db.calls = nil
+
 	// Revoking through RevokeAPIKeyUseCase under another merchant fails at the
 	// merchant-scoped GetByID and never sends an UPDATE.
 	revokeUC := application.NewRevokeAPIKeyUseCase(keys, unitClock{now: revokedAt})
@@ -426,7 +439,7 @@ func TestAPIKeysRepo_Revoke_IdempotentAndMerchantScopedUseCase(t *testing.T) {
 	}
 
 	// Revoking under the owning merchant looks up via GetByID, then runs a
-	// single idempotent UPDATE without any unscoped SELECT by id.
+	// single merchant-scoped idempotent UPDATE without any unscoped SELECT by id.
 	db.calls = nil
 	revoked, err := revokeUC.Execute(ctx, merchantA, keyA.ID)
 	if err != nil {
@@ -441,21 +454,26 @@ func TestAPIKeysRepo_Revoke_IdempotentAndMerchantScopedUseCase(t *testing.T) {
 	if !strings.Contains(db.calls[0].sql, "WHERE merchant_id = $1 AND id = $2") {
 		t.Fatalf("first statement = %q, want merchant-scoped GetByID", db.calls[0].sql)
 	}
-	if !strings.Contains(db.calls[1].sql, "UPDATE api_keys") || !strings.Contains(db.calls[1].sql, "CASE WHEN status = 'active' THEN $2 ELSE revoked_at END") {
-		t.Fatalf("second statement = %q, want single idempotent UPDATE", db.calls[1].sql)
+	if !strings.Contains(db.calls[1].sql, "UPDATE api_keys") ||
+		!strings.Contains(db.calls[1].sql, "WHERE merchant_id = $1 AND id = $2") ||
+		!strings.Contains(db.calls[1].sql, "CASE WHEN status = 'active' THEN $3 ELSE revoked_at END") {
+		t.Fatalf("second statement = %q, want merchant-scoped idempotent UPDATE", db.calls[1].sql)
+	}
+	if len(db.calls[1].args) != 3 || db.calls[1].args[0] != merchantA || db.calls[1].args[1] != keyA.ID {
+		t.Fatalf("second statement args = %#v, want [merchantA, keyA.ID, revokedAt]", db.calls[1].args)
 	}
 
 	// Direct Repo.Revoke on an already-revoked key keeps the first RevokedAt
 	// in one statement; a missing key returns ErrAPIKeyNotFound.
 	db.calls = nil
-	again, err := keys.Revoke(ctx, keyA.ID, revokedAt.Add(time.Hour))
+	again, err := keys.Revoke(ctx, merchantA, keyA.ID, revokedAt.Add(time.Hour))
 	if err != nil {
 		t.Fatalf("direct repeat Revoke: %v", err)
 	}
 	if len(db.calls) != 1 || again.RevokedAt == nil || !again.RevokedAt.Equal(revokedAt) {
 		t.Fatalf("direct repeat Revoke calls=%d revoked_at=%v, want 1 call and %v", len(db.calls), again.RevokedAt, revokedAt)
 	}
-	if _, err := keys.Revoke(ctx, uuid.New(), revokedAt); !errors.Is(err, domain.ErrAPIKeyNotFound) {
+	if _, err := keys.Revoke(ctx, merchantA, uuid.New(), revokedAt); !errors.Is(err, domain.ErrAPIKeyNotFound) {
 		t.Fatalf("missing key Revoke err = %v, want ErrAPIKeyNotFound", err)
 	}
 }

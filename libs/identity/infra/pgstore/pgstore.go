@@ -123,16 +123,18 @@ func (r *Repo) GetAPIKeyByID(ctx context.Context, merchantID, id uuid.UUID) (dom
 	return scanAPIKey(r.db.QueryRow(ctx, q, merchantID, id))
 }
 
-// RevokeAPIKey revokes an active key and returns it. Revoking a key that is
-// already revoked returns it unchanged.
-func (r *Repo) RevokeAPIKey(ctx context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error) {
+// RevokeAPIKey revokes an active key owned by merchantID and returns it. A
+// missing id or another merchant's key answers domain.ErrAPIKeyNotFound
+// without modifying anything. Revoking a key that is already revoked returns
+// it unchanged.
+func (r *Repo) RevokeAPIKey(ctx context.Context, merchantID, id uuid.UUID, at time.Time) (domain.APIKey, error) {
 	const q = `
 		UPDATE api_keys
 		SET status = 'revoked',
-		    revoked_at = CASE WHEN status = 'active' THEN $2 ELSE revoked_at END
-		WHERE id = $1
+		    revoked_at = CASE WHEN status = 'active' THEN $3 ELSE revoked_at END
+		WHERE merchant_id = $1 AND id = $2
 		RETURNING ` + apiKeyColumns
-	return scanAPIKey(r.db.QueryRow(ctx, q, id, at))
+	return scanAPIKey(r.db.QueryRow(ctx, q, merchantID, id, at))
 }
 
 // TouchAPIKeyLastUsed records when a key was last used.
@@ -202,8 +204,8 @@ func (k APIKeysRepo) GetByPrefix(ctx context.Context, prefix string) (domain.API
 }
 
 // Revoke delegates to Repo.RevokeAPIKey.
-func (k APIKeysRepo) Revoke(ctx context.Context, id uuid.UUID, at time.Time) (domain.APIKey, error) {
-	return k.r.RevokeAPIKey(ctx, id, at)
+func (k APIKeysRepo) Revoke(ctx context.Context, merchantID, id uuid.UUID, at time.Time) (domain.APIKey, error) {
+	return k.r.RevokeAPIKey(ctx, merchantID, id, at)
 }
 
 // TouchLastUsed delegates to Repo.TouchAPIKeyLastUsed.
