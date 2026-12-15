@@ -52,8 +52,7 @@ func TestIntegration_Memberships_SaveReactivatedOnlyFromRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	requireEqual(t, "status", got.Status, domain.MembershipActive)
-	requireEqual(t, "role", got.Role, domain.RoleDeveloper)
+	requireEqual(t, "reactivated membership", got, reactivated)
 
 	again := reactivated
 	again.Role = domain.RoleAdmin
@@ -62,7 +61,7 @@ func TestIntegration_Memberships_SaveReactivatedOnlyFromRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	requireEqual(t, "role after refused reactivation", got.Role, domain.RoleDeveloper)
+	requireEqual(t, "membership after refused reactivation", got, reactivated)
 
 	missing := reactivated
 	missing.UserID = uuid.New()
@@ -165,7 +164,9 @@ func TestIntegration_InvitationAcceptTx_ConcurrentAcceptsOneMembership(t *testin
 			t.Fatalf("loser err = %v, want ErrInvitationUnavailable", err)
 		}
 	}
-	requireEqual(t, "winners", winners, 1)
+	if winners != 1 {
+		t.Fatalf("winners = %d, want 1", winners)
+	}
 	if n := countRows(ctx, t, pool, `SELECT count(*) FROM merchant_memberships WHERE merchant_id = $1`, merchant.ID); n != 1 {
 		t.Fatalf("memberships = %d, want 1", n)
 	}
