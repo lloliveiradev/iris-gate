@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,7 +21,32 @@ const (
 	testSecret     = "irk_pfx123.supersecretvalue" // gitleaks:allow fixture: not a real API key
 	testMerchantID = "11111111-1111-1111-1111-111111111111"
 	testKeyID      = "22222222-2222-2222-2222-222222222222"
+	testAdminID    = "33333333-3333-3333-3333-333333333333"
+	testAdminEmail = "admin@example.com"
+	testSetupToken = "fixture-password-setup-token-plaintext"
 )
+
+// testSetupExpiry is when testSetupToken expires.
+var testSetupExpiry = time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+
+type fakeBootstrapper struct {
+	got identityapp.BootstrapAdminInput
+	err error
+	n   int
+}
+
+func (f *fakeBootstrapper) Execute(_ context.Context, in identityapp.BootstrapAdminInput) (identityapp.BootstrapAdminOutput, error) {
+	f.n++
+	f.got = in
+	if f.err != nil {
+		return identityapp.BootstrapAdminOutput{}, f.err
+	}
+	return identityapp.BootstrapAdminOutput{
+		UserID:     uuid.MustParse(testAdminID),
+		SetupToken: testSetupToken,
+		ExpiresAt:  testSetupExpiry,
+	}, nil
+}
 
 type fakeCreator struct {
 	got identityapp.CreateMerchantInput
@@ -85,26 +113,29 @@ func (f *fakeRevoker) Execute(_ context.Context, merchantID, id uuid.UUID) (doma
 }
 
 type rig struct {
-	cli     cli
-	creator *fakeCreator
-	issuer  *fakeIssuer
-	revoker *fakeRevoker
-	stdout  *bytes.Buffer
-	stderr  *bytes.Buffer
+	cli          cli
+	creator      *fakeCreator
+	issuer       *fakeIssuer
+	revoker      *fakeRevoker
+	bootstrapper *fakeBootstrapper
+	stdout       *bytes.Buffer
+	stderr       *bytes.Buffer
 }
 
 func newRig() *rig {
 	r := &rig{
-		creator: &fakeCreator{},
-		issuer:  &fakeIssuer{},
-		revoker: &fakeRevoker{},
-		stdout:  &bytes.Buffer{},
-		stderr:  &bytes.Buffer{},
+		creator:      &fakeCreator{},
+		issuer:       &fakeIssuer{},
+		revoker:      &fakeRevoker{},
+		bootstrapper: &fakeBootstrapper{},
+		stdout:       &bytes.Buffer{},
+		stderr:       &bytes.Buffer{},
 	}
 	r.cli = cli{
 		createMerchant: r.creator,
 		issueAPIKey:    r.issuer,
 		revokeAPIKey:   r.revoker,
+		bootstrapAdmin: r.bootstrapper,
 		stdout:         r.stdout,
 		stderr:         r.stderr,
 	}
@@ -359,10 +390,104 @@ func TestNeedsDatabase(t *testing.T) {
 		{[]string{"create-merchant"}, true},
 		{[]string{"issue-api-key"}, true},
 		{[]string{"revoke-api-key"}, true},
+		{[]string{"bootstrap-admin"}, true},
 	}
 	for _, c := range cases {
 		if got := needsDatabase(c.args); got != c.want {
 			t.Errorf("needsDatabase(%v) = %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
+// captureLogs sends the default slog logger and the standard log package to
+// one buffer until the test ends. Tests that call it must not be parallel.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prevSlog, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(prevSlog)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+	})
+	return &buf
+}
+
+// Not parallel: it swaps the process-wide loggers.
+func TestBootstrapAdmin_PrintsTheTokenOnceOnStdoutAndNeverInLogs(t *testing.T) {
+	logs := captureLogs(t)
+	r := newRig()
+
+	code := r.run("bootstrap-admin", "--email", testAdminEmail)
+	if code != exitOK {
+		t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
+	}
+	if n := strings.Count(r.stdout.String(), testSetupToken); n != 1 {
+		t.Fatalf("token printed %d times on stdout, want 1", n)
+	}
+	if r.stderr.Len() != 0 {
+		t.Fatalf("stderr should be empty on success, got %q", r.stderr)
+	}
+	for name, sink := range map[string]string{"logs": logs.String(), "stderr": r.stderr.String()} {
+		if strings.Contains(sink, testSetupToken) || strings.Contains(sink, testAdminEmail) {
+			t.Fatalf("%s carry the token or the email", name)
+		}
+	}
+	if strings.Contains(r.stdout.String(), testAdminEmail) {
+		t.Fatal("stdout echoes the email")
+	}
+	if r.bootstrapper.n != 1 || r.bootstrapper.got.Email != testAdminEmail {
+		t.Fatalf("use case calls = %d, input = %+v", r.bootstrapper.n, r.bootstrapper.got)
+	}
+	var out bootstrapAdminOutput
+	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
+		t.Fatalf("stdout is not JSON: %q", r.stdout)
+	}
+	want := bootstrapAdminOutput{
+		UserID:      testAdminID,
+		ConfirmPath: passwordSetupConfirmPath,
+		SetupToken:  testSetupToken,
+		ExpiresAt:   testSetupExpiry.Format(time.RFC3339),
+	}
+	if out != want {
+		t.Fatalf("output = %+v, want %+v", out, want)
+	}
+}
+
+func TestBootstrapAdmin_RefusedRunPrintsNoToken(t *testing.T) {
+	t.Parallel()
+	r := newRig()
+	r.bootstrapper.err = identityapp.ErrPlatformAdminExists
+
+	code := r.run("bootstrap-admin", "--email", testAdminEmail)
+	if code != exitError {
+		t.Fatalf("exit = %d, want %d", code, exitError)
+	}
+	if r.stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", r.stdout)
+	}
+	if !strings.Contains(r.stderr.String(), identityapp.ErrPlatformAdminExists.Error()) {
+		t.Fatalf("stderr = %q, want the refusal", r.stderr)
+	}
+	if strings.Contains(r.stderr.String(), testSetupToken) || strings.Contains(r.stderr.String(), testAdminEmail) {
+		t.Fatal("stderr carries the token or the email")
+	}
+}
+
+func TestBootstrapAdmin_RequiresEmail(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{"bootstrap-admin"},
+		{"bootstrap-admin", "--email", ""},
+		{"bootstrap-admin", "--email", testAdminEmail, "extra"},
+	} {
+		r := newRig()
+		if code := r.run(args...); code != exitUsage {
+			t.Fatalf("%v: exit = %d, want %d", args, code, exitUsage)
+		}
+		if r.bootstrapper.n != 0 || r.stdout.Len() != 0 {
+			t.Fatalf("%v: use case ran or stdout written", args)
 		}
 	}
 }

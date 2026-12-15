@@ -39,6 +39,13 @@ build: ## Build bin/api
 migrate: ## Apply the identity and payments migrations as iris_migrator (IRIS_MIGRATOR_DATABASE_URL)
 	$(GO) run ./cmd/migrate
 
+# Creates the first platform admin and prints a one-time password-setup token
+# on stdout. Needs IRIS_APP_DATABASE_URL and a migrated database.
+.PHONY: bootstrap-admin
+bootstrap-admin: ## Create the first platform admin: make bootstrap-admin EMAIL=admin@example.com
+	@[ -n "$(EMAIL)" ] || { echo "EMAIL is required: make bootstrap-admin EMAIL=<email>"; exit 2; }
+	@$(GO) run ./cmd/irisctl bootstrap-admin --email "$(EMAIL)"
+
 .PHONY: test
 test: ## go test -race
 	$(GO) test -race -count=1 $(PKG)
