@@ -158,8 +158,8 @@ func (uc *LoginUseCase) defaultMerchant(ctx context.Context, userID uuid.UUID) (
 	return uuid.Nil, "", sessionNotAllowed("no usable membership")
 }
 
-// openSession creates the refresh-token family and signs the access token.
-// The access token is signed first, so a signing failure writes nothing.
+// openSession creates the refresh-token family and signs the access token. A
+// password sign-in proves the password now, so auth_time is now.
 func (uc *LoginUseCase) openSession(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -168,46 +168,77 @@ func (uc *LoginUseCase) openSession(
 	role string,
 ) (SessionTokens, error) {
 	now := uc.deps.Clock.Now()
-	familyID := uc.deps.IDs.NewUUID()
-	raw, err := uc.deps.Tokens.NewOpaqueToken()
+	opener := sessionOpener{
+		issuer: uc.deps.Issuer, tokens: uc.deps.Tokens, ids: uc.deps.IDs, ttl: uc.deps.RefreshTokenTTL,
+	}
+	return opener.open(ctx, uc.deps.RefreshTokens, newSession{
+		userID: userID, audience: audience, merchantID: merchantID, role: role, authTime: now,
+	}, now)
+}
+
+// newSession is who a new session belongs to and when that user last proved
+// the account (the auth_time claim).
+type newSession struct {
+	userID     uuid.UUID
+	audience   domain.Audience
+	merchantID uuid.UUID
+	role       string
+	authTime   time.Time
+}
+
+// sessionOpener opens a session: a new refresh-token family and an access
+// token. Login and invitation accept share it.
+type sessionOpener struct {
+	issuer AccessTokenIssuer
+	tokens OpaqueTokenGen
+	ids    IDGen
+	ttl    time.Duration
+}
+
+// open stores the first refresh token of a new family through store and
+// returns the session. The access token is signed first, so a signing failure
+// writes nothing.
+func (o sessionOpener) open(ctx context.Context, store RefreshTokenCreator, s newSession, now time.Time) (SessionTokens, error) {
+	familyID := o.ids.NewUUID()
+	raw, err := o.tokens.NewOpaqueToken()
 	if err != nil {
 		return SessionTokens{}, fmt.Errorf("generate refresh token: %w", err)
 	}
 	token, err := domain.NewRefreshToken(domain.RefreshTokenParams{
-		ID:         uc.deps.IDs.NewUUID(),
-		UserID:     userID,
+		ID:         o.ids.NewUUID(),
+		UserID:     s.userID,
 		FamilyID:   familyID,
-		Audience:   audience,
-		MerchantID: merchantID,
+		Audience:   s.audience,
+		MerchantID: s.merchantID,
 		TokenHash:  HashRefreshToken(raw),
-		AuthTime:   now,
-		ExpiresAt:  now.Add(uc.deps.RefreshTokenTTL),
+		AuthTime:   s.authTime,
+		ExpiresAt:  now.Add(o.ttl),
 	}, now)
 	if err != nil {
 		return SessionTokens{}, fmt.Errorf("new refresh token: %w", err)
 	}
-	issued, err := uc.deps.Issuer.Issue(AccessTokenRequest{
-		UserID:     userID,
-		Audience:   audience,
-		MerchantID: merchantID,
-		Role:       role,
+	issued, err := o.issuer.Issue(AccessTokenRequest{
+		UserID:     s.userID,
+		Audience:   s.audience,
+		MerchantID: s.merchantID,
+		Role:       s.role,
 		SessionID:  familyID.String(),
-		AuthTime:   now,
+		AuthTime:   s.authTime,
 	})
 	if err != nil {
 		return SessionTokens{}, fmt.Errorf("issue access token: %w", err)
 	}
-	if err := uc.deps.RefreshTokens.Create(ctx, token); err != nil {
+	if err := store.Create(ctx, token); err != nil {
 		return SessionTokens{}, fmt.Errorf("store refresh token: %w", err)
 	}
 	return SessionTokens{
 		AccessToken:          issued.Token,
 		AccessTokenExpiresIn: issued.ExpiresIn,
-		AuthTime:             now,
+		AuthTime:             s.authTime,
 		RefreshToken:         raw,
 		RefreshExpiresAt:     token.ExpiresAt,
 		SessionID:            familyID.String(),
-		Audience:             audience,
-		MerchantID:           merchantID,
+		Audience:             s.audience,
+		MerchantID:           s.merchantID,
 	}, nil
 }

@@ -41,13 +41,40 @@ func (s *InvitationTransactor) InInvitationTx(
 	return nil
 }
 
+// InInvitationAcceptTx runs an invitation accept in one read committed
+// transaction, with every store bound to it and Raw set to it. It commits
+// when fn returns nil and rolls back otherwise, the claim included.
+func (s *InvitationTransactor) InInvitationAcceptTx(
+	ctx context.Context,
+	fn func(ctx context.Context, tx application.InvitationAcceptTx) error,
+) error {
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		merchants, _ := New(tx).Repos()
+		return fn(ctx, application.InvitationAcceptTx{
+			Claimer:       NewInvitationsRepo(tx),
+			Users:         NewUsersRepo(tx),
+			Memberships:   NewMembershipsRepo(tx),
+			Merchants:     merchants,
+			RefreshTokens: NewRefreshTokensRepo(tx),
+			Raw:           tx,
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("invitation accept transaction: %w", err)
+	}
+	return nil
+}
+
 // The repositories a transaction binds already implement the invitation ports.
 var (
-	_ application.InvitationTransactor    = (*InvitationTransactor)(nil)
-	_ application.InvitationCreator       = (*InvitationsRepo)(nil)
-	_ application.InvitationLister        = (*InvitationsRepo)(nil)
-	_ application.InvitationPendingReader = (*InvitationsRepo)(nil)
-	_ application.InvitationRevoker       = (*InvitationsRepo)(nil)
-	_ application.UserEmailReader         = (*UsersRepo)(nil)
-	_ application.MembershipReader        = (*MembershipsRepo)(nil)
+	_ application.InvitationTransactor       = (*InvitationTransactor)(nil)
+	_ application.InvitationAcceptTransactor = (*InvitationTransactor)(nil)
+	_ application.InvitedUserStore           = (*UsersRepo)(nil)
+	_ application.MembershipJoinStore        = (*MembershipsRepo)(nil)
+	_ application.InvitationCreator          = (*InvitationsRepo)(nil)
+	_ application.InvitationLister           = (*InvitationsRepo)(nil)
+	_ application.InvitationPendingReader    = (*InvitationsRepo)(nil)
+	_ application.InvitationRevoker          = (*InvitationsRepo)(nil)
+	_ application.UserEmailReader            = (*UsersRepo)(nil)
+	_ application.MembershipReader           = (*MembershipsRepo)(nil)
 )

@@ -96,3 +96,39 @@ type InvitationTx struct {
 type InvitationTransactor interface {
 	InInvitationTx(ctx context.Context, fn func(ctx context.Context, tx InvitationTx) error) error
 }
+
+// InvitedUserStore reads and writes the invitee inside the accept
+// transaction. It has no password write: accepting an invitation never
+// changes the password of an account that already exists.
+type InvitedUserStore interface {
+	UserEmailReader
+	// Create inserts a new user. A taken email, compared case-insensitively,
+	// answers domain.ErrUserEmailExists.
+	Create(ctx context.Context, u domain.User) error
+	// MarkEmailVerified follows UserCredentialStore.MarkEmailVerified: it
+	// keeps the first verification time, and tx must be the open transaction
+	// the store was built on.
+	MarkEmailVerified(ctx context.Context, tx Tx, userID uuid.UUID, verifiedAt time.Time) error
+}
+
+// InvitationAcceptTx is the work of one accept transaction. Every store is
+// bound to that transaction, and Raw is that transaction for AuditLog.Append
+// and MarkEmailVerified, so the claim, the user, the membership, the refresh
+// token and the audit row commit or roll back together.
+type InvitationAcceptTx struct {
+	Claimer       InvitationClaimer
+	Users         InvitedUserStore
+	Memberships   MembershipJoinStore
+	Merchants     SessionMerchantReader
+	RefreshTokens RefreshTokenCreator
+	Raw           Tx
+}
+
+// InvitationAcceptTransactor runs fn in one READ COMMITTED transaction. It
+// commits when fn returns nil and rolls back otherwise, so a refusal after the
+// claim leaves the invitation claimable. Inside fn, take locks in this order:
+// the invitations row (ClaimByTokenHash), the users row, the membership row,
+// then the audit chain lock (AuditLog.Append, last).
+type InvitationAcceptTransactor interface {
+	InInvitationAcceptTx(ctx context.Context, fn func(ctx context.Context, tx InvitationAcceptTx) error) error
+}
