@@ -49,6 +49,11 @@ type MembershipTx interface {
 	// the previous owner (now an admin, unless userID already was the owner)
 	// and the membership that is now owner.
 	TransferOwnership(ctx context.Context, expectedOwner, userID uuid.UUID, now time.Time) (previous, current domain.Membership, err error)
+
+	// Raw is the open transaction that holds the row locks, for
+	// AuditLog.Append: the audit event commits or rolls back with the
+	// membership change it describes.
+	Raw() Tx
 }
 
 // MembershipTransactor runs fn in one transaction after locking every
