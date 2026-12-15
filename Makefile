@@ -126,6 +126,12 @@ dev: up ## Start the stack, then run the API (:8080) and the dashboard (:3000) o
 irisctl: ## Run the operator CLI: make irisctl ARGS="create-merchant --legal-name ..."
 	@cd apps/api && go run ./cmd/irisctl $(ARGS)
 
+# First platform admin: prints a one-time password-setup token on stdout.
+# Fails when a platform admin already exists.
+.PHONY: bootstrap-admin
+bootstrap-admin: ## Create the first platform admin: make bootstrap-admin EMAIL=admin@example.com
+	@$(MAKE) --no-print-directory -C apps/api bootstrap-admin EMAIL="$(EMAIL)"
+
 ##@ Packages
 
 # `make app-<name> CMD=<target>` runs one target in apps/<name>.
