@@ -130,7 +130,7 @@ irisctl: ## Run the operator CLI: make irisctl ARGS="create-merchant --legal-nam
 # Fails when a platform admin already exists.
 .PHONY: bootstrap-admin
 bootstrap-admin: ## Create the first platform admin: make bootstrap-admin EMAIL=admin@example.com
-	@$(MAKE) --no-print-directory -C apps/api bootstrap-admin EMAIL="$(EMAIL)"
+	@$(MAKE) --no-print-directory -C apps/api bootstrap-admin
 
 ##@ Packages
 
