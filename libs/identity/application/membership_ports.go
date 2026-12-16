@@ -10,8 +10,9 @@ import (
 )
 
 // Membership ports for serialized role changes, removal, reactivation and
-// ownership transfer (phase 08 task 08.8b). They live apart from ports.go so
-// this work does not collide with the other phase 08 tasks.
+// ownership transfer (phase 08 task 08.8b), and for the membership an accepted
+// invitation grants (task 08.9c). They live apart from ports.go so this work
+// does not collide with the other phase 08 tasks.
 
 // MembershipTx is one merchant's memberships inside the transaction that holds
 // their row locks. The merchant is fixed when the transaction starts, so a
@@ -49,6 +50,23 @@ type MembershipTx interface {
 	// the previous owner (now an admin, unless userID already was the owner)
 	// and the membership that is now owner.
 	TransferOwnership(ctx context.Context, expectedOwner, userID uuid.UUID, now time.Time) (previous, current domain.Membership, err error)
+}
+
+// MembershipJoinStore writes the membership an accepted invitation grants,
+// inside the accept transaction. The use case applies NewMembership or
+// Membership.Reactivate first; the store only persists the result.
+type MembershipJoinStore interface {
+	MembershipReader
+	// Create inserts an active membership. A user who already has a
+	// membership in the merchant answers domain.ErrMembershipExists; a second
+	// active owner answers domain.ErrMerchantOwnerExists.
+	Create(ctx context.Context, m domain.Membership) error
+	// SaveReactivated writes the role and status of a membership that
+	// Membership.Reactivate returned, only while the stored row is still
+	// removed. A row that is missing, or no longer removed because another
+	// transaction got there first, answers domain.ErrInvalidStatusTransition
+	// and writes nothing.
+	SaveReactivated(ctx context.Context, m domain.Membership) error
 }
 
 // MembershipTransactor runs fn in one transaction after locking every

@@ -1,6 +1,7 @@
 package application_test
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/iris-gate/iris-gate/libs/identity/application"
@@ -22,6 +23,7 @@ func phcDigest(secret string) string {
 // argument in seenHashes, and inject failure through fail. One type serves
 // both suites, so they share a single digest.
 type phcHasher struct {
+	mu    sync.Mutex
 	calls int
 	err   error
 
@@ -34,25 +36,33 @@ type phcHasher struct {
 }
 
 func (h *phcHasher) Hash(secret string) (string, error) {
+	h.mu.Lock()
 	h.calls++
+	err := h.err
+	fail := h.fail
+	h.mu.Unlock()
 	h.hashes.Add(1)
-	if h.err != nil {
-		return "", h.err
+	if err != nil {
+		return "", err
 	}
-	if h.fail != nil {
-		return "", h.fail
+	if fail != nil {
+		return "", fail
 	}
 	return phcDigest(secret), nil
 }
 
 func (h *phcHasher) Verify(secret, hash string) (bool, error) {
-	h.verifies.Add(1)
+	h.mu.Lock()
 	h.seenHashes = append(h.seenHashes, hash)
-	if h.err != nil {
-		return false, h.err
+	err := h.err
+	fail := h.fail
+	h.mu.Unlock()
+	h.verifies.Add(1)
+	if err != nil {
+		return false, err
 	}
-	if h.fail != nil {
-		return false, h.fail
+	if fail != nil {
+		return false, fail
 	}
 	return phcDigest(secret) == hash, nil
 }

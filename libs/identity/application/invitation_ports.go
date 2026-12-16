@@ -24,12 +24,29 @@ type InvitationClaimer interface {
 	// commits at the end of the statement. The accept use case must call it on
 	// the repo built on the same pgx.Tx that writes the membership and the
 	// audit event, and roll back on any error, so a failed write does not leave
-	// the token spent. It must use only this method, never GetByTokenHash
-	// before it: that read answers ErrInvitationNotFound for an unknown token
-	// and returns the invitee email, which would reopen an existence oracle.
+	// the token spent. Never call GetByTokenHash before it: that read answers
+	// ErrInvitationNotFound for an unknown token and would reopen an existence
+	// oracle. Read-only preflight before the transaction uses
+	// InvitationPreflightReader.GetPendingByTokenHash, which shares the pending
+	// predicate and ErrInvitationUnavailable mapping, and the claim remains
+	// authoritative.
 	// A database error comes back wrapped ("claim invitation: ...") and is
 	// distinct from the sentinel, so the handler answers 500, not 410.
 	ClaimByTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error)
+}
+
+// InvitationPreflightReader loads a pending invitation by the hash of its
+// token without claiming or locking the row, for read-only preflight work
+// before the accept transaction opens.
+type InvitationPreflightReader interface {
+	// GetPendingByTokenHash returns the pending invitation matching tokenHash
+	// at now using the exact same pending predicate as ClaimByTokenHash
+	// (not accepted, not revoked, expires_at > now). An unknown hash and an
+	// expired, revoked or accepted invitation all answer
+	// domain.ErrInvitationUnavailable, so a caller cannot tell them apart.
+	// The returned invitation is internal to the accept use case and must
+	// never be exposed to callers.
+	GetPendingByTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error)
 }
 
 // InvitationRevoker withdraws a pending invitation of one merchant.
@@ -95,4 +112,40 @@ type InvitationTx struct {
 // and the audit row of an invitation all happen inside fn.
 type InvitationTransactor interface {
 	InInvitationTx(ctx context.Context, fn func(ctx context.Context, tx InvitationTx) error) error
+}
+
+// InvitedUserStore reads and writes the invitee inside the accept
+// transaction. It has no password write: accepting an invitation never
+// changes the password of an account that already exists.
+type InvitedUserStore interface {
+	UserEmailReader
+	// Create inserts a new user. A taken email, compared case-insensitively,
+	// answers domain.ErrUserEmailExists.
+	Create(ctx context.Context, u domain.User) error
+	// MarkEmailVerified follows UserCredentialStore.MarkEmailVerified: it
+	// keeps the first verification time, and tx must be the open transaction
+	// the store was built on.
+	MarkEmailVerified(ctx context.Context, tx Tx, userID uuid.UUID, verifiedAt time.Time) error
+}
+
+// InvitationAcceptTx is the work of one accept transaction. Every store is
+// bound to that transaction, and Raw is that transaction for AuditLog.Append
+// and MarkEmailVerified, so the claim, the user, the membership, the refresh
+// token and the audit row commit or roll back together.
+type InvitationAcceptTx struct {
+	Claimer       InvitationClaimer
+	Users         InvitedUserStore
+	Memberships   MembershipJoinStore
+	Merchants     SessionMerchantReader
+	RefreshTokens RefreshTokenCreator
+	Raw           Tx
+}
+
+// InvitationAcceptTransactor runs fn in one READ COMMITTED transaction. It
+// commits when fn returns nil and rolls back otherwise, so a refusal after the
+// claim leaves the invitation claimable. Inside fn, take locks in this order:
+// the invitations row (ClaimByTokenHash), the users row, the membership row,
+// then the audit chain lock (AuditLog.Append, last).
+type InvitationAcceptTransactor interface {
+	InInvitationAcceptTx(ctx context.Context, fn func(ctx context.Context, tx InvitationAcceptTx) error) error
 }

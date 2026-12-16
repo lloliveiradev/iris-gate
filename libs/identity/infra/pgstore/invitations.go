@@ -13,10 +13,10 @@ import (
 )
 
 // InvitationsRepo implements application.InvitationRepo,
-// application.InvitationClaimer and application.InvitationRevoker. Every
-// statement filters by merchant_id except GetByTokenHash and
-// ClaimByTokenHash, which accepting an invitation runs before a merchant is
-// known.
+// application.InvitationPreflightReader, application.InvitationClaimer and
+// application.InvitationRevoker. Every statement filters by merchant_id except
+// GetByTokenHash, GetPendingByTokenHash and ClaimByTokenHash, which accepting
+// an invitation runs before a merchant is known.
 type InvitationsRepo struct{ db DBTX }
 
 // NewInvitationsRepo returns an InvitationsRepo on db, a pool or a transaction.
@@ -68,6 +68,29 @@ func (r *InvitationsRepo) ListByMerchant(ctx context.Context, merchantID uuid.UU
 	return invitations, nil
 }
 
+// GetPendingByTokenHash loads the pending invitation with this token hash
+// without claiming or locking the row, for read-only preflight before the
+// accept transaction opens. It uses the exact same pending predicate as
+// ClaimByTokenHash and maps no rows to domain.ErrInvitationUnavailable, so an
+// unknown hash and an expired, revoked or accepted invitation are
+// indistinguishable. A database error comes back wrapped
+// ("load pending invitation: ...") and is distinct from the sentinel.
+func (r *InvitationsRepo) GetPendingByTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error) {
+	const q = `SELECT ` + invitationColumns + ` FROM invitations
+		WHERE token_hash = $1
+		  AND accepted_at IS NULL
+		  AND revoked_at IS NULL
+		  AND expires_at > $2`
+	inv, err := scanInvitation(r.db.QueryRow(ctx, q, tokenHash, now))
+	if errors.Is(err, domain.ErrInvitationNotFound) {
+		return domain.Invitation{}, domain.ErrInvitationUnavailable
+	}
+	if err != nil {
+		return domain.Invitation{}, fmt.Errorf("load pending invitation: %w", err)
+	}
+	return inv, nil
+}
+
 // ClaimByTokenHash marks the pending invitation with this token hash accepted
 // at now and returns it. The single conditional UPDATE takes the row lock, so
 // of concurrent claims one RETURNING wins and the others re-check the
@@ -80,9 +103,10 @@ func (r *InvitationsRepo) ListByMerchant(ctx context.Context, merchantID uuid.UU
 // commits at the end of the statement. The accept use case must call it on
 // the repo built on the same pgx.Tx that writes the membership and the audit
 // event, and roll back on any error, so a failed write does not leave the
-// token spent. It must use only this method, never GetByTokenHash before it:
-// that read answers ErrInvitationNotFound for an unknown token and returns
-// the invitee email, which would reopen an existence oracle. A database error
+// token spent. Never call GetByTokenHash before it: that read answers
+// ErrInvitationNotFound for an unknown token and would reopen an existence
+// oracle. Read-only preflight uses GetPendingByTokenHash, which shares this
+// pending predicate and ErrInvitationUnavailable mapping. A database error
 // comes back wrapped ("claim invitation: ...") and is distinct from the
 // sentinel, so the handler answers 500, not 410.
 func (r *InvitationsRepo) ClaimByTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error) {
