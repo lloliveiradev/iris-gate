@@ -31,6 +31,36 @@ func requireSessionUser(user domain.User) error {
 	return nil
 }
 
+// merchantAllowsSession reports whether a merchant in this status lets its
+// users hold a dashboard session or accept an invitation. A pending merchant
+// is allowed: its users sign in to finish onboarding (spec 08, decided
+// 2026-11-20). Any other status, suspended or one added later, refuses: the
+// list is an allow-list.
+func merchantAllowsSession(status domain.MerchantStatus) bool {
+	switch status {
+	case domain.MerchantActive, domain.MerchantPending:
+		return true
+	default:
+		return false
+	}
+}
+
+// requireSessionMerchant checks that merchantID exists and allows a dashboard
+// session. A missing or disallowed merchant answers errSessionNotAllowed.
+func requireSessionMerchant(ctx context.Context, merchants SessionMerchantReader, merchantID uuid.UUID) error {
+	merchant, err := merchants.GetByID(ctx, merchantID)
+	if errors.Is(err, domain.ErrMerchantNotFound) {
+		return sessionNotAllowed("merchant not found")
+	}
+	if err != nil {
+		return fmt.Errorf("load merchant: %w", err)
+	}
+	if !merchantAllowsSession(merchant.Status) {
+		return sessionNotAllowed("merchant is not active or pending")
+	}
+	return nil
+}
+
 // merchantSessionRole returns the role of the user's active membership in an
 // active or pending merchant. A pending merchant is allowed: its users sign
 // in to finish onboarding (spec 08, decided 2026-11-20). Any other status,
@@ -51,19 +81,10 @@ func merchantSessionRole(
 	if membership.Status != domain.MembershipActive {
 		return "", sessionNotAllowed("membership is not active")
 	}
-	merchant, err := merchants.GetByID(ctx, merchantID)
-	if errors.Is(err, domain.ErrMerchantNotFound) {
-		return "", sessionNotAllowed("merchant not found")
+	if err := requireSessionMerchant(ctx, merchants, merchantID); err != nil {
+		return "", err
 	}
-	if err != nil {
-		return "", fmt.Errorf("load merchant: %w", err)
-	}
-	switch merchant.Status {
-	case domain.MerchantActive, domain.MerchantPending:
-		return string(membership.Role), nil
-	default:
-		return "", sessionNotAllowed("merchant is not active or pending")
-	}
+	return string(membership.Role), nil
 }
 
 // platformSessionRole returns the platform role of a staff user.

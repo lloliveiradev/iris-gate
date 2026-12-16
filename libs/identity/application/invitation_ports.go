@@ -24,12 +24,29 @@ type InvitationClaimer interface {
 	// commits at the end of the statement. The accept use case must call it on
 	// the repo built on the same pgx.Tx that writes the membership and the
 	// audit event, and roll back on any error, so a failed write does not leave
-	// the token spent. It must use only this method, never GetByTokenHash
-	// before it: that read answers ErrInvitationNotFound for an unknown token
-	// and returns the invitee email, which would reopen an existence oracle.
+	// the token spent. Never call GetByTokenHash before it: that read answers
+	// ErrInvitationNotFound for an unknown token and would reopen an existence
+	// oracle. Read-only preflight before the transaction uses
+	// InvitationPreflightReader.GetPendingByTokenHash, which shares the pending
+	// predicate and ErrInvitationUnavailable mapping, and the claim remains
+	// authoritative.
 	// A database error comes back wrapped ("claim invitation: ...") and is
 	// distinct from the sentinel, so the handler answers 500, not 410.
 	ClaimByTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error)
+}
+
+// InvitationPreflightReader loads a pending invitation by the hash of its
+// token without claiming or locking the row, for read-only preflight work
+// before the accept transaction opens.
+type InvitationPreflightReader interface {
+	// GetPendingByTokenHash returns the pending invitation matching tokenHash
+	// at now using the exact same pending predicate as ClaimByTokenHash
+	// (not accepted, not revoked, expires_at > now). An unknown hash and an
+	// expired, revoked or accepted invitation all answer
+	// domain.ErrInvitationUnavailable, so a caller cannot tell them apart.
+	// The returned invitation is internal to the accept use case and must
+	// never be exposed to callers.
+	GetPendingByTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error)
 }
 
 // InvitationRevoker withdraws a pending invitation of one merchant.

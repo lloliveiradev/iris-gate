@@ -61,11 +61,13 @@ type invitationDB struct {
 	merchants     map[uuid.UUID]domain.Merchant
 	refreshTokens []domain.RefreshToken
 
-	open       *invitationSnapshot
-	inTx       atomic.Bool
-	commits    atomic.Int32
-	failAudit  error
-	failCommit error
+	open           *invitationSnapshot
+	inTx           atomic.Bool
+	acceptTxOpens  atomic.Int64
+	commits        atomic.Int32
+	beforeAcceptTx func()
+	failAudit      error
+	failCommit     error
 	// revokeAs, when set, is what RevokeByMerchant returns without writing.
 	// A row of another merchant exercises the use case's merchant check.
 	revokeAs *domain.Invitation
@@ -83,6 +85,59 @@ func (db *invitationDB) addMerchant(id uuid.UUID, status domain.MerchantStatus) 
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	db.merchants[id] = domain.Merchant{ID: id, Status: status}
+}
+
+func (db *invitationDB) deleteMerchant(id uuid.UUID) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	delete(db.merchants, id)
+}
+
+func (db *invitationDB) replaceInvitation(id uuid.UUID, change func(*domain.Invitation)) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	for i, inv := range db.invitations {
+		if inv.ID == id {
+			change(&inv)
+			db.invitations[i] = inv
+			return
+		}
+	}
+}
+
+// GetPendingByTokenHash implements application.InvitationPreflightReader
+// against the committed state without claiming or locking the row.
+func (db *invitationDB) GetPendingByTokenHash(_ context.Context, tokenHash string, now time.Time) (domain.Invitation, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	for _, inv := range db.invitations {
+		if inv.TokenHash == tokenHash && inv.Pending(now) {
+			return inv, nil
+		}
+	}
+	return domain.Invitation{}, domain.ErrInvitationUnavailable
+}
+
+// GetByEmail implements application.UserEmailReader against the committed state.
+func (db *invitationDB) GetByEmail(_ context.Context, email string) (domain.User, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	u, ok := db.users[strings.ToLower(email)]
+	if !ok {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	return u, nil
+}
+
+// GetByID implements application.SessionMerchantReader against the committed state.
+func (db *invitationDB) GetByID(_ context.Context, id uuid.UUID) (domain.Merchant, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	m, ok := db.merchants[id]
+	if !ok {
+		return domain.Merchant{}, domain.ErrMerchantNotFound
+	}
+	return m, nil
 }
 
 // user returns the committed user with this email.
@@ -158,6 +213,10 @@ func (db *invitationDB) InInvitationTx(ctx context.Context, fn func(context.Cont
 }
 
 func (db *invitationDB) InInvitationAcceptTx(ctx context.Context, fn func(context.Context, application.InvitationAcceptTx) error) error {
+	db.acceptTxOpens.Add(1)
+	if db.beforeAcceptTx != nil {
+		db.beforeAcceptTx()
+	}
 	return db.inTransaction(ctx, func(snap *invitationSnapshot) error {
 		return fn(ctx, application.InvitationAcceptTx{
 			Claimer:       snap,
@@ -227,7 +286,7 @@ func (db *invitationDB) snapshot() *invitationSnapshot {
 		memberships: memberships,
 		invitations: slices.Clone(db.invitations),
 		revokeAs:    db.revokeAs,
-		merchants:   db.merchants,
+		merchants:   maps.Clone(db.merchants),
 	}
 }
 
@@ -382,6 +441,37 @@ type acceptRefreshTokens struct{ s *invitationSnapshot }
 func (r acceptRefreshTokens) Create(_ context.Context, t domain.RefreshToken) error {
 	r.s.refreshTokens = append(r.s.refreshTokens, t)
 	return nil
+}
+
+// noTxHasher wraps phcHasher and records whether Hash or Verify was called
+// while db.inTx was open or after an accept transaction had opened.
+type noTxHasher struct {
+	*phcHasher
+	db            *invitationDB
+	hashInTx      atomic.Int64
+	verifyInTx    atomic.Int64
+	hashAfterTx   atomic.Int64
+	verifyAfterTx atomic.Int64
+}
+
+func (h *noTxHasher) Hash(secret string) (string, error) {
+	if h.db.inTx.Load() {
+		h.hashInTx.Add(1)
+	}
+	if h.db.acceptTxOpens.Load() > 0 {
+		h.hashAfterTx.Add(1)
+	}
+	return h.phcHasher.Hash(secret)
+}
+
+func (h *noTxHasher) Verify(secret, hash string) (bool, error) {
+	if h.db.inTx.Load() {
+		h.verifyInTx.Add(1)
+	}
+	if h.db.acceptTxOpens.Load() > 0 {
+		h.verifyAfterTx.Add(1)
+	}
+	return h.phcHasher.Verify(secret, hash)
 }
 
 // prefixTokens is a deterministic stand-in for RandomOpaqueTokens.

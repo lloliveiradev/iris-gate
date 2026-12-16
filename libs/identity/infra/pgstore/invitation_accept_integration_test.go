@@ -5,6 +5,7 @@ package pgstore_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -175,6 +176,66 @@ func TestIntegration_InvitationAcceptTx_ConcurrentAcceptsOneMembership(t *testin
 	}
 	if n := countRows(ctx, t, pool, `SELECT count(*) FROM refresh_tokens WHERE user_id = $1`, user.ID); n != 1 {
 		t.Fatalf("refresh tokens = %d, want 1", n)
+	}
+}
+
+// TestIntegration_Invitations_GetPendingByTokenHash checks that the read-only
+// preflight lookup returns a pending invitation without claiming it and maps
+// unknown, accepted, expired and revoked tokens to the exact same
+// ErrInvitationUnavailable sentinel as ClaimByTokenHash.
+func TestIntegration_Invitations_GetPendingByTokenHash(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	repo := pgstore.NewInvitationsRepo(pool)
+	merchant := createMerchant(ctx, t, pool)
+	now := testNow()
+
+	pending := createInvitation(ctx, t, repo, merchant.ID, now)
+	got, err := repo.GetPendingByTokenHash(ctx, pending.TokenHash, now)
+	if err != nil {
+		t.Fatalf("GetPendingByTokenHash pending: %v", err)
+	}
+	requireEqual(t, "pending invitation", got, pending)
+	if stored := storedInvitation(ctx, t, repo, merchant.ID, pending.ID); stored.AcceptedAt != nil {
+		t.Fatal("GetPendingByTokenHash marked the invitation accepted")
+	}
+
+	spent := createInvitation(ctx, t, repo, merchant.ID, now)
+	if _, err := repo.ClaimByTokenHash(ctx, spent.TokenHash, now); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	expired := createInvitation(ctx, t, repo, merchant.ID, now.Add(-invitationTTL-time.Hour))
+	revoked := createInvitation(ctx, t, repo, merchant.ID, now)
+	if _, err := repo.RevokeByMerchant(ctx, merchant.ID, revoked.ID, now); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+
+	for _, tt := range []struct {
+		name      string
+		tokenHash string
+		email     string
+	}{
+		{"unknown hash", uniqueTokenHash(), uniqueEmail()},
+		{"already accepted", spent.TokenHash, spent.Email},
+		{"expired", expired.TokenHash, expired.Email},
+		{"revoked", revoked.TokenHash, revoked.Email},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := repo.GetPendingByTokenHash(ctx, tt.tokenHash, now.Add(time.Second))
+			requireErrorIs(t, "preflight", err, domain.ErrInvitationUnavailable)
+			if errors.Is(err, domain.ErrInvitationNotFound) {
+				t.Fatalf("preflight err = %v also matches ErrInvitationNotFound", err)
+			}
+			if msg := err.Error(); msg != domain.ErrInvitationUnavailable.Error() {
+				t.Fatalf("preflight err message = %q, want %q", msg, domain.ErrInvitationUnavailable.Error())
+			}
+			if msg := err.Error(); strings.Contains(msg, tt.tokenHash) || strings.Contains(msg, tt.email) {
+				t.Fatalf("preflight err message %q leaks hash or email", msg)
+			}
+			if got.ID != uuid.Nil {
+				t.Fatalf("failed preflight returned invitation %s", got.ID)
+			}
+		})
 	}
 }
 

@@ -48,14 +48,21 @@ type AcceptInvitationInput struct {
 }
 
 // AcceptInvitationDeps are the collaborators of AcceptInvitationUseCase.
+// Invitations, Users and Merchants are read-only pool-backed readers used for
+// preflight and Argon2id work before InInvitationAcceptTx opens; the
+// transaction re-checks their invariants under its row locks through
+// InvitationAcceptTx.
 type AcceptInvitationDeps struct {
-	Transactor InvitationAcceptTransactor
-	Audit      AuditLog
-	Hasher     Hasher
-	Issuer     AccessTokenIssuer
-	Tokens     OpaqueTokenGen
-	IDs        IDGen
-	Clock      Clock
+	Invitations InvitationPreflightReader
+	Users       UserEmailReader
+	Merchants   SessionMerchantReader
+	Transactor  InvitationAcceptTransactor
+	Audit       AuditLog
+	Hasher      Hasher
+	Issuer      AccessTokenIssuer
+	Tokens      OpaqueTokenGen
+	IDs         IDGen
+	Clock       Clock
 	// RefreshTokenTTL is DefaultRefreshTokenTTL when zero.
 	RefreshTokenTTL time.Duration
 }
@@ -65,13 +72,16 @@ type AcceptInvitationDeps struct {
 // merchant (phase 08 task 08.9c). It never overwrites the password of an
 // account that already exists.
 type AcceptInvitationUseCase struct {
-	tx        InvitationAcceptTransactor
-	audit     AuditLog
-	hasher    Hasher
-	opener    sessionOpener
-	ids       IDGen
-	clock     Clock
-	dummyHash string
+	invitations InvitationPreflightReader
+	users       UserEmailReader
+	merchants   SessionMerchantReader
+	tx          InvitationAcceptTransactor
+	audit       AuditLog
+	hasher      Hasher
+	opener      sessionOpener
+	ids         IDGen
+	clock       Clock
+	dummyHash   string
 }
 
 // NewAcceptInvitationUseCase wires the use case and precomputes the
@@ -91,9 +101,12 @@ func NewAcceptInvitationUseCase(deps AcceptInvitationDeps) (*AcceptInvitationUse
 		return nil, fmt.Errorf("hash timing-parity secret: %w", err)
 	}
 	return &AcceptInvitationUseCase{
-		tx:     deps.Transactor,
-		audit:  deps.Audit,
-		hasher: deps.Hasher,
+		invitations: deps.Invitations,
+		users:       deps.Users,
+		merchants:   deps.Merchants,
+		tx:          deps.Transactor,
+		audit:       deps.Audit,
+		hasher:      deps.Hasher,
 		opener: sessionOpener{
 			issuer: deps.Issuer, tokens: deps.Tokens, ids: deps.IDs, ttl: deps.RefreshTokenTTL,
 		},
@@ -105,6 +118,12 @@ func NewAcceptInvitationUseCase(deps AcceptInvitationDeps) (*AcceptInvitationUse
 
 func requireAcceptDeps(deps AcceptInvitationDeps) error {
 	switch {
+	case deps.Invitations == nil:
+		return fmt.Errorf("%w: invitations preflight reader required", domain.ErrValidation)
+	case deps.Users == nil:
+		return fmt.Errorf("%w: users reader required", domain.ErrValidation)
+	case deps.Merchants == nil:
+		return fmt.Errorf("%w: merchants reader required", domain.ErrValidation)
 	case deps.Transactor == nil:
 		return fmt.Errorf("%w: transactor required", domain.ErrValidation)
 	case deps.Audit == nil:
@@ -124,39 +143,74 @@ func requireAcceptDeps(deps AcceptInvitationDeps) error {
 	}
 }
 
-// Execute claims the invitation and, in that same transaction, resolves the
-// invitee, writes the membership, opens the dashboard session and appends
-// member.joined. Any refusal or failure rolls the whole transaction back, the
-// claim included, so the token stays claimable.
-//
-// The invited email is known only from the claim: reading the invitation
-// before it would reopen the existence oracle InvitationClaimer forbids. So
-// the account checks run right after the claim, before any write.
+// preparedAccept carries the internal preflight snapshot and outside-tx
+// Argon2id result into the accept transaction. Nothing in it is ever returned
+// to callers; the transaction re-checks every field it relied on.
+type preparedAccept struct {
+	invitationID uuid.UUID
+	merchantID   uuid.UUID
+	email        string
+
+	// existing is true when preflight found a user for email.
+	existing bool
+
+	// New-user fields (when existing is false).
+	newUserID    uuid.UUID
+	newUserName  string
+	passwordHash string
+
+	// Existing-user fields (when existing is true).
+	userID          uuid.UUID
+	status          domain.UserStatus
+	storedHash      string
+	sessionAuthTime time.Time
+}
+
+// Execute runs a read-only preflight outside any transaction to check that the
+// token is pending and its merchant allows a session, then runs all Argon2id
+// work (password hashing for a new user, or one password verification with
+// dummy-hash timing parity for an existing user) before InInvitationAcceptTx
+// opens. Inside the transaction it claims the token, re-checks the invitation,
+// merchant and invitee invariants without hashing or verifying, writes the
+// user/membership/session and appends member.joined. Any refusal or failure
+// rolls the whole transaction back, the claim included, so the token stays
+// claimable.
 //
 // Errors:
 //   - an unknown, expired, revoked or already accepted token, a lost
-//     concurrent claim, or a merchant that does not allow a dashboard session:
-//     domain.ErrInvitationUnavailable;
+//     concurrent claim, a race that invalidates preflight, or a merchant that
+//     does not allow a dashboard session: domain.ErrInvitationUnavailable;
 //   - no user with the invited email and a missing or invalid name or
 //     password: domain.ErrValidation;
 //   - an existing user without a session of that account or a password:
 //     ErrAuthenticationRequired;
-//   - a wrong password, or a disabled user with any proof:
-//     domain.ErrInvalidCredentials, after one password verification as login;
+//   - a wrong password, a disabled user with any proof, or an existing user
+//     whose state changed before the transaction: domain.ErrInvalidCredentials,
+//     after one password verification as login;
 //   - an invitee who is already an active member: domain.ErrMembershipExists.
 func (uc *AcceptInvitationUseCase) Execute(ctx context.Context, in AcceptInvitationInput) (SessionTokens, error) {
 	if in.Token == "" || hasControlChar(in.Token) {
 		return SessionTokens{}, domain.ErrInvitationUnavailable
 	}
-	now := uc.clock.Now()
 	tokenHash := HashInvitationToken(in.Token)
+	prepared, err := uc.preflight(ctx, tokenHash, in)
+	if err != nil {
+		return SessionTokens{}, err
+	}
 	var session SessionTokens
-	err := uc.tx.InInvitationAcceptTx(ctx, func(ctx context.Context, tx InvitationAcceptTx) error {
+	err = uc.tx.InInvitationAcceptTx(ctx, func(ctx context.Context, tx InvitationAcceptTx) error {
+		now := uc.clock.Now()
 		inv, err := tx.Claimer.ClaimByTokenHash(ctx, tokenHash, now)
 		if err != nil {
 			return err
 		}
-		user, authTime, err := uc.invitee(ctx, tx, inv.Email, in, now)
+		if inv.ID != prepared.invitationID || inv.MerchantID != prepared.merchantID || inv.Email != prepared.email {
+			return domain.ErrInvitationUnavailable
+		}
+		if err := requireAcceptMerchant(ctx, tx.Merchants, inv.MerchantID); err != nil {
+			return err
+		}
+		user, authTime, err := resolveInvitee(ctx, tx, prepared, inv.Email, now)
 		if err != nil {
 			return err
 		}
@@ -185,74 +239,166 @@ func (uc *AcceptInvitationUseCase) Execute(ctx context.Context, in AcceptInvitat
 	return session, nil
 }
 
-// invitee returns the user who joins and the auth_time of the new session.
-// A new account and a password proof are proved now; a session proof keeps
-// the auth_time of its access token, so accepting never renews step-up.
-func (uc *AcceptInvitationUseCase) invitee(
+// preflight checks the pending invitation and its merchant on pool-backed
+// readers and completes all Argon2id work before InInvitationAcceptTx opens.
+func (uc *AcceptInvitationUseCase) preflight(
 	ctx context.Context,
-	tx InvitationAcceptTx,
-	email string,
+	tokenHash string,
+	in AcceptInvitationInput,
+) (preparedAccept, error) {
+	now := uc.clock.Now()
+	inv, err := uc.invitations.GetPendingByTokenHash(ctx, tokenHash, now)
+	if err != nil {
+		return preparedAccept{}, err
+	}
+	if err := requireAcceptMerchant(ctx, uc.merchants, inv.MerchantID); err != nil {
+		return preparedAccept{}, err
+	}
+	prepared := preparedAccept{
+		invitationID: inv.ID,
+		merchantID:   inv.MerchantID,
+		email:        inv.Email,
+	}
+	user, err := uc.users.GetByEmail(ctx, inv.Email)
+	if errors.Is(err, domain.ErrUserNotFound) {
+		return uc.prepareNewInvitee(prepared, in, now)
+	}
+	if err != nil {
+		return preparedAccept{}, fmt.Errorf("load invitee: %w", err)
+	}
+	sessionAuthTime, err := uc.proveAccount(user, in)
+	if err != nil {
+		return preparedAccept{}, err
+	}
+	prepared.existing = true
+	prepared.userID = user.ID
+	prepared.status = user.Status
+	prepared.storedHash = user.PasswordHash
+	prepared.sessionAuthTime = sessionAuthTime
+	return prepared, nil
+}
+
+// prepareNewInvitee validates the new user's name and password and computes
+// the Argon2id hash before the transaction opens.
+func (uc *AcceptInvitationUseCase) prepareNewInvitee(
+	prepared preparedAccept,
 	in AcceptInvitationInput,
 	now time.Time,
+) (preparedAccept, error) {
+	draft, err := domain.NewUser(uc.ids.NewUUID(), prepared.email, now)
+	if err != nil {
+		return preparedAccept{}, err
+	}
+	if err := draft.SetName(in.Name); err != nil {
+		return preparedAccept{}, err
+	}
+	password, err := domain.NewPassword(in.Password)
+	if err != nil {
+		return preparedAccept{}, err
+	}
+	hash, err := uc.hasher.Hash(password.Plaintext())
+	if err != nil {
+		return preparedAccept{}, fmt.Errorf("hash password: %w", err)
+	}
+	if err := draft.ChangePassword(hash, now); err != nil {
+		return preparedAccept{}, err
+	}
+	prepared.newUserID = draft.ID
+	prepared.newUserName = draft.Name
+	prepared.passwordHash = hash
+	return prepared, nil
+}
+
+// requireAcceptMerchant checks that merchantID exists and allows a dashboard
+// session (active or pending), mapping a missing or disallowed merchant to
+// domain.ErrInvitationUnavailable.
+func requireAcceptMerchant(ctx context.Context, merchants SessionMerchantReader, merchantID uuid.UUID) error {
+	err := requireSessionMerchant(ctx, merchants, merchantID)
+	if errors.Is(err, errSessionNotAllowed) {
+		return domain.ErrInvitationUnavailable
+	}
+	return err
+}
+
+// resolveInvitee re-checks the invitee inside the accept transaction against
+// what preflight observed and proved, without running Argon2id. A new user is
+// stored with the hash prepared outside; an existing user must keep the same
+// id, active status and password hash, and gets their email marked verified.
+func resolveInvitee(
+	ctx context.Context,
+	tx InvitationAcceptTx,
+	prepared preparedAccept,
+	email string,
+	now time.Time,
 ) (domain.User, time.Time, error) {
-	user, err := tx.Users.GetByEmail(ctx, email)
-	if errors.Is(err, domain.ErrUserNotFound) {
-		created, err := uc.createInvitee(ctx, tx, email, in, now)
+	current, err := tx.Users.GetByEmail(ctx, email)
+	if !prepared.existing {
+		if err == nil {
+			return domain.User{}, time.Time{}, domain.ErrInvitationUnavailable
+		}
+		if !errors.Is(err, domain.ErrUserNotFound) {
+			return domain.User{}, time.Time{}, fmt.Errorf("load invitee: %w", err)
+		}
+		created, err := createPreparedInvitee(ctx, tx.Users, prepared, email, now)
 		return created, now, err
+	}
+	if errors.Is(err, domain.ErrUserNotFound) {
+		return domain.User{}, time.Time{}, rejectCredentials(reasonEmailOrPassword)
 	}
 	if err != nil {
 		return domain.User{}, time.Time{}, fmt.Errorf("load invitee: %w", err)
 	}
-	authTime, err := uc.proveAccount(user, in, now)
-	if err != nil {
+	if current.ID != prepared.userID ||
+		current.Status != domain.UserActive ||
+		current.Status != prepared.status ||
+		current.PasswordHash != prepared.storedHash {
+		return domain.User{}, time.Time{}, rejectCredentials(reasonEmailOrPassword)
+	}
+	if err := verifyInviteeEmail(ctx, tx, &current, now); err != nil {
 		return domain.User{}, time.Time{}, err
 	}
-	if err := verifyInviteeEmail(ctx, tx, &user, now); err != nil {
-		return domain.User{}, time.Time{}, err
+	authTime := now
+	if !prepared.sessionAuthTime.IsZero() {
+		authTime = prepared.sessionAuthTime
 	}
-	return user, authTime, nil
+	return current, authTime, nil
 }
 
-// createInvitee stores an active user with the invited email, verified now:
-// the token arrived at that address.
-func (uc *AcceptInvitationUseCase) createInvitee(
+// createPreparedInvitee stores an active user with the invited email and the
+// password hash computed during preflight, verified now: the token arrived at
+// that address.
+func createPreparedInvitee(
 	ctx context.Context,
-	tx InvitationAcceptTx,
+	users InvitedUserStore,
+	prepared preparedAccept,
 	email string,
-	in AcceptInvitationInput,
 	now time.Time,
 ) (domain.User, error) {
-	user, err := domain.NewUser(uc.ids.NewUUID(), email, now)
+	user, err := domain.NewUser(prepared.newUserID, email, now)
 	if err != nil {
 		return domain.User{}, err
 	}
-	if err := user.SetName(in.Name); err != nil {
+	if err := user.SetName(prepared.newUserName); err != nil {
 		return domain.User{}, err
 	}
-	password, err := domain.NewPassword(in.Password)
-	if err != nil {
-		return domain.User{}, err
-	}
-	hash, err := uc.hasher.Hash(password.Plaintext())
-	if err != nil {
-		return domain.User{}, fmt.Errorf("hash password: %w", err)
-	}
-	if err := user.ChangePassword(hash, now); err != nil {
+	if err := user.ChangePassword(prepared.passwordHash, now); err != nil {
 		return domain.User{}, err
 	}
 	if err := user.VerifyEmail(now); err != nil {
 		return domain.User{}, err
 	}
-	if err := tx.Users.Create(ctx, user); err != nil {
+	if err := users.Create(ctx, user); err != nil {
 		return domain.User{}, fmt.Errorf("save user: %w", err)
 	}
 	return user, nil
 }
 
 // proveAccount accepts a session of the account or its password and returns
-// the auth_time of the new session. A disabled user, or a status this process
-// does not know, is refused like a wrong password and never named.
-func (uc *AcceptInvitationUseCase) proveAccount(user domain.User, in AcceptInvitationInput, now time.Time) (time.Time, error) {
+// the session's auth_time (or zero when proved by password, so the session
+// opened in the transaction gets auth_time = now). A disabled user, or a
+// status this process does not know, is refused like a wrong password and
+// never named.
+func (uc *AcceptInvitationUseCase) proveAccount(user domain.User, in AcceptInvitationInput) (time.Time, error) {
 	if authTime, ok := sessionProves(user, in.Session); ok {
 		if user.Status != domain.UserActive {
 			return time.Time{}, rejectCredentials(reasonEmailOrPassword)
@@ -265,7 +411,7 @@ func (uc *AcceptInvitationUseCase) proveAccount(user domain.User, in AcceptInvit
 	if err := uc.verifyPassword(user, in.Password); err != nil {
 		return time.Time{}, err
 	}
-	return now, nil
+	return time.Time{}, nil
 }
 
 // verifyPassword runs exactly one password verification, against the user's

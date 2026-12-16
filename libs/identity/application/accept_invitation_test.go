@@ -20,8 +20,9 @@ import (
 type acceptHarness struct {
 	db     *invitationDB
 	uc     *application.AcceptInvitationUseCase
-	hasher *phcHasher
+	hasher *noTxHasher
 	issuer *sessionIssuer
+	clock  *stepClock
 	inv    domain.Invitation
 }
 
@@ -31,15 +32,24 @@ func newAcceptHarness(t *testing.T) *acceptHarness {
 	db.addMerchant(fakeMerchantID, domain.MerchantActive)
 	inv := acceptInvitation(t, fixtureAcceptToken, nil)
 	db.addInvitation(inv)
-	h := &acceptHarness{db: db, hasher: &phcHasher{}, issuer: &sessionIssuer{}, inv: inv}
+	h := &acceptHarness{
+		db:     db,
+		hasher: &noTxHasher{phcHasher: &phcHasher{}, db: db},
+		issuer: &sessionIssuer{},
+		clock:  &stepClock{t: sessionNow},
+		inv:    inv,
+	}
 	uc, err := application.NewAcceptInvitationUseCase(application.AcceptInvitationDeps{
+		Invitations:     db,
+		Users:           db,
+		Merchants:       db,
 		Transactor:      db,
 		Audit:           db,
 		Hasher:          h.hasher,
 		Issuer:          h.issuer,
 		Tokens:          &seqOpaqueTokens{},
 		IDs:             &seqIDs{},
-		Clock:           fixedClock{t: sessionNow},
+		Clock:           h.clock,
 		RefreshTokenTTL: fixtureRefreshTTL,
 	})
 	if err != nil {
@@ -489,6 +499,10 @@ func TestAcceptInvitation_UnavailableToken(t *testing.T) {
 				t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
 			}
 			requireNoLeak(t, err)
+			if h.hasher.hashes.Load() != 0 || h.hasher.verifies.Load() != 0 || h.db.acceptTxOpens.Load() != 0 {
+				t.Fatalf("hashes=%d verifies=%d txOpens=%d, want 0",
+					h.hasher.hashes.Load(), h.hasher.verifies.Load(), h.db.acceptTxOpens.Load())
+			}
 			users, memberships, audit, refresh := h.db.counts()
 			if users+memberships+audit+refresh != 0 {
 				t.Fatalf("committed users=%d memberships=%d audit=%d refresh=%d", users, memberships, audit, refresh)
@@ -497,16 +511,361 @@ func TestAcceptInvitation_UnavailableToken(t *testing.T) {
 	}
 }
 
-func TestAcceptInvitation_SuspendedMerchantKeepsTheInvitation(t *testing.T) {
+func TestAcceptInvitation_PendingMerchantIsAllowed(t *testing.T) {
 	h := newAcceptHarness(t)
-	h.db.addMerchant(fakeMerchantID, domain.MerchantSuspended)
+	h.db.addMerchant(fakeMerchantID, domain.MerchantPending)
 
-	_, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
-
-	if !errors.Is(err, domain.ErrInvitationUnavailable) {
-		t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+	got, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
+	if err != nil {
+		t.Fatalf("accept: %v", err)
 	}
-	h.requireNotConsumed(t, 0, 0)
+	u, ok := h.db.user(fixtureLoginEmail)
+	if !ok {
+		t.Fatal("user was not created")
+	}
+	h.requireJoined(t, got, u.ID, sessionNow)
+}
+
+func TestAcceptInvitation_DisallowedMerchantRefusesBeforeProof(t *testing.T) {
+	for _, merchantCase := range []struct {
+		name  string
+		setup func(*acceptHarness)
+	}{
+		{"suspended", func(h *acceptHarness) { h.db.addMerchant(fakeMerchantID, domain.MerchantSuspended) }},
+		{"missing", func(h *acceptHarness) { h.db.deleteMerchant(fakeMerchantID) }},
+	} {
+		t.Run(merchantCase.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name            string
+				seedUser        bool
+				activeMember    bool
+				input           func(u domain.User) application.AcceptInvitationInput
+				wantUsers       int
+				wantMemberships int
+			}{
+				{
+					name: "no proof", seedUser: true, wantUsers: 1,
+					input: func(domain.User) application.AcceptInvitationInput { return application.AcceptInvitationInput{} },
+				},
+				{
+					name: "wrong password", seedUser: true, wantUsers: 1,
+					input: func(domain.User) application.AcceptInvitationInput {
+						return application.AcceptInvitationInput{Password: fakeWrongPassword}
+					},
+				},
+				{
+					name: "valid password", seedUser: true, wantUsers: 1,
+					input: func(domain.User) application.AcceptInvitationInput {
+						return application.AcceptInvitationInput{Password: fakePassword}
+					},
+				},
+				{
+					name: "session", seedUser: true, wantUsers: 1,
+					input: func(u domain.User) application.AcceptInvitationInput {
+						return application.AcceptInvitationInput{Session: dashboardSession(u.ID, fixtureLoginEmail)}
+					},
+				},
+				{
+					name: "active member", seedUser: true, activeMember: true, wantUsers: 1, wantMemberships: 1,
+					input: func(u domain.User) application.AcceptInvitationInput {
+						return application.AcceptInvitationInput{Session: dashboardSession(u.ID, fixtureLoginEmail)}
+					},
+				},
+				{
+					name: "new user",
+					input: func(domain.User) application.AcceptInvitationInput {
+						return application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword}
+					},
+				},
+				{
+					name: "new user without password",
+					input: func(domain.User) application.AcceptInvitationInput {
+						return application.AcceptInvitationInput{}
+					},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					h := newAcceptHarness(t)
+					merchantCase.setup(h)
+					var u domain.User
+					if tc.seedUser {
+						u = h.addInvitee(t, domain.UserActive, true)
+					}
+					if tc.activeMember {
+						h.db.addMembership(mustMembership(t, fakeMerchantID, u.ID, domain.MembershipActive))
+					}
+
+					_, err := h.accept(tc.input(u))
+
+					if !errors.Is(err, domain.ErrInvitationUnavailable) {
+						t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+					}
+					requireNoLeak(t, err)
+					h.requireNotConsumed(t, tc.wantUsers, tc.wantMemberships)
+					if h.hasher.hashes.Load() != 0 || h.hasher.verifies.Load() != 0 {
+						t.Fatalf("hashes=%d verifies=%d, want 0 for disallowed merchant",
+							h.hasher.hashes.Load(), h.hasher.verifies.Load())
+					}
+					if h.db.acceptTxOpens.Load() != 0 {
+						t.Fatalf("acceptTxOpens = %d, want 0", h.db.acceptTxOpens.Load())
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAcceptInvitation_Argon2idRunsOutsideTransaction(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		setup        func(*acceptHarness)
+		input        application.AcceptInvitationInput
+		wantErr      error
+		wantHashes   int64
+		wantVerifies int64
+		wantTxOpens  int64
+	}{
+		{
+			name:        "new user hash",
+			input:       application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword},
+			wantHashes:  1,
+			wantTxOpens: 1,
+		},
+		{
+			name:         "existing user password verify",
+			setup:        func(h *acceptHarness) { h.addInvitee(t, domain.UserActive, true) },
+			input:        application.AcceptInvitationInput{Password: fakePassword},
+			wantVerifies: 1,
+			wantTxOpens:  1,
+		},
+		{
+			name:         "existing user wrong password verify",
+			setup:        func(h *acceptHarness) { h.addInvitee(t, domain.UserActive, true) },
+			input:        application.AcceptInvitationInput{Password: fakeWrongPassword},
+			wantErr:      domain.ErrInvalidCredentials,
+			wantVerifies: 1,
+			wantTxOpens:  0,
+		},
+		{
+			name: "existing user without password dummy verify",
+			setup: func(h *acceptHarness) {
+				h.db.addUser(mustUser(t, fixtureLoginEmail))
+			},
+			input:        application.AcceptInvitationInput{Password: fakePassword},
+			wantErr:      domain.ErrInvalidCredentials,
+			wantVerifies: 1,
+			wantTxOpens:  0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAcceptHarness(t)
+			if tc.setup != nil {
+				tc.setup(h)
+			}
+
+			_, err := h.accept(tc.input)
+
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("accept: %v", err)
+			}
+			if h.hasher.hashes.Load() != tc.wantHashes || h.hasher.verifies.Load() != tc.wantVerifies {
+				t.Fatalf("hashes=%d verifies=%d, want %d/%d",
+					h.hasher.hashes.Load(), h.hasher.verifies.Load(), tc.wantHashes, tc.wantVerifies)
+			}
+			if h.hasher.hashInTx.Load() != 0 || h.hasher.verifyInTx.Load() != 0 ||
+				h.hasher.hashAfterTx.Load() != 0 || h.hasher.verifyAfterTx.Load() != 0 {
+				t.Fatalf("argon2id ran inside/after tx: hashInTx=%d verifyInTx=%d hashAfterTx=%d verifyAfterTx=%d",
+					h.hasher.hashInTx.Load(), h.hasher.verifyInTx.Load(),
+					h.hasher.hashAfterTx.Load(), h.hasher.verifyAfterTx.Load())
+			}
+			if h.db.acceptTxOpens.Load() != tc.wantTxOpens {
+				t.Fatalf("acceptTxOpens = %d, want %d", h.db.acceptTxOpens.Load(), tc.wantTxOpens)
+			}
+		})
+	}
+}
+
+func TestAcceptInvitation_RaceBetweenPreflightAndClaim(t *testing.T) {
+	t.Run("invitation revoked before claim", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		h.db.beforeAcceptTx = func() {
+			h.db.replaceInvitation(h.inv.ID, func(inv *domain.Invitation) { _ = inv.Revoke(sessionNow) })
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
+		if !errors.Is(err, domain.ErrInvitationUnavailable) {
+			t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 0, 0)
+		if h.hasher.hashInTx.Load() != 0 {
+			t.Fatalf("hashInTx = %d, want 0", h.hasher.hashInTx.Load())
+		}
+	})
+
+	t.Run("invitation accepted before claim", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		h.addInvitee(t, domain.UserActive, true)
+		h.db.beforeAcceptTx = func() {
+			h.db.replaceInvitation(h.inv.ID, func(inv *domain.Invitation) { _ = inv.MarkAccepted(sessionNow) })
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Password: fakePassword})
+		if !errors.Is(err, domain.ErrInvitationUnavailable) {
+			t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+		}
+		requireNoLeak(t, err)
+		users, memberships, audit, refresh := h.db.counts()
+		if users != 1 || memberships != 0 || audit != 0 || refresh != 0 || h.db.commits.Load() != 0 {
+			t.Fatalf("committed users=%d memberships=%d audit=%d refresh=%d commits=%d",
+				users, memberships, audit, refresh, h.db.commits.Load())
+		}
+		if h.hasher.verifyInTx.Load() != 0 {
+			t.Fatalf("verifyInTx = %d, want 0", h.hasher.verifyInTx.Load())
+		}
+	})
+
+	t.Run("invitation expired before claim", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		h.db.beforeAcceptTx = func() {
+			h.clock.advance(domain.InvitationTTL + time.Second)
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
+		if !errors.Is(err, domain.ErrInvitationUnavailable) {
+			t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+		}
+		h.requireNotConsumed(t, 0, 0)
+	})
+
+	t.Run("merchant suspended before claim refuses active member without leaking", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		u := h.addInvitee(t, domain.UserActive, true)
+		h.db.addMembership(mustMembership(t, fakeMerchantID, u.ID, domain.MembershipActive))
+		h.db.beforeAcceptTx = func() {
+			h.db.addMerchant(fakeMerchantID, domain.MerchantSuspended)
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Password: fakePassword})
+		if !errors.Is(err, domain.ErrInvitationUnavailable) {
+			t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 1, 1)
+	})
+
+	t.Run("claimed invitation email or merchant diverged from preflight", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			change func(*domain.Invitation)
+		}{
+			{"email", func(inv *domain.Invitation) { inv.Email = fixtureUnknownEmail }},
+			{"merchant", func(inv *domain.Invitation) { inv.MerchantID = fakeOtherMerchantID }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newAcceptHarness(t)
+				h.db.addMerchant(fakeOtherMerchantID, domain.MerchantActive)
+				h.db.beforeAcceptTx = func() {
+					h.db.replaceInvitation(h.inv.ID, tc.change)
+				}
+
+				_, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
+				if !errors.Is(err, domain.ErrInvitationUnavailable) {
+					t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+				}
+				h.requireNotConsumed(t, 0, 0)
+			})
+		}
+	})
+
+	t.Run("user created between preflight and claim", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		var created domain.User
+		h.db.beforeAcceptTx = func() {
+			created = h.addInvitee(t, domain.UserActive, true)
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
+		if !errors.Is(err, domain.ErrInvitationUnavailable) {
+			t.Fatalf("err = %v, want ErrInvitationUnavailable", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 1, 0)
+		h.requirePasswordKept(t, created)
+	})
+
+	t.Run("existing user password hash changed before claim", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		before := h.addInvitee(t, domain.UserActive, false)
+		h.db.beforeAcceptTx = func() {
+			changed := before
+			if err := changed.ChangePassword(fixtureDivergedPasswordHash, sessionNow); err != nil {
+				t.Fatalf("ChangePassword: %v", err)
+			}
+			h.db.addUser(changed)
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Password: fakePassword})
+		if !errors.Is(err, domain.ErrInvalidCredentials) {
+			t.Fatalf("err = %v, want ErrInvalidCredentials", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 1, 0)
+		if h.hasher.verifies.Load() != 1 || h.hasher.verifyInTx.Load() != 0 || h.hasher.verifyAfterTx.Load() != 0 {
+			t.Fatalf("verifies=%d verifyInTx=%d verifyAfterTx=%d, want 1/0/0",
+				h.hasher.verifies.Load(), h.hasher.verifyInTx.Load(), h.hasher.verifyAfterTx.Load())
+		}
+		if after, _ := h.db.user(fixtureLoginEmail); after.EmailVerifiedAt != nil {
+			t.Fatal("user email was verified after password changed")
+		}
+	})
+
+	t.Run("existing user disabled before claim", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		before := h.addInvitee(t, domain.UserActive, false)
+		h.db.beforeAcceptTx = func() {
+			disabled := before
+			disabled.Status = domain.UserDisabled
+			h.db.addUser(disabled)
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Password: fakePassword})
+		if !errors.Is(err, domain.ErrInvalidCredentials) {
+			t.Fatalf("err = %v, want ErrInvalidCredentials", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 1, 0)
+		if h.hasher.verifies.Load() != 1 || h.hasher.verifyInTx.Load() != 0 {
+			t.Fatalf("verifies=%d verifyInTx=%d, want 1/0", h.hasher.verifies.Load(), h.hasher.verifyInTx.Load())
+		}
+		if after, _ := h.db.user(fixtureLoginEmail); after.EmailVerifiedAt != nil {
+			t.Fatal("disabled user email was verified")
+		}
+	})
+
+	t.Run("existing user replaced with another id before claim", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		before := h.addInvitee(t, domain.UserActive, true)
+		h.db.beforeAcceptTx = func() {
+			replaced := before
+			replaced.ID = fixtureOtherUserID
+			h.db.addUser(replaced)
+		}
+
+		_, err := h.accept(application.AcceptInvitationInput{Password: fakePassword})
+		if !errors.Is(err, domain.ErrInvalidCredentials) {
+			t.Fatalf("err = %v, want ErrInvalidCredentials", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 1, 0)
+		if h.hasher.verifies.Load() != 1 || h.hasher.verifyInTx.Load() != 0 {
+			t.Fatalf("verifies=%d verifyInTx=%d, want 1/0", h.hasher.verifies.Load(), h.hasher.verifyInTx.Load())
+		}
+	})
 }
 
 // TestAcceptInvitation_AuditRunsInTheTransaction proves member.joined is
@@ -558,13 +917,17 @@ func TestAcceptInvitation_ConcurrentAcceptsHaveOneWinner(t *testing.T) {
 func TestNewAcceptInvitationUseCase_RequiresDeps(t *testing.T) {
 	db := newInvitationDB()
 	full := application.AcceptInvitationDeps{
-		Transactor: db, Audit: db, Hasher: &phcHasher{}, Issuer: &sessionIssuer{},
+		Invitations: db, Users: db, Merchants: db, Transactor: db, Audit: db,
+		Hasher: &phcHasher{}, Issuer: &sessionIssuer{},
 		Tokens: &seqOpaqueTokens{}, IDs: &seqIDs{}, Clock: fixedClock{t: sessionNow},
 	}
 	for _, tc := range []struct {
 		name   string
 		change func(*application.AcceptInvitationDeps)
 	}{
+		{"invitations", func(d *application.AcceptInvitationDeps) { d.Invitations = nil }},
+		{"users", func(d *application.AcceptInvitationDeps) { d.Users = nil }},
+		{"merchants", func(d *application.AcceptInvitationDeps) { d.Merchants = nil }},
 		{"transactor", func(d *application.AcceptInvitationDeps) { d.Transactor = nil }},
 		{"audit", func(d *application.AcceptInvitationDeps) { d.Audit = nil }},
 		{"hasher", func(d *application.AcceptInvitationDeps) { d.Hasher = nil }},

@@ -74,7 +74,9 @@ var (
 	_ application.InvitationCreator          = (*InvitationsRepo)(nil)
 	_ application.InvitationLister           = (*InvitationsRepo)(nil)
 	_ application.InvitationPendingReader    = (*InvitationsRepo)(nil)
+	_ application.InvitationPreflightReader  = (*InvitationsRepo)(nil)
 	_ application.InvitationRevoker          = (*InvitationsRepo)(nil)
+	_ application.SessionMerchantReader      = MerchantsRepo{}
 	_ application.UserEmailReader            = (*UsersRepo)(nil)
 	_ application.MembershipReader           = (*MembershipsRepo)(nil)
 )
