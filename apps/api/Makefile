@@ -17,6 +17,9 @@ C_RST := \033[0m
 C_BLD := \033[1m
 C_CYN := \033[36m
 
+SQUOTE     := '
+ESC_SQUOTE := '\''
+
 .PHONY: help
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\n$(C_BLD)apps/api$(C_RST) — targets:\n"} \
@@ -38,6 +41,14 @@ build: ## Build bin/api
 .PHONY: migrate
 migrate: ## Apply the identity and payments migrations as iris_migrator (IRIS_MIGRATOR_DATABASE_URL)
 	$(GO) run ./cmd/migrate
+
+# Creates the first platform admin and prints a one-time password-setup token
+# on stdout. Needs IRIS_APP_DATABASE_URL and a migrated database.
+.PHONY: bootstrap-admin
+bootstrap-admin: ## Create the first platform admin: make bootstrap-admin EMAIL=admin@example.com
+	@email='$(subst $(SQUOTE),$(ESC_SQUOTE),$(value EMAIL))'; \
+	[ -n "$$email" ] || { echo "EMAIL is required: make bootstrap-admin EMAIL=<email>" >&2; exit 2; }; \
+	$(GO) run ./cmd/irisctl bootstrap-admin --email="$$email"
 
 .PHONY: test
 test: ## go test -race

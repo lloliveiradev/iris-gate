@@ -1,7 +1,7 @@
-// Command irisctl is the operator CLI for merchants and API keys. It replaces
-// the public bootstrap HTTP routes closed by phase 06 (defect D8) and reuses
-// the identity use cases. It never logs: the only secret it handles, a new API
-// key, goes to stdout once.
+// Command irisctl is the operator CLI for merchants, API keys and the first
+// platform admin. It replaces the public bootstrap HTTP routes closed by phase
+// 06 (defect D8) and reuses the identity use cases. It never logs: the secrets
+// it handles, a new API key and a password_setup token, go to stdout once.
 package main
 
 import (
@@ -50,13 +50,24 @@ func realMain() int {
 	merchants, keys := identitypg.New(pool).Repos()
 	clock := identityapp.SystemClock{}
 	ids := identityapp.UUIDGen{}
+	bootstrapAdmin, err := identityapp.NewBootstrapAdminUseCase(identityapp.BootstrapAdminDeps{
+		Tx:     identitypg.NewBootstrapAdminTransactor(pool),
+		Tokens: identityapp.RandomOpaqueTokens{},
+		IDs:    ids,
+		Clock:  clock,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "irisctl: wire bootstrap-admin: %v\n", err)
+		return exitError
+	}
 	return cli{
 		createMerchant: identityapp.NewCreateMerchantUseCase(merchants, clock, ids),
 		issueAPIKey: identityapp.NewIssueAPIKeyUseCase(
 			merchants, keys, identityhasher.NewDefault(), identityhasher.SecretGenerator{}, clock, ids),
-		revokeAPIKey: identityapp.NewRevokeAPIKeyUseCase(keys, clock),
-		stdout:       os.Stdout,
-		stderr:       os.Stderr,
+		revokeAPIKey:   identityapp.NewRevokeAPIKeyUseCase(keys, clock),
+		bootstrapAdmin: bootstrapAdmin,
+		stdout:         os.Stdout,
+		stderr:         os.Stderr,
 	}.run(ctx, os.Args[1:])
 }
 
@@ -66,7 +77,7 @@ func needsDatabase(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case cmdCreateMerchant, cmdIssueAPIKey, cmdRevokeAPIKey:
+	case cmdCreateMerchant, cmdIssueAPIKey, cmdRevokeAPIKey, cmdBootstrapAdmin:
 		return true
 	}
 	return false

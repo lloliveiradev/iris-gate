@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -26,22 +27,35 @@ const (
 	cmdCreateMerchant = "create-merchant"
 	cmdIssueAPIKey    = "issue-api-key"
 	cmdRevokeAPIKey   = "revoke-api-key"
+	cmdBootstrapAdmin = "bootstrap-admin"
 )
 
-const usageText = `irisctl: operator CLI for merchants and API keys.
+// passwordSetupConfirmPath is the route that spends the password_setup token
+// bootstrap-admin prints (owner decision 16: the path and the token, not a
+// page URL).
+const passwordSetupConfirmPath = "/v1/auth/password-reset/confirm"
+
+const usageText = `irisctl: operator CLI for merchants, API keys and the first platform admin.
 
 Usage:
   irisctl create-merchant --legal-name <name> --document <14 digits> --contact-email <email> [--active]
   irisctl issue-api-key   --merchant-id <uuid> [--kind secret|restricted|publishable] [--scopes <a,b>]
   irisctl revoke-api-key  --merchant-id <uuid> --id <uuid>
+  irisctl bootstrap-admin --email <email>
 
 Pass --active on create-merchant for local/dev onboarding so the merchant starts
 active and can call payment routes immediately; without it, new merchants start
 pending. For issue-api-key, --kind defaults to secret when --scopes is empty;
 --scopes requires --kind restricted.
 
-Output is one JSON object on stdout. The API key secret is printed once, by
-issue-api-key, and is never stored or logged. Environment: IRIS_APP_DATABASE_URL.
+bootstrap-admin creates the first platform admin, without a password, and fails
+when a platform admin already exists. It prints a single-use setup token that
+expires in one hour: POST {"token", "new_password"} to confirm_path to set the
+password.
+
+Output is one JSON object on stdout. The API key secret (issue-api-key) and the
+setup token (bootstrap-admin) are printed once and are never stored in clear or
+logged. Environment: IRIS_APP_DATABASE_URL.
 `
 
 // Ports consumed by the CLI, shaped by the commands that need them. The
@@ -56,6 +70,9 @@ type (
 	apiKeyRevoker interface {
 		Execute(ctx context.Context, merchantID, id uuid.UUID) (domain.APIKey, error)
 	}
+	adminBootstrapper interface {
+		Execute(ctx context.Context, in identityapp.BootstrapAdminInput) (identityapp.BootstrapAdminOutput, error)
+	}
 )
 
 // cli dispatches the subcommands to the identity use cases.
@@ -63,6 +80,7 @@ type cli struct {
 	createMerchant merchantCreator
 	issueAPIKey    apiKeyIssuer
 	revokeAPIKey   apiKeyRevoker
+	bootstrapAdmin adminBootstrapper
 	stdout         io.Writer
 	stderr         io.Writer
 }
@@ -86,6 +104,8 @@ func (c cli) run(ctx context.Context, args []string) int {
 		out, err = c.runIssueAPIKey(ctx, rest)
 	case cmdRevokeAPIKey:
 		out, err = c.runRevokeAPIKey(ctx, rest)
+	case cmdBootstrapAdmin:
+		out, err = c.runBootstrapAdmin(ctx, rest)
 	case "-h", "--help", "help":
 		_, _ = fmt.Fprint(c.stdout, usageText)
 		return exitOK
@@ -261,6 +281,37 @@ func (c cli) runRevokeAPIKey(ctx context.Context, args []string) (any, error) {
 		return nil, fmt.Errorf("revoke api key: %w", err)
 	}
 	return revokedKeyOutput{ID: k.ID.String(), Status: string(k.Status)}, nil
+}
+
+// bootstrapAdminOutput carries the setup token. It is produced once, by
+// bootstrap-admin, and holds neither the email nor the token hash.
+type bootstrapAdminOutput struct {
+	UserID      string `json:"user_id"`
+	ConfirmPath string `json:"confirm_path"`
+	SetupToken  string `json:"setup_token"`
+	ExpiresAt   string `json:"expires_at"`
+}
+
+func (c cli) runBootstrapAdmin(ctx context.Context, args []string) (any, error) {
+	fs := c.newFlagSet(cmdBootstrapAdmin)
+	email := fs.String("email", "", "email of the first platform admin (required)")
+	if err := parse(fs, args); err != nil {
+		return nil, err
+	}
+	if *email == "" {
+		return nil, usageError{msg: "--email is required"}
+	}
+
+	admin, err := c.bootstrapAdmin.Execute(ctx, identityapp.BootstrapAdminInput{Email: *email})
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap admin: %w", err)
+	}
+	return bootstrapAdminOutput{
+		UserID:      admin.UserID.String(),
+		ConfirmPath: passwordSetupConfirmPath,
+		SetupToken:  admin.SetupToken,
+		ExpiresAt:   admin.ExpiresAt.UTC().Format(time.RFC3339),
+	}, nil
 }
 
 func parseUUIDFlag(flagName, value string) (uuid.UUID, error) {
