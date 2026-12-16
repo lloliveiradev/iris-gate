@@ -21,7 +21,6 @@ type ChangeMemberRoleInput struct {
 type ChangeMemberRoleDeps struct {
 	Transactor MembershipTransactor
 	Audit      AuditLog
-	Users      UserRepo
 	IDs        IDGen
 	Clock      Clock
 }
@@ -32,14 +31,13 @@ type ChangeMemberRoleDeps struct {
 type ChangeMemberRoleUseCase struct {
 	tx    MembershipTransactor
 	audit AuditLog
-	users UserRepo
 	ids   IDGen
 	clock Clock
 }
 
 // NewChangeMemberRoleUseCase wires the use case.
 func NewChangeMemberRoleUseCase(deps ChangeMemberRoleDeps) *ChangeMemberRoleUseCase {
-	return &ChangeMemberRoleUseCase{tx: deps.Transactor, audit: deps.Audit, users: deps.Users, ids: deps.IDs, clock: deps.Clock}
+	return &ChangeMemberRoleUseCase{tx: deps.Transactor, audit: deps.Audit, ids: deps.IDs, clock: deps.Clock}
 }
 
 // Execute changes the role and returns the member. The answers, none of which
@@ -71,11 +69,14 @@ func (uc *ChangeMemberRoleUseCase) Execute(ctx context.Context, in ChangeMemberR
 		if err != nil {
 			return err
 		}
-		user, err := memberUser(ctx, uc.users, in.UserID)
+		after, err := tx.ChangeRole(ctx, in.UserID, in.Role, now)
 		if err != nil {
 			return err
 		}
-		after, err := tx.ChangeRole(ctx, in.UserID, in.Role, now)
+		// The user is read on the transaction's connection, after the change
+		// is accepted: a pool read here would hold a second connection while
+		// this one keeps the row locks.
+		user, err := memberUser(ctx, tx, in.UserID)
 		if err != nil {
 			return err
 		}

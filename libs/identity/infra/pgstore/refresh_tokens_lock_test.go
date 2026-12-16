@@ -117,6 +117,17 @@ func TestRefreshTokens_SessionLockOrder(t *testing.T) {
 			want: []sqlCall{{sql: "SELECT user_id,"}, userShared, familyExclusive, {sql: "SELECT id,"}},
 		},
 		{
+			name: "switch liveness read",
+			run: func(r *RefreshTokensRepo) error {
+				_, err := r.GetLiveByFamilyForUpdate(context.Background(), lockTestUserID, lockTestFamilyID)
+				if errors.Is(err, domain.ErrRefreshTokenNotFound) {
+					return nil // the fake has no row for the locked read
+				}
+				return err
+			},
+			want: []sqlCall{userShared, familyExclusive, {sql: "SELECT id,"}},
+		},
+		{
 			name: "family revocation",
 			run: func(r *RefreshTokensRepo) error {
 				return r.RevokeFamily(context.Background(), lockTestUserID, lockTestFamilyID, at)
@@ -167,6 +178,9 @@ func TestRefreshTokens_SessionLocksNeedATransaction(t *testing.T) {
 	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	if _, err := repo.GetByTokenHashForUpdate(ctx, lockTestTokenHash); !errors.Is(err, errSessionLockNeedsTx) {
 		t.Errorf("GetByTokenHashForUpdate err = %v", err)
+	}
+	if _, err := repo.GetLiveByFamilyForUpdate(ctx, lockTestUserID, lockTestFamilyID); !errors.Is(err, errSessionLockNeedsTx) {
+		t.Errorf("GetLiveByFamilyForUpdate err = %v", err)
 	}
 	if err := repo.RevokeFamily(ctx, lockTestUserID, lockTestFamilyID, at); !errors.Is(err, errSessionLockNeedsTx) {
 		t.Errorf("RevokeFamily err = %v", err)

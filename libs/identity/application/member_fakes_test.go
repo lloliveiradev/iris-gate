@@ -59,6 +59,10 @@ type memberStore struct {
 	open      *lockedMembers
 	failAudit error
 	commits   int
+	// users backs MembershipTx.User; userReads counts those reads, which
+	// only ever happen inside a transaction.
+	users     fakeUsers
+	userReads int
 }
 
 func newMemberStore(rows ...domain.Membership) *memberStore {
@@ -70,15 +74,17 @@ func newMemberStore(rows ...domain.Membership) *memberStore {
 }
 
 // seededMemberStore holds the four members of fakeMerchantID and the outsider
-// of fakeOtherMerchantID.
+// of fakeOtherMerchantID, and their users.
 func seededMemberStore() *memberStore {
-	return newMemberStore(
+	s := newMemberStore(
 		memberRow(fakeMerchantID, fakeOwnerID, domain.RoleOwner, domain.MembershipActive),
 		memberRow(fakeMerchantID, fakeAdminID, domain.RoleAdmin, domain.MembershipActive),
 		memberRow(fakeMerchantID, fakeViewerID, domain.RoleViewer, domain.MembershipActive),
 		memberRow(fakeMerchantID, fakeRemovedMemberID, domain.RoleDeveloper, domain.MembershipRemoved),
 		memberRow(fakeOtherMerchantID, fakeOutsiderID, domain.RoleOwner, domain.MembershipActive),
 	)
+	s.users = memberUsers()
+	return s
 }
 
 func memberRow(merchantID, userID uuid.UUID, role domain.Role, status domain.MembershipStatus) domain.Membership {
@@ -91,7 +97,7 @@ func (s *memberStore) InMembershipTx(ctx context.Context, merchantID uuid.UUID, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	tx := &lockedMembers{}
+	tx := &lockedMembers{parent: s}
 	for key, m := range s.rows {
 		if key.merchantID == merchantID {
 			tx.rows = append(tx.rows, m)
@@ -173,8 +179,19 @@ func (s *memberStore) setRow(m domain.Membership) {
 
 // lockedMembers is one merchant's rows inside an open memberStore transaction.
 type lockedMembers struct {
-	rows  []domain.Membership
-	audit []domain.AuditEvent
+	parent *memberStore
+	rows   []domain.Membership
+	audit  []domain.AuditEvent
+}
+
+// User reads the store's users. It answers only the open transaction, whose
+// callback holds the store lock, as the transaction's connection would.
+func (t *lockedMembers) User(ctx context.Context, userID uuid.UUID) (domain.User, error) {
+	if t.parent.open != t {
+		return domain.User{}, errors.New("user read outside the open membership transaction")
+	}
+	t.parent.userReads++
+	return t.parent.users.GetByID(ctx, userID)
 }
 
 func (t *lockedMembers) Membership(userID uuid.UUID) (domain.Membership, error) {

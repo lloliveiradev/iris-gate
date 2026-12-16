@@ -27,6 +27,10 @@ type MembershipTx interface {
 	// member answers domain.ErrMembershipNotFound.
 	Membership(userID uuid.UUID) (domain.Membership, error)
 
+	// User reads a user on the transaction's connection, never on another
+	// pool connection. A missing user answers domain.ErrUserNotFound.
+	User(ctx context.Context, userID uuid.UUID) (domain.User, error)
+
 	// ChangeRole applies Membership.ChangeRole and saves the row. The owner
 	// role, as source or as target, is refused by the domain and nothing is
 	// written.

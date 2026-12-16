@@ -12,7 +12,7 @@ import (
 
 func changeRoleUseCase(store *memberStore) *application.ChangeMemberRoleUseCase {
 	return application.NewChangeMemberRoleUseCase(application.ChangeMemberRoleDeps{
-		Transactor: store, Audit: store, Users: memberUsers(), IDs: &seqIDs{}, Clock: fixedClock{t: memberNow},
+		Transactor: store, Audit: store, IDs: &seqIDs{}, Clock: fixedClock{t: memberNow},
 	})
 }
 
@@ -51,6 +51,10 @@ func TestChangeMemberRole_ChangesTheRoleAndAuditsInTheSameTransaction(t *testing
 			if store.commits != 1 {
 				t.Errorf("commits = %d, want 1", store.commits)
 			}
+			// The name and email came from the transaction, not a pool read.
+			if store.userReads != 1 {
+				t.Errorf("user reads on the transaction = %d, want 1", store.userReads)
+			}
 		})
 	}
 }
@@ -72,6 +76,9 @@ func TestChangeMemberRole_SameRoleAppendsNoEvent(t *testing.T) {
 	if _, events := store.snapshot(); len(events) != 0 {
 		t.Errorf("audit events = %d, want 0", len(events))
 	}
+	if store.userReads != 1 {
+		t.Errorf("user reads on the transaction = %d, want 1", store.userReads)
+	}
 }
 
 func TestChangeMemberRole_RefusalsWriteNothing(t *testing.T) {
@@ -83,6 +90,9 @@ func TestChangeMemberRole_RefusalsWriteNothing(t *testing.T) {
 		userID    uuid.UUID
 		role      domain.Role
 		want      error
+		// userReads is how many user reads reached the transaction: none
+		// before the role change is accepted.
+		userReads int
 	}{
 		"viewer lacks members.manage": {
 			principal: asMember(fakeViewerID, domain.RoleViewer),
@@ -130,6 +140,11 @@ func TestChangeMemberRole_RefusalsWriteNothing(t *testing.T) {
 			principal: asMember(fakeAdminID, domain.RoleAdmin),
 			userID:    fakeStaffID, role: domain.RoleViewer, want: domain.ErrMembershipNotFound,
 		},
+		"member without a user record": {
+			principal: asMember(fakeAdminID, domain.RoleAdmin),
+			setup:     func(s *memberStore) { delete(s.users.byID, fakeViewerID) },
+			userID:    fakeViewerID, role: domain.RoleDeveloper, want: domain.ErrMembershipNotFound, userReads: 1,
+		},
 		"no user id": {
 			principal: asMember(fakeAdminID, domain.RoleAdmin),
 			userID:    uuid.Nil, role: domain.RoleViewer, want: domain.ErrValidation,
@@ -154,6 +169,9 @@ func TestChangeMemberRole_RefusalsWriteNothing(t *testing.T) {
 				})
 				return err
 			})
+			if store.userReads != tc.userReads {
+				t.Errorf("user reads on the transaction = %d, want %d", store.userReads, tc.userReads)
+			}
 		})
 	}
 }

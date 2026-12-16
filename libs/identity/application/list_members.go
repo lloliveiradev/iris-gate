@@ -158,11 +158,11 @@ func lockedActiveMember(tx MembershipTx, userID uuid.UUID) (domain.Membership, e
 	return m, nil
 }
 
-// memberUser loads the target's user inside the transaction callback, so a
-// failed read rolls the change back. A missing user is reported as a missing
-// membership.
-func memberUser(ctx context.Context, users UserRepo, userID uuid.UUID) (domain.User, error) {
-	user, err := users.GetByID(ctx, userID)
+// memberUser loads the target's user on tx, the transaction that holds the
+// row locks, so a failed read rolls the change back. A missing user is
+// reported as a missing membership.
+func memberUser(ctx context.Context, tx MembershipTx, userID uuid.UUID) (domain.User, error) {
+	user, err := tx.User(ctx, userID)
 	if errors.Is(err, domain.ErrUserNotFound) {
 		return domain.User{}, fmt.Errorf("%w: user not found", domain.ErrMembershipNotFound)
 	}
