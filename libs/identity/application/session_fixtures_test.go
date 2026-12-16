@@ -198,6 +198,18 @@ func (s *fakeTxTokens) GetByTokenHashForUpdate(_ context.Context, hash string) (
 	return domain.RefreshToken{}, domain.ErrRefreshTokenNotFound
 }
 
+func (s *fakeTxTokens) GetLiveByFamilyForUpdate(_ context.Context, userID, familyID uuid.UUID) (domain.RefreshToken, error) {
+	if s.failRead != nil {
+		return domain.RefreshToken{}, s.failRead
+	}
+	for _, t := range s.rows {
+		if t.UserID == userID && t.FamilyID == familyID && t.ReplacedBy == nil && t.RevokedAt == nil {
+			return t, nil
+		}
+	}
+	return domain.RefreshToken{}, domain.ErrRefreshTokenNotFound
+}
+
 func (s *fakeTxTokens) MarkRotated(_ context.Context, t domain.RefreshToken) error {
 	stored, ok := s.rows[t.ID]
 	if !ok || stored.ReplacedBy != nil || stored.RevokedAt != nil {

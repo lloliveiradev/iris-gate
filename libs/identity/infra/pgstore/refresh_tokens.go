@@ -71,6 +71,26 @@ func (r *RefreshTokensRepo) GetByTokenHashForUpdate(ctx context.Context, tokenHa
 	return r.get(ctx, q, tokenHash)
 }
 
+// GetLiveByFamilyForUpdate takes the session locks of the user's family (the
+// user lock shared, the family lock exclusive) until the caller's transaction
+// ends, then loads and locks the family's token that is neither rotated nor
+// revoked. Expiry is the caller's check. It returns
+// domain.ErrRefreshTokenNotFound when the family has no such token. It must
+// run on a pgx.Tx; any other db answers errSessionLockNeedsTx.
+func (r *RefreshTokensRepo) GetLiveByFamilyForUpdate(ctx context.Context, userID, familyID uuid.UUID) (domain.RefreshToken, error) {
+	tx, ok := r.db.(pgx.Tx)
+	if !ok {
+		return domain.RefreshToken{}, errSessionLockNeedsTx
+	}
+	if err := lockFamily(ctx, tx, userID, familyID); err != nil {
+		return domain.RefreshToken{}, err
+	}
+	const q = `SELECT ` + refreshTokenColumns + ` FROM refresh_tokens
+		WHERE user_id = $1 AND family_id = $2 AND replaced_by IS NULL AND revoked_at IS NULL
+		ORDER BY created_at DESC LIMIT 1 FOR UPDATE`
+	return r.get(ctx, q, userID, familyID)
+}
+
 // MarkRotated records t.ReplacedBy and t.RotatedAt. It writes only a token
 // that was neither rotated nor revoked; any other answers
 // domain.ErrInvalidStatusTransition.
@@ -184,11 +204,11 @@ func (r *RefreshTokensRepo) inTx(ctx context.Context, fn func(tx pgx.Tx) error) 
 	}
 }
 
-func (r *RefreshTokensRepo) get(ctx context.Context, q, tokenHash string) (domain.RefreshToken, error) {
+func (r *RefreshTokensRepo) get(ctx context.Context, q string, args ...any) (domain.RefreshToken, error) {
 	var t domain.RefreshToken
 	var audience string
 	var merchantID *uuid.UUID
-	err := r.db.QueryRow(ctx, q, tokenHash).Scan(&t.ID, &t.UserID, &t.FamilyID, &audience, &merchantID,
+	err := r.db.QueryRow(ctx, q, args...).Scan(&t.ID, &t.UserID, &t.FamilyID, &audience, &merchantID,
 		&t.TokenHash, &t.AuthTime, &t.ReplacedBy, &t.RotatedAt, &t.ExpiresAt, &t.RevokedAt, &t.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.RefreshToken{}, domain.ErrRefreshTokenNotFound

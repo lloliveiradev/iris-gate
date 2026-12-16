@@ -28,6 +28,10 @@ type MembershipTx interface {
 	// member answers domain.ErrMembershipNotFound.
 	Membership(userID uuid.UUID) (domain.Membership, error)
 
+	// User reads a user on the transaction's connection, never on another
+	// pool connection. A missing user answers domain.ErrUserNotFound.
+	User(ctx context.Context, userID uuid.UUID) (domain.User, error)
+
 	// ChangeRole applies Membership.ChangeRole and saves the row. The owner
 	// role, as source or as target, is refused by the domain and nothing is
 	// written.
@@ -50,6 +54,11 @@ type MembershipTx interface {
 	// the previous owner (now an admin, unless userID already was the owner)
 	// and the membership that is now owner.
 	TransferOwnership(ctx context.Context, expectedOwner, userID uuid.UUID, now time.Time) (previous, current domain.Membership, err error)
+
+	// Raw is the open transaction that holds the row locks, for
+	// AuditLog.Append: the audit event commits or rolls back with the
+	// membership change it describes.
+	Raw() Tx
 }
 
 // MembershipJoinStore writes the membership an accepted invitation grants,

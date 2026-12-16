@@ -75,6 +75,11 @@ type RefreshTokenRotationStore interface {
 	// the user, then its row (SELECT ... FOR UPDATE). It returns
 	// domain.ErrRefreshTokenNotFound when no token has the hash.
 	GetByTokenHashForUpdate(ctx context.Context, tokenHash string) (domain.RefreshToken, error)
+	// GetLiveByFamilyForUpdate locks the user's family as
+	// GetByTokenHashForUpdate does, then loads its token that is neither
+	// rotated nor revoked, whatever its expiry. It returns
+	// domain.ErrRefreshTokenNotFound when the family has none.
+	GetLiveByFamilyForUpdate(ctx context.Context, userID, familyID uuid.UUID) (domain.RefreshToken, error)
 	// MarkRotated records t.ReplacedBy and t.RotatedAt on a token that was
 	// neither rotated nor revoked.
 	MarkRotated(ctx context.Context, t domain.RefreshToken) error

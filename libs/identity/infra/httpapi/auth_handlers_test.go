@@ -676,6 +676,15 @@ func (tx *authTxTokens) GetByTokenHashForUpdate(_ context.Context, hash string) 
 	return domain.RefreshToken{}, domain.ErrRefreshTokenNotFound
 }
 
+func (tx *authTxTokens) GetLiveByFamilyForUpdate(_ context.Context, userID, familyID uuid.UUID) (domain.RefreshToken, error) {
+	for _, tok := range tx.rows {
+		if tok.UserID == userID && tok.FamilyID == familyID && tok.ReplacedBy == nil && tok.RevokedAt == nil {
+			return tok, nil
+		}
+	}
+	return domain.RefreshToken{}, domain.ErrRefreshTokenNotFound
+}
+
 func (tx *authTxTokens) MarkRotated(_ context.Context, t domain.RefreshToken) error {
 	cur, ok := tx.rows[t.ID]
 	if !ok || cur.ReplacedBy != nil || cur.RevokedAt != nil {

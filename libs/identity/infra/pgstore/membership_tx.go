@@ -49,7 +49,7 @@ func (s *MembershipTransactor) InMembershipTx(
 		if err != nil {
 			return err
 		}
-		return fn(ctx, &membershipTx{repo: repo, rows: rows})
+		return fn(ctx, &membershipTx{raw: tx, repo: repo, users: NewUsersRepo(tx), rows: rows})
 	})
 	if err != nil {
 		return fmt.Errorf("membership transaction: %w", err)
@@ -61,14 +61,25 @@ func (s *MembershipTransactor) InMembershipTx(
 // keeps those rows and updates them in place, so a second change in the same
 // transaction sees the first and does not take another row lock.
 type membershipTx struct {
-	repo *MembershipsRepo
-	rows []domain.Membership
+	raw   pgx.Tx
+	repo  *MembershipsRepo
+	users *UsersRepo
+	rows  []domain.Membership
 }
+
+// Raw returns the pgx transaction that holds the row locks. It runs at READ
+// COMMITTED, the level AuditLog.Append requires.
+func (t *membershipTx) Raw() application.Tx { return t.raw }
 
 // Membership returns the user's membership as loaded under the row lock.
 func (t *membershipTx) Membership(userID uuid.UUID) (domain.Membership, error) {
 	_, m, err := t.member(userID)
 	return m, err
+}
+
+// User reads a user on the transaction that holds the row locks.
+func (t *membershipTx) User(ctx context.Context, userID uuid.UUID) (domain.User, error) {
+	return t.users.GetByID(ctx, userID)
 }
 
 // ChangeRole applies Membership.ChangeRole and saves the row.
