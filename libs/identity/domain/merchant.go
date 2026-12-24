@@ -3,7 +3,6 @@ package domain
 import (
 	"fmt"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -72,9 +71,9 @@ func newMerchant(
 	if err := requireID("id", id); err != nil {
 		return Merchant{}, err
 	}
-	legalName = strings.TrimSpace(legalName)
-	if l := len(legalName); l < 1 || l > maxLegalNameLength {
-		return Merchant{}, fmt.Errorf("%w: legal_name length %d", ErrValidation, l)
+	legalName, err := requireDisplayText("legal_name", legalName, maxLegalNameLength)
+	if err != nil {
+		return Merchant{}, err
 	}
 	if !documentRE.MatchString(document) {
 		return Merchant{}, fmt.Errorf("%w: document must be 14 digits", ErrValidation)

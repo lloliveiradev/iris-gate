@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -107,7 +108,8 @@ var (
 	ErrInvalidMailerTLSMode = errors.New("mailer TLS mode must be none or starttls")
 	// ErrInvalidMailerAuth is returned when MAILER_PASSWORD is set without MAILER_USERNAME or credentials contain control characters.
 	ErrInvalidMailerAuth = errors.New("mailer authentication settings are invalid")
-	// ErrInvalidPublicWebURL is returned when PUBLIC_WEB_URL is not an absolute http(s) URL without userinfo, query or fragment.
+	// ErrInvalidPublicWebURL is returned when PUBLIC_WEB_URL is not an absolute
+	// https URL (or http on a loopback host) without userinfo, query or fragment.
 	ErrInvalidPublicWebURL = errors.New("public web URL is invalid")
 )
 
@@ -205,9 +207,13 @@ type Config struct {
 	// Mailer holds outbound SMTP settings (defaults target local Mailpit).
 	Mailer MailerConfig
 
-	// PublicWebURL is the absolute http(s) origin of the web dashboard used to
-	// build email-verification and password-reset links (default http://localhost:3000).
+	// PublicWebURL is the absolute origin of the web dashboard used to build
+	// email-verification and password-reset links (default http://localhost:3000).
+	// Plain http is accepted only on loopback hosts.
 	PublicWebURL string
+	// PublicWebURLIsDefault reports whether PublicWebURL fell back to the
+	// built-in local default because PUBLIC_WEB_URL was unset.
+	PublicWebURLIsDefault bool
 
 	// JWTSigningKeys is the JSON array of Ed25519 private keys and JWTActiveKID
 	// the kid that signs new tokens (ADR-0006). Both empty means auth is not
@@ -235,7 +241,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	publicWebURL, err := loadPublicWebURL()
+	publicWebURL, publicWebURLIsDefault, err := loadPublicWebURL()
 	if err != nil {
 		return Config{}, err
 	}
@@ -254,20 +260,21 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
-		HTTPAddr:           env("HTTP_ADDR", ":8080"),
-		AppDatabaseURL:     SecretString(env(EnvAppDatabaseURL, defaultAppDatabaseURL)),
-		WorkerDatabaseURL:  SecretString(env(EnvWorkerDatabaseURL, defaultWorkerDatabaseURL)),
-		KafkaBroker:        env("KAFKA_BROKER", "localhost:19092"),
-		Env:                env("ENV", "dev"),
-		AcquirerURL:        env("ACQUIRER_URL", ""),
-		AcquirerToken:      SecretString(env(EnvAcquirerToken, "")),
-		RelayEnabled:       env("RELAY_ENABLED", "true") == "true",
-		Mailer:             mailerCfg,
-		PublicWebURL:       publicWebURL,
-		JWTSigningKeys:     SecretString(env(EnvJWTSigningKeys, "")),
-		JWTActiveKID:       env(EnvJWTActiveKID, ""),
-		RefreshTokenTTL:    refreshTTL,
-		RefreshGraceWindow: refreshGrace,
+		HTTPAddr:              env("HTTP_ADDR", ":8080"),
+		AppDatabaseURL:        SecretString(env(EnvAppDatabaseURL, defaultAppDatabaseURL)),
+		WorkerDatabaseURL:     SecretString(env(EnvWorkerDatabaseURL, defaultWorkerDatabaseURL)),
+		KafkaBroker:           env("KAFKA_BROKER", "localhost:19092"),
+		Env:                   env("ENV", "dev"),
+		AcquirerURL:           env("ACQUIRER_URL", ""),
+		AcquirerToken:         SecretString(env(EnvAcquirerToken, "")),
+		RelayEnabled:          env("RELAY_ENABLED", "true") == "true",
+		Mailer:                mailerCfg,
+		PublicWebURL:          publicWebURL,
+		PublicWebURLIsDefault: publicWebURLIsDefault,
+		JWTSigningKeys:        SecretString(env(EnvJWTSigningKeys, "")),
+		JWTActiveKID:          env(EnvJWTActiveKID, ""),
+		RefreshTokenTTL:       refreshTTL,
+		RefreshGraceWindow:    refreshGrace,
 	}
 	if err := validateJWTKeys(cfg.JWTSigningKeys, cfg.JWTActiveKID); err != nil {
 		return Config{}, err
@@ -362,18 +369,35 @@ func hasControlChar(s string) bool {
 	return false
 }
 
-func loadPublicWebURL() (string, error) {
-	raw := env(EnvPublicWebURL, defaultPublicWebURL)
+func loadPublicWebURL() (string, bool, error) {
+	raw, isSet := os.LookupEnv(EnvPublicWebURL)
+	if !isSet {
+		return defaultPublicWebURL, true, nil
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || hasControlChar(raw) {
-		return "", fmt.Errorf("%s: %w", EnvPublicWebURL, ErrInvalidPublicWebURL)
+		return "", false, fmt.Errorf("%s: %w", EnvPublicWebURL, ErrInvalidPublicWebURL)
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("%s: %w", EnvPublicWebURL, ErrInvalidPublicWebURL)
+		return "", false, fmt.Errorf("%s: %w", EnvPublicWebURL, ErrInvalidPublicWebURL)
 	}
-	return strings.TrimRight(trimmed, "/"), nil
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return "", false, fmt.Errorf("%s: %w", EnvPublicWebURL, ErrInvalidPublicWebURL)
+	}
+	return strings.TrimRight(trimmed, "/"), false, nil
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" || (strings.HasSuffix(h, ".localhost") && !strings.HasPrefix(h, ".") && !strings.Contains(h, "..")) {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == "" && addr.IsLoopback()
+	}
+	return false
 }
 
 func loadPositiveDuration(name string, def time.Duration, errInvalid error) (time.Duration, error) {

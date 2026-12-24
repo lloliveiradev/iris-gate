@@ -93,7 +93,7 @@ const (
 	detailTokenInvalid                    = "the token is invalid, expired, or has already been used"
 	detailInvalidPasswordResetBody        = "the body must be a JSON object with a valid email"
 	detailInvalidPasswordResetConfirmBody = "the body must be a JSON object with a token between 16 and 256 characters and a new_password between 12 and 128 characters"
-	detailInvalidPasswordChangeBody       = "the body must be a JSON object with current_password and new_password"
+	detailInvalidPasswordChangeBody       = "the body must be a JSON object with current_password and a new_password between 12 and 128 characters"
 
 	// Input bounds mirroring libs/contracts/http/identity.openapi.yaml.
 	minPasswordLength    = 12
@@ -292,12 +292,12 @@ func decodeSignUpInput(w http.ResponseWriter, r *http.Request) (application.Sign
 	if !decodeStrictJSON(w, r, &body) {
 		return application.SignUpInput{}, false
 	}
-	name := strings.TrimSpace(body.Name)
-	if n := utf8.RuneCountInString(name); n < 1 || n > maxSignUpNameLength {
+	name, ok := normalizeDisplayName(body.Name, maxSignUpNameLength)
+	if !ok {
 		return application.SignUpInput{}, false
 	}
-	legalName := strings.TrimSpace(body.LegalName)
-	if n := utf8.RuneCountInString(legalName); n < 1 || n > maxSignUpNameLength {
+	legalName, ok := normalizeDisplayName(body.LegalName, maxSignUpNameLength)
+	if !ok {
 		return application.SignUpInput{}, false
 	}
 	email, ok := validateRequestEmail(body.Email)
@@ -372,7 +372,7 @@ func decodePasswordChangeInput(w http.ResponseWriter, r *http.Request) (password
 	if body.CurrentPassword == nil || *body.CurrentPassword == "" || utf8.RuneCountInString(*body.CurrentPassword) > maxPasswordLength {
 		return passwordChangePayload{}, false
 	}
-	if body.NewPassword == nil || *body.NewPassword == "" || utf8.RuneCountInString(*body.NewPassword) > maxPasswordLength {
+	if body.NewPassword == nil || !isValidNewPassword(*body.NewPassword) {
 		return passwordChangePayload{}, false
 	}
 	return passwordChangePayload{
@@ -391,6 +391,23 @@ func validateRequestEmail(raw string) (string, bool) {
 		return "", false
 	}
 	return canonical, true
+}
+
+// normalizeDisplayName rejects control characters (before trimming so leading
+// or trailing tabs and newlines are refused), trims surrounding whitespace,
+// and returns the normalized text if its rune length is in [1, maxRunes].
+func normalizeDisplayName(raw string, maxRunes int) (string, bool) {
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	n := utf8.RuneCountInString(trimmed)
+	if n < 1 || n > maxRunes {
+		return "", false
+	}
+	return trimmed, true
 }
 
 func isValidNewPassword(password string) bool {

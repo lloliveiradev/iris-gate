@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -293,11 +294,16 @@ func writeTokenPair(w http.ResponseWriter, out application.SessionTokens) {
 	})
 }
 
-// decodeStrictJSON decodes a single JSON object within maxAuthBodyBytes,
-// refusing unknown fields and any trailing tokens. The decode error is never
-// returned so credentials in malformed bodies never reach logs or responses.
+// decodeStrictJSON decodes a single UTF-8 JSON object within maxAuthBodyBytes,
+// refusing invalid UTF-8, unknown fields and any trailing tokens. The decode
+// error is never returned so credentials in malformed bodies never reach logs
+// or responses.
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAuthBodyBytes))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAuthBodyBytes))
+	if err != nil || !utf8.Valid(raw) {
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
 		return false

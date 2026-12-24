@@ -91,6 +91,45 @@ func TestUser_SetName(t *testing.T) {
 	}
 }
 
+func TestUser_SetName_RejectsControlCharsAndInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	const marker = "secret-user-name-marker"
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"nul", marker + "\x00"},
+		{"newline", marker + "\nline2"},
+		{"trailing newline", marker + "\n"},
+		{"leading tab", "\t" + marker},
+		{"del", marker + "\x7f"},
+		{"c1 control", marker + "\u0085"},
+		{"invalid utf8", marker + "\xff"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			u := newTestUser(t)
+			if err := u.SetName("Ada Lovelace"); err != nil {
+				t.Fatalf("seed SetName err = %v", err)
+			}
+			err := u.SetName(tt.raw)
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), tt.raw) {
+				t.Fatalf("error echoed name: %v", err)
+			}
+			if u.Name != "Ada Lovelace" {
+				t.Fatalf("rejected name mutated user.Name to %q", u.Name)
+			}
+		})
+	}
+}
+
 func TestUser_VerifyEmail(t *testing.T) {
 	t.Parallel()
 
