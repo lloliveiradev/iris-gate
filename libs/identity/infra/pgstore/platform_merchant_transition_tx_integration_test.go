@@ -5,10 +5,13 @@ package pgstore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iris-gate/iris-gate/libs/identity/application"
@@ -26,6 +29,11 @@ const (
 	platformMerchantIntegTrimmed   = "policy violation — revisão"
 	platformMerchantIntegEventsSQL = `SELECT count(*) FROM audit_events WHERE entity_type = 'merchant' AND entity_id = $1`
 	platformMerchantIntegActionSQL = `SELECT count(*) FROM audit_events WHERE entity_type = 'merchant' AND entity_id = $1 AND action = $2`
+	// platformMerchantSQLStateLockNotAvailable is Postgres SQLSTATE 55P03,
+	// returned by NOWAIT when a conflicting lock is already held on the row.
+	platformMerchantSQLStateLockNotAvailable = "55P03"
+	platformMerchantProbeNoKeyUpdateSQL      = `SELECT id FROM merchants WHERE id = $1 FOR NO KEY UPDATE NOWAIT`
+	platformMerchantProbeKeyShareSQL         = `SELECT id FROM merchants WHERE id = $1 FOR KEY SHARE NOWAIT`
 )
 
 // platformMerchantIntegFailingAudit writes the audit row on tx.Raw and then
@@ -354,5 +362,65 @@ func TestIntegration_PlatformMerchantTransition_ConcurrentSuspendsHaveOneWinner(
 	}
 	if err := domain.VerifyAuditChain(loadAuditChain(ctx, t, pool)); err != nil {
 		t.Fatalf("VerifyAuditChain: %v", err)
+	}
+}
+
+func platformMerchantIntegProbeLock(
+	ctx context.Context,
+	conn *pgxpool.Conn,
+	query string,
+	merchantID uuid.UUID,
+) (uuid.UUID, error) {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("begin probe tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var got uuid.UUID
+	if err := tx.QueryRow(ctx, query, merchantID).Scan(&got); err != nil {
+		return uuid.Nil, err
+	}
+	return got, nil
+}
+
+func TestIntegration_PlatformMerchantTransition_LockByIDTakesForNoKeyUpdate(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	merchant := createMerchant(ctx, t, pool)
+	transactor := pgstore.NewPlatformMerchantTransitionTransactor(pool)
+
+	err := transactor.InPlatformMerchantTransitionTx(ctx, func(ctx context.Context, tx application.PlatformMerchantTransitionTx) error {
+		locked, err := tx.Merchants.LockByID(ctx, merchant.ID)
+		if err != nil {
+			return fmt.Errorf("LockByID: %w", err)
+		}
+		if locked.ID != merchant.ID {
+			return fmt.Errorf("LockByID id = %s, want %s", locked.ID, merchant.ID)
+		}
+
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return fmt.Errorf("acquire second connection: %w", err)
+		}
+		defer conn.Release()
+
+		_, err = platformMerchantIntegProbeLock(ctx, conn, platformMerchantProbeNoKeyUpdateSQL, merchant.ID)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != platformMerchantSQLStateLockNotAvailable {
+			return fmt.Errorf("FOR NO KEY UPDATE NOWAIT err = %v, want SQLSTATE %s", err, platformMerchantSQLStateLockNotAvailable)
+		}
+
+		gotID, err := platformMerchantIntegProbeLock(ctx, conn, platformMerchantProbeKeyShareSQL, merchant.ID)
+		if err != nil {
+			return fmt.Errorf("FOR KEY SHARE NOWAIT: %w", err)
+		}
+		if gotID != merchant.ID {
+			return fmt.Errorf("FOR KEY SHARE NOWAIT id = %s, want %s", gotID, merchant.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("verify row lock: %v", err)
 	}
 }

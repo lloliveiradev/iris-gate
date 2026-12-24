@@ -190,7 +190,7 @@ func TestPlatformMerchantTransitionTransactor_ReadCommittedAndStatementOrder(t *
 	if len(pgTx.calls) != 2 {
 		t.Fatalf("calls = %d, want 2", len(pgTx.calls))
 	}
-	if !strings.Contains(pgTx.calls[0].sql, "FROM merchants WHERE id = $1 FOR UPDATE") {
+	if !strings.HasSuffix(pgTx.calls[0].sql, "FROM merchants WHERE id = $1 FOR NO KEY UPDATE") {
 		t.Errorf("first SQL = %q", pgTx.calls[0].sql)
 	}
 	if !strings.Contains(pgTx.calls[1].sql, "UPDATE merchants SET status = $2, approved_at = $3, updated_at = $4 WHERE id = $1") {

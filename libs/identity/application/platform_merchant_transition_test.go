@@ -346,6 +346,14 @@ func TestSuspendMerchant_MovesActiveToSuspendedAndHandlesReason(t *testing.T) {
 			reason:     "  line one\n\tline two  ",
 			wantReason: new("line one\n\tline two"),
 		},
+		"crlf normalized to lf": {
+			reason:     "  line one\r\nline two\r\n\tline three  ",
+			wantReason: new("line one\nline two\n\tline three"),
+		},
+		"omitted when crlf whitespace only": {
+			reason:     " \r\n\t\r\n ",
+			wantReason: nil,
+		},
 		"exact max runes kept": {
 			reason:     strings.Repeat("界", application.MaxSuspendReasonRunes),
 			wantReason: new(strings.Repeat("界", application.MaxSuspendReasonRunes)),
@@ -353,6 +361,18 @@ func TestSuspendMerchant_MovesActiveToSuspendedAndHandlesReason(t *testing.T) {
 		"truncated in runes without breaking utf8": {
 			reason:     "  " + longMultiByte + "  ",
 			wantReason: &wantTruncated,
+		},
+		"trailing whitespace trimmed after truncation": {
+			reason:     strings.Repeat("a", application.MaxSuspendReasonRunes-3) + " \t\noverflow",
+			wantReason: new(strings.Repeat("a", application.MaxSuspendReasonRunes-3)),
+		},
+		"multibyte trailing whitespace trimmed after truncation": {
+			reason:     strings.Repeat("é", application.MaxSuspendReasonRunes-2) + "   tail",
+			wantReason: new(strings.Repeat("é", application.MaxSuspendReasonRunes-2)),
+		},
+		"crlf at truncation boundary trimmed after conversion": {
+			reason:     strings.Repeat("a", application.MaxSuspendReasonRunes-1) + "\r\ntail",
+			wantReason: new(strings.Repeat("a", application.MaxSuspendReasonRunes-1)),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -388,15 +408,18 @@ func TestSuspendMerchant_RejectsInvalidReasonsWithoutReadingOrEchoing(t *testing
 	t.Parallel()
 	approvedAt := platformMerchantTestNow.Add(-2 * time.Hour)
 	for name, reason := range map[string]string{
-		"nul only":            "\x00",
-		"embedded nul":        "risk\x00note",
-		"nul past rune limit": strings.Repeat("a", application.MaxSuspendReasonRunes+10) + "\x00",
-		"carriage return":     "line1\r\nline2",
-		"bell control":        "alert\x07",
-		"escape control":      "esc\x1b",
-		"del control":         "del\x7f",
-		"c1 control":          "c1\u0085",
-		"invalid utf8":        string([]byte{0xff, 0xfe, 'a'}),
+		"nul only":                   "\x00",
+		"embedded nul":               "risk\x00note",
+		"nul past rune limit":        strings.Repeat("a", application.MaxSuspendReasonRunes+10) + "\x00",
+		"lone carriage return":       "line1\rline2",
+		"trailing lone carriage ret": "line1\r",
+		"lone cr before crlf":        "line1\r\r\nline2",
+		"lone cr past rune limit":    strings.Repeat("a", application.MaxSuspendReasonRunes+10) + "\r",
+		"bell control":               "alert\x07",
+		"escape control":             "esc\x1b",
+		"del control":                "del\x7f",
+		"c1 control":                 "c1\u0085",
+		"invalid utf8":               string([]byte{0xff, 0xfe, 'a'}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -651,4 +674,95 @@ func TestSuspendMerchant_ConcurrentSuspendsHaveOneWinner(t *testing.T) {
 	if len(db.events) != 1 {
 		t.Fatalf("events = %d, want 1", len(db.events))
 	}
+}
+
+func TestPlatformMerchantTransitions_TruncateClockToMicroseconds(t *testing.T) {
+	t.Parallel()
+	nanoNow := time.Date(2026, 12, 24, 15, 0, 0, 123_456_789, time.UTC)
+	wantNow := time.Date(2026, 12, 24, 15, 0, 0, 123_456_000, time.UTC)
+	approvedAt := platformMerchantTestNow.Add(-2 * time.Hour)
+	caller := platformMerchantAdminPrincipal(t)
+
+	t.Run("approve", func(t *testing.T) {
+		t.Parallel()
+		merchant := platformMerchantFixture(domain.MerchantPending, nil)
+		db := platformMerchantNewDB(merchant)
+		approve, _, _ := platformMerchantHarness(db, fixedClock{t: nanoNow})
+
+		got, err := approve.Execute(t.Context(), application.ApproveMerchantInput{
+			Principal:  caller,
+			MerchantID: merchant.ID,
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if got.ApprovedAt == nil || !got.ApprovedAt.Equal(wantNow) {
+			t.Errorf("ApprovedAt = %v, want %v", got.ApprovedAt, wantNow)
+		}
+		if !got.UpdatedAt.Equal(wantNow) {
+			t.Errorf("UpdatedAt = %v, want %v", got.UpdatedAt, wantNow)
+		}
+		stored := db.merchants[merchant.ID]
+		if stored.ApprovedAt == nil || !stored.ApprovedAt.Equal(wantNow) || !stored.UpdatedAt.Equal(wantNow) {
+			t.Errorf("stored = %+v, want timestamps %v", stored, wantNow)
+		}
+		if len(db.events) != 1 || !db.events[0].OccurredAt.Equal(wantNow) {
+			t.Errorf("events = %+v, want one event at %v", db.events, wantNow)
+		}
+	})
+
+	t.Run("suspend", func(t *testing.T) {
+		t.Parallel()
+		merchant := platformMerchantFixture(domain.MerchantActive, &approvedAt)
+		db := platformMerchantNewDB(merchant)
+		_, suspend, _ := platformMerchantHarness(db, fixedClock{t: nanoNow})
+
+		got, err := suspend.Execute(t.Context(), application.SuspendMerchantInput{
+			Principal:  caller,
+			MerchantID: merchant.ID,
+			Reason:     platformMerchantTestReason,
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !got.UpdatedAt.Equal(wantNow) {
+			t.Errorf("UpdatedAt = %v, want %v", got.UpdatedAt, wantNow)
+		}
+		if got.ApprovedAt == nil || !got.ApprovedAt.Equal(approvedAt) {
+			t.Errorf("ApprovedAt = %v, want %v", got.ApprovedAt, approvedAt)
+		}
+		if stored := db.merchants[merchant.ID]; !stored.UpdatedAt.Equal(wantNow) {
+			t.Errorf("stored UpdatedAt = %v, want %v", stored.UpdatedAt, wantNow)
+		}
+		if len(db.events) != 1 || !db.events[0].OccurredAt.Equal(wantNow) {
+			t.Errorf("events = %+v, want one event at %v", db.events, wantNow)
+		}
+	})
+
+	t.Run("reactivate", func(t *testing.T) {
+		t.Parallel()
+		merchant := platformMerchantFixture(domain.MerchantSuspended, &approvedAt)
+		db := platformMerchantNewDB(merchant)
+		_, _, reactivate := platformMerchantHarness(db, fixedClock{t: nanoNow})
+
+		got, err := reactivate.Execute(t.Context(), application.ReactivateMerchantInput{
+			Principal:  caller,
+			MerchantID: merchant.ID,
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !got.UpdatedAt.Equal(wantNow) {
+			t.Errorf("UpdatedAt = %v, want %v", got.UpdatedAt, wantNow)
+		}
+		if got.ApprovedAt == nil || !got.ApprovedAt.Equal(approvedAt) {
+			t.Errorf("ApprovedAt = %v, want %v", got.ApprovedAt, approvedAt)
+		}
+		if stored := db.merchants[merchant.ID]; !stored.UpdatedAt.Equal(wantNow) {
+			t.Errorf("stored UpdatedAt = %v, want %v", stored.UpdatedAt, wantNow)
+		}
+		if len(db.events) != 1 || !db.events[0].OccurredAt.Equal(wantNow) {
+			t.Errorf("events = %+v, want one event at %v", db.events, wantNow)
+		}
+	})
 }

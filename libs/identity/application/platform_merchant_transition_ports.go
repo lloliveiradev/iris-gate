@@ -34,7 +34,9 @@ const MaxSuspendReasonRunes = 500
 // on the row lock it takes.
 type PlatformMerchantTransitionStore interface {
 	// LockByID locks the merchant row until the transaction ends (SELECT ...
-	// FOR UPDATE) and returns it as last committed. A missing id answers
+	// FOR NO KEY UPDATE) and returns it as last committed. FOR NO KEY UPDATE
+	// blocks concurrent status changes without blocking foreign key checks
+	// (FOR KEY SHARE) from payment and session inserts. A missing id answers
 	// domain.ErrMerchantNotFound.
 	LockByID(ctx context.Context, id uuid.UUID) (domain.Merchant, error)
 	// UpdateStatus writes status, approved_at and updated_at for the locked
@@ -57,7 +59,7 @@ type PlatformMerchantTransitionTx struct {
 // otherwise.
 //
 // Lock order:
-//  1. the merchants row (LockByID, SELECT ... FOR UPDATE);
+//  1. the merchants row (LockByID, SELECT ... FOR NO KEY UPDATE);
 //  2. the audit chain lock (AuditLog.Append), always last.
 type PlatformMerchantTransitionTransactor interface {
 	InPlatformMerchantTransitionTx(
@@ -99,7 +101,11 @@ func (tr platformMerchantTransitioner) execute(
 			return domain.Merchant{}, err
 		}
 	}
-	now := tr.clock.Now()
+	// Postgres timestamptz stores microsecond precision, so truncate once here
+	// before applying it to the aggregate and audit event; otherwise the
+	// returned merchant would keep sub-microsecond nanoseconds that Postgres
+	// drops on write.
+	now := tr.clock.Now().UTC().Truncate(time.Microsecond)
 	var updated domain.Merchant
 	err = tr.tx.InPlatformMerchantTransitionTx(ctx, func(ctx context.Context, tx PlatformMerchantTransitionTx) error {
 		locked, err := tx.Merchants.LockByID(ctx, spec.merchantID)
@@ -168,24 +174,27 @@ func platformMerchantCallerOf(p domain.Principal) (actor.Actor, error) {
 }
 
 // normalizeSuspendReason validates and normalizes the optional suspend reason
-// (owner decision 18). Invalid UTF-8 or any control character other than
-// newline and tab answers domain.ErrValidation without echoing the raw text.
-// The normalized value is trimmed and truncated to MaxSuspendReasonRunes runes
-// without splitting a multi-byte UTF-8 sequence.
+// (owner decision 18). CRLF line endings (\r\n) are normalized to \n before
+// validation; invalid UTF-8 or any remaining control character other than
+// newline and tab (including a lone \r) answers domain.ErrValidation without
+// echoing the raw text. The normalized value is trimmed, truncated to
+// MaxSuspendReasonRunes runes without splitting a multi-byte UTF-8 sequence,
+// and trimmed of any trailing whitespace exposed by truncation.
 func normalizeSuspendReason(raw string) (string, error) {
 	if !utf8.ValidString(raw) {
 		return "", fmt.Errorf("%w: suspend reason must be valid UTF-8", domain.ErrValidation)
 	}
-	for _, r := range raw {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	for _, r := range normalized {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return "", fmt.Errorf("%w: suspend reason contains control characters", domain.ErrValidation)
 		}
 	}
-	trimmed := strings.TrimSpace(raw)
+	trimmed := strings.TrimSpace(normalized)
 	if trimmed == "" {
 		return "", nil
 	}
-	return truncateRunes(trimmed, MaxSuspendReasonRunes), nil
+	return strings.TrimRightFunc(truncateRunes(trimmed, MaxSuspendReasonRunes), unicode.IsSpace), nil
 }
 
 func truncateRunes(s string, maxRunes int) string {

@@ -28,8 +28,10 @@ type platformMerchantTxBeginner interface {
 // status update and audit append in one READ COMMITTED transaction, which
 // AuditLog.Append requires.
 //
-// Lock order: the merchants row (SELECT ... FOR UPDATE), then the audit chain
-// lock (AuditLog.Append).
+// Lock order: the merchants row (SELECT ... FOR NO KEY UPDATE), then the audit
+// chain lock (AuditLog.Append). FOR NO KEY UPDATE blocks concurrent status
+// changes without blocking foreign key checks (FOR KEY SHARE) from payment and
+// session inserts.
 type PlatformMerchantTransitionTransactor struct{ db platformMerchantTxBeginner }
 
 // NewPlatformMerchantTransitionTransactor returns a transactor on db.
@@ -60,8 +62,10 @@ type platformMerchantTransitionStore struct {
 }
 
 // LockByID implements application.PlatformMerchantTransitionStore.LockByID.
+// FOR NO KEY UPDATE blocks concurrent status changes without blocking foreign
+// key checks (FOR KEY SHARE) from payment and session inserts.
 func (s platformMerchantTransitionStore) LockByID(ctx context.Context, id uuid.UUID) (domain.Merchant, error) {
-	const q = `SELECT ` + merchantColumns + ` FROM merchants WHERE id = $1 FOR UPDATE`
+	const q = `SELECT ` + merchantColumns + ` FROM merchants WHERE id = $1 FOR NO KEY UPDATE`
 	return scanMerchant(s.tx.QueryRow(ctx, q, id))
 }
 
