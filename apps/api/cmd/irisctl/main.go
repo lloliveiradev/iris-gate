@@ -47,7 +47,7 @@ func realMain() int {
 	}
 	defer pool.Close()
 
-	merchants, keys := identitypg.New(pool).Repos()
+	merchants, _ := identitypg.New(pool).Repos()
 	clock := identityapp.SystemClock{}
 	ids := identityapp.UUIDGen{}
 	issueAPIKey, err := identityapp.NewIssueAPIKeyUseCase(identityapp.IssueAPIKeyDeps{
@@ -75,7 +75,12 @@ func realMain() int {
 	return cli{
 		createMerchant: identityapp.NewCreateMerchantUseCase(merchants, clock, ids),
 		issueAPIKey:    issueAPIKey,
-		revokeAPIKey:   identityapp.NewRevokeAPIKeyUseCase(keys, clock),
+		revokeAPIKey: identityapp.NewRevokeAPIKeyUseCase(identityapp.RevokeAPIKeyDeps{
+			Transactor: identitypg.NewAPIKeyLifecycleTransactor(pool),
+			Audit:      identitypg.NewAuditEventsRepo(pool),
+			IDs:        ids,
+			Clock:      clock,
+		}),
 		bootstrapAdmin: bootstrapAdmin,
 		stdout:         os.Stdout,
 		stderr:         os.Stderr,

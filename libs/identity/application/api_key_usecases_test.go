@@ -440,8 +440,8 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 				}
 
 				clock := &mutableClock{now: h.clock.t.Add(time.Minute)}
-				revokeUC := application.NewRevokeAPIKeyUseCase(keys, clock)
-				revoked, err := revokeUC.Execute(ctx, merchantA.ID, out.APIKey.ID)
+				revokeUC := rollKeyRevokeOver(keys, clock)
+				revoked, err := revokeUC.Execute(ctx, rollKeyRevokeInput(merchantA.ID, out.APIKey.ID))
 				if err != nil {
 					t.Fatalf("revoke: %v", err)
 				}
@@ -455,7 +455,7 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 				// Revoking an already-revoked key is idempotent and keeps its first RevokedAt.
 				firstRevokedAt := clock.now
 				clock.now = firstRevokedAt.Add(time.Hour)
-				again, err := revokeUC.Execute(ctx, merchantA.ID, out.APIKey.ID)
+				again, err := revokeUC.Execute(ctx, rollKeyRevokeInput(merchantA.ID, out.APIKey.ID))
 				if err != nil {
 					t.Fatalf("second revoke: %v", err)
 				}
@@ -492,12 +492,12 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 			t.Fatalf("issue key B: %v", err)
 		}
 
-		revokeUC := application.NewRevokeAPIKeyUseCase(keys, h.clock)
+		revokeUC := rollKeyRevokeOver(keys, h.clock)
 		for name, id := range map[string]uuid.UUID{
 			"missing id":       uuid.New(),
 			"other merchant's": keyB.APIKey.ID,
 		} {
-			if _, err := revokeUC.Execute(ctx, merchantA.ID, id); !errors.Is(err, domain.ErrAPIKeyNotFound) {
+			if _, err := revokeUC.Execute(ctx, rollKeyRevokeInput(merchantA.ID, id)); !errors.Is(err, domain.ErrAPIKeyNotFound) {
 				t.Fatalf("%s: err = %v, want ErrAPIKeyNotFound", name, err)
 			}
 		}
@@ -518,8 +518,8 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 		repo := &mismatchedOwnerKeyRepo{
 			returned: domain.APIKey{ID: keyID, MerchantID: merchantB, Status: domain.APIKeyActive},
 		}
-		revokeUC := application.NewRevokeAPIKeyUseCase(repo, fixedClock{t: time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)})
-		if _, err := revokeUC.Execute(context.Background(), merchantA, keyID); !errors.Is(err, domain.ErrAPIKeyNotFound) {
+		revokeUC := rollKeyRevokeOver(repo, fixedClock{t: time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)})
+		if _, err := revokeUC.Execute(context.Background(), rollKeyRevokeInput(merchantA, keyID)); !errors.Is(err, domain.ErrAPIKeyNotFound) {
 			t.Fatalf("err = %v, want ErrAPIKeyNotFound", err)
 		}
 		if repo.revokeCalls != 0 {

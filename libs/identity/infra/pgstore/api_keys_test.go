@@ -466,19 +466,19 @@ func TestAPIKeysRepo_Revoke_IdempotentAndMerchantScopedUseCase(t *testing.T) {
 	db.calls = nil
 
 	// Revoking through RevokeAPIKeyUseCase under another merchant fails at the
-	// merchant-scoped GetByID and never sends an UPDATE.
-	revokeUC := application.NewRevokeAPIKeyUseCase(keys, unitClock{now: revokedAt})
-	if _, err := revokeUC.Execute(ctx, merchantB, keyA.ID); !errors.Is(err, domain.ErrAPIKeyNotFound) {
+	// merchant-scoped row lock and never sends an UPDATE.
+	revokeUC := rollKeyUnitRevoke(&rollKeyStubPool{db: db}, unitClock{now: revokedAt})
+	if _, err := revokeUC.Execute(ctx, rollKeyRevokeInput(merchantB, keyA.ID)); !errors.Is(err, domain.ErrAPIKeyNotFound) {
 		t.Fatalf("cross-merchant revoke err = %v, want ErrAPIKeyNotFound", err)
 	}
-	if len(db.calls) != 1 || !strings.Contains(db.calls[0].sql, "WHERE merchant_id = $1 AND id = $2") {
-		t.Fatalf("cross-merchant revoke SQL calls = %+v, want only merchant-scoped GetByID", db.calls)
+	if len(db.calls) != 1 || !strings.Contains(db.calls[0].sql, "WHERE merchant_id = $1 AND id = $2 FOR UPDATE") {
+		t.Fatalf("cross-merchant revoke SQL calls = %+v, want only the merchant-scoped lock", db.calls)
 	}
 
-	// Revoking under the owning merchant looks up via GetByID, then runs a
-	// single merchant-scoped idempotent UPDATE without any unscoped SELECT by id.
+	// Revoking under the owning merchant locks the row, then runs a single
+	// merchant-scoped idempotent UPDATE without any unscoped SELECT by id.
 	db.calls = nil
-	revoked, err := revokeUC.Execute(ctx, merchantA, keyA.ID)
+	revoked, err := revokeUC.Execute(ctx, rollKeyRevokeInput(merchantA, keyA.ID))
 	if err != nil {
 		t.Fatalf("own-merchant revoke: %v", err)
 	}
@@ -486,10 +486,10 @@ func TestAPIKeysRepo_Revoke_IdempotentAndMerchantScopedUseCase(t *testing.T) {
 		t.Fatalf("revoked = %+v, want revoked at %v", revoked, revokedAt)
 	}
 	if len(db.calls) != 2 {
-		t.Fatalf("statements = %d, want 2 (scoped GetByID + single UPDATE)", len(db.calls))
+		t.Fatalf("statements = %d, want 2 (scoped lock + single UPDATE)", len(db.calls))
 	}
-	if !strings.Contains(db.calls[0].sql, "WHERE merchant_id = $1 AND id = $2") {
-		t.Fatalf("first statement = %q, want merchant-scoped GetByID", db.calls[0].sql)
+	if !strings.Contains(db.calls[0].sql, "WHERE merchant_id = $1 AND id = $2 FOR UPDATE") {
+		t.Fatalf("first statement = %q, want the merchant-scoped lock", db.calls[0].sql)
 	}
 	if !strings.Contains(db.calls[1].sql, "UPDATE api_keys") ||
 		!strings.Contains(db.calls[1].sql, "WHERE merchant_id = $1 AND id = $2") ||

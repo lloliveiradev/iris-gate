@@ -28,7 +28,7 @@ type BootstrapAdminInput struct {
 
 // BootstrapAdminOutput is the new admin and the plaintext password_setup
 // token, returned once so the operator CLI can print it. Only its hash is
-// stored. String and LogValue leave the token out.
+// stored. String, GoString and LogValue leave the token out.
 type BootstrapAdminOutput struct {
 	UserID     uuid.UUID
 	SetupToken string
@@ -39,6 +39,11 @@ type BootstrapAdminOutput struct {
 func (o BootstrapAdminOutput) String() string {
 	return fmt.Sprintf("BootstrapAdminOutput{user=%s setup_token=%s expires_at=%s}",
 		o.UserID, redacted, o.ExpiresAt.Format(time.RFC3339))
+}
+
+// GoString implements fmt.GoStringer without the token.
+func (o BootstrapAdminOutput) GoString() string {
+	return o.String()
 }
 
 // LogValue implements slog.LogValuer without the token.

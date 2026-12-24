@@ -32,7 +32,7 @@ const (
 )
 
 // irisctlActorID identifies irisctl in the audit log when it runs an audited
-// command such as issue-api-key.
+// command such as issue-api-key or revoke-api-key.
 const irisctlActorID = "irisctl"
 
 // passwordSetupConfirmPath is the route that spends the password_setup token
@@ -75,7 +75,7 @@ type (
 		Execute(ctx context.Context, in identityapp.IssueAPIKeyInput) (identityapp.IssueAPIKeyOutput, error)
 	}
 	apiKeyRevoker interface {
-		Execute(ctx context.Context, merchantID, id uuid.UUID) (domain.APIKey, error)
+		Execute(ctx context.Context, in identityapp.RevokeAPIKeyInput) (domain.APIKey, error)
 	}
 	adminBootstrapper interface {
 		Execute(ctx context.Context, in identityapp.BootstrapAdminInput) (identityapp.BootstrapAdminOutput, error)
@@ -313,7 +313,11 @@ func (c cli) runRevokeAPIKey(ctx context.Context, args []string) (any, error) {
 		return nil, err
 	}
 
-	k, err := c.revokeAPIKey.Execute(ctx, merchantID, id)
+	k, err := c.revokeAPIKey.Execute(ctx, identityapp.RevokeAPIKeyInput{
+		MerchantID: merchantID,
+		KeyID:      id,
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: irisctlActorID},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("revoke api key: %w", err)
 	}

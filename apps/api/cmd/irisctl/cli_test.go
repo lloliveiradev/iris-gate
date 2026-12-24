@@ -99,20 +99,18 @@ func (f *fakeIssuer) Execute(_ context.Context, in identityapp.IssueAPIKeyInput)
 }
 
 type fakeRevoker struct {
-	gotMerchantID uuid.UUID
-	gotID         uuid.UUID
-	err           error
-	n             int
+	got identityapp.RevokeAPIKeyInput
+	err error
+	n   int
 }
 
-func (f *fakeRevoker) Execute(_ context.Context, merchantID, id uuid.UUID) (domain.APIKey, error) {
+func (f *fakeRevoker) Execute(_ context.Context, in identityapp.RevokeAPIKeyInput) (domain.APIKey, error) {
 	f.n++
-	f.gotMerchantID = merchantID
-	f.gotID = id
+	f.got = in
 	if f.err != nil {
 		return domain.APIKey{}, f.err
 	}
-	return domain.APIKey{ID: id, MerchantID: merchantID, Status: domain.APIKeyRevoked}, nil
+	return domain.APIKey{ID: in.KeyID, MerchantID: in.MerchantID, Status: domain.APIKeyRevoked}, nil
 }
 
 type rig struct {
@@ -334,11 +332,13 @@ func TestRevokeAPIKey_PrintsStatusWithoutSecret(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
 	}
-	if r.revoker.gotMerchantID.String() != testMerchantID {
-		t.Fatalf("merchant id = %s, want %s", r.revoker.gotMerchantID, testMerchantID)
+	want := identityapp.RevokeAPIKeyInput{
+		MerchantID: uuid.MustParse(testMerchantID),
+		KeyID:      uuid.MustParse(testKeyID),
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: irisctlActorID},
 	}
-	if r.revoker.gotID.String() != testKeyID {
-		t.Fatalf("id = %s, want %s", r.revoker.gotID, testKeyID)
+	if r.revoker.got != want {
+		t.Fatalf("input = %+v, want %+v", r.revoker.got, want)
 	}
 	var out revokedKeyOutput
 	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {

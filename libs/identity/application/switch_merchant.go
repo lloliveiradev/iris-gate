@@ -26,8 +26,8 @@ type SwitchMerchantInput struct {
 }
 
 // SwitchMerchantOutput is the new session scoped to the target merchant: an
-// access token and the first refresh token of a new family. String and
-// LogValue redact both tokens.
+// access token and the first refresh token of a new family. String, GoString
+// and LogValue redact both tokens.
 type SwitchMerchantOutput struct {
 	AccessToken string
 	ExpiresIn   time.Duration
@@ -48,6 +48,11 @@ type SwitchMerchantOutput struct {
 func (o SwitchMerchantOutput) String() string {
 	return fmt.Sprintf("SwitchMerchantOutput{session=%s merchant=%s role=%s access_token=%s refresh_token=%s}",
 		o.SessionID, o.MerchantID, o.Role, redacted, redacted)
+}
+
+// GoString implements fmt.GoStringer without the tokens.
+func (o SwitchMerchantOutput) GoString() string {
+	return o.String()
 }
 
 // LogValue implements slog.LogValuer without the tokens.

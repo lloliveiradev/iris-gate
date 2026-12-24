@@ -125,8 +125,8 @@ type OpaqueTokenGen interface {
 }
 
 // SessionTokens is what a sign-in or a refresh hands to the client. It holds
-// the plaintext refresh token: String and LogValue redact both tokens so a
-// stray log line or format verb never prints them.
+// the plaintext refresh token: String, GoString and LogValue redact both
+// tokens so a stray log line or format verb never prints them.
 type SessionTokens struct {
 	AccessToken          string
 	AccessTokenExpiresIn time.Duration
@@ -147,6 +147,11 @@ const redacted = "[REDACTED]"
 func (s SessionTokens) String() string {
 	return fmt.Sprintf("SessionTokens{session=%s audience=%s merchant=%s access_token=%s refresh_token=%s}",
 		s.SessionID, s.Audience, s.MerchantID, redacted, redacted)
+}
+
+// GoString implements fmt.GoStringer without the tokens.
+func (s SessionTokens) GoString() string {
+	return s.String()
 }
 
 // LogValue implements slog.LogValuer without the tokens.
