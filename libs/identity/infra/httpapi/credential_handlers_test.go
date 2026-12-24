@@ -87,15 +87,20 @@ var (
 
 // ---------- isolated fakes (all credential-prefixed) ----------
 
-type credentialPHCHasher struct{}
+type credentialPHCHasher struct {
+	hashCalls *atomic.Int64
+}
 
-func (credentialPHCHasher) Hash(secret string) (string, error) {
+func (h credentialPHCHasher) Hash(secret string) (string, error) {
+	if h.hashCalls != nil {
+		h.hashCalls.Add(1)
+	}
 	sum := sha256.Sum256([]byte(secret))
 	return credentialArgon2idFixturePrefix + hex.EncodeToString(sum[:]), nil
 }
 
 func (credentialPHCHasher) Verify(secret, hash string) (bool, error) {
-	got, _ := credentialPHCHasher{}.Hash(secret)
+	got, _ := (credentialPHCHasher{}).Hash(secret)
 	return got == hash, nil
 }
 
@@ -154,6 +159,7 @@ type credentialMemoryStore struct {
 	failConfirm     error
 	failChange      error
 	changeCalls     atomic.Int64
+	signupCalls     atomic.Int64
 }
 
 type credentialMembershipKey struct {
@@ -438,6 +444,7 @@ func (w credentialSignupTokens) Create(_ context.Context, t domain.UserToken) er
 }
 
 func (s *credentialMemoryStore) InSignupTx(ctx context.Context, fn func(context.Context, application.SignupTx) error) error {
+	s.signupCalls.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failSignup != nil {
@@ -635,6 +642,7 @@ type credentialWorld struct {
 	mail                *application.FakeMailer
 	logs                *credentialSafeBuffer
 	issuer              *tokens.Issuer
+	signupHashCalls     atomic.Int64
 	userID              uuid.UUID
 	otherUserID         uuid.UUID
 	platformUserID      uuid.UUID
@@ -784,7 +792,7 @@ func newCredentialWorld(t *testing.T, customLogger *slog.Logger) *credentialWorl
 
 	signUpUC, err := application.NewSignUpUseCase(application.SignUpDeps{
 		Transactor:    store,
-		Hasher:        hasher,
+		Hasher:        credentialPHCHasher{hashCalls: &w.signupHashCalls},
 		Mail:          w.mail,
 		Tokens:        tokenSource,
 		IDs:           application.UUIDGen{},
@@ -1052,7 +1060,15 @@ func TestSignUp_ValidationAndStoreErrors(t *testing.T) {
 		"oversized body":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"` + strings.Repeat(" ", credentialMaxBodyBytes) + `}`,
 		"blank name":          `{"name":"   ","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
 		"name too long":       `{"name":"` + strings.Repeat("a", 121) + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name nul char":       `{"name":"Ada\u0000Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name newline":        `{"name":"Ada\nLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name del char":       `{"name":"Ada\u007fLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name c1 control":     `{"name":"Ada\u0085Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
 		"legal_name too long": `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + strings.Repeat("b", 121) + `","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name nul":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0000LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name newline":  `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\nLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name del":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u007fLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name c1 ctrl":  `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0085LTDA","document":"` + credentialFixtureDocument + `"}`,
 		"malformed email":     `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureBadEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
 		"display-name email":  `{"name":"` + credentialFixtureName + `","email":"Ada <` + credentialFixtureEmail + `>","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
 		"missing password":    `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
@@ -1067,6 +1083,9 @@ func TestSignUp_ValidationAndStoreErrors(t *testing.T) {
 			rec := w.do(httpapi.RouteSignUp.Method, httpapi.RouteSignUp.Pattern, "", body)
 			if rec.Code != http.StatusBadRequest || credentialProblemCode(t, rec) != credentialCodeValidationError {
 				t.Fatalf("status = %d body=%s, want 400 %s", rec.Code, rec.Body, credentialCodeValidationError)
+			}
+			if w.signupHashCalls.Load() != 0 || w.store.signupCalls.Load() != 0 {
+				t.Fatalf("signup validation error reached hasher (%d) or tx (%d)", w.signupHashCalls.Load(), w.store.signupCalls.Load())
 			}
 			credentialAssertNoEcho(t, rec.Body.String(), credentialFixtureEmail, credentialFixturePassword, credentialFixtureShortPassword, credentialFixtureBadEmail, credentialFixtureDocument)
 		})
@@ -1649,6 +1668,11 @@ func TestChangePassword_RefusalsAndValidationErrors(t *testing.T) {
 				credentialFixtureShortPassword, credentialFixtureAPIKeySecret, w.secretAPIKey)
 			if tc.noUseCase && w.store.changeCalls.Load() != 0 {
 				t.Fatalf("use case was called %d times, want 0", w.store.changeCalls.Load())
+			}
+			if name == "short new password" || name == "new password too long" {
+				if !strings.Contains(rec.Body.String(), "between 12 and 128 characters") {
+					t.Errorf("detail missing 12..128 character limit: %s", rec.Body.String())
+				}
 			}
 		})
 	}

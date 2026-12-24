@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -24,6 +25,28 @@ func requireText(field, value string) error {
 		return fmt.Errorf("%w: %s required", ErrValidation, field)
 	}
 	return nil
+}
+
+// requireDisplayText checks that raw is valid UTF-8, contains no Unicode
+// control characters (checked before trimming so leading or trailing tabs and
+// newlines are rejected), and after trimming surrounding spaces has length in
+// [1, maxRunes] counted in runes. The error names the field and never echoes
+// the value.
+func requireDisplayText(field, raw string, maxRunes int) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("%w: %s must be valid UTF-8", ErrValidation, field)
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("%w: %s must not contain control characters", ErrValidation, field)
+		}
+	}
+	value := strings.TrimSpace(raw)
+	n := utf8.RuneCountInString(value)
+	if n < 1 || n > maxRunes {
+		return "", fmt.Errorf("%w: %s length %d", ErrValidation, field, n)
+	}
+	return value, nil
 }
 
 // emailExcludedRunes mark an address that is not a bare addr-spec. Angle

@@ -180,6 +180,61 @@ func TestNewSelfSignupMerchant_Invalid(t *testing.T) {
 	}
 }
 
+func TestMerchant_LegalNameRuneLengthAndControls(t *testing.T) {
+	t.Parallel()
+
+	const marker = "secret-legal-name-marker"
+	now := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
+
+	constructors := []struct {
+		name string
+		fn   func(uuid.UUID, string, string, string, time.Time) (domain.Merchant, error)
+	}{
+		{"NewMerchant", domain.NewMerchant},
+		{"NewSelfSignupMerchant", domain.NewSelfSignupMerchant},
+	}
+
+	tests := []struct {
+		name      string
+		legalName string
+		wantErr   bool
+	}{
+		{name: "200 multibyte runes accepted", legalName: strings.Repeat("é", 200)},
+		{name: "201 multibyte runes refused", legalName: strings.Repeat("é", 201), wantErr: true},
+		{name: "nul refused", legalName: marker + "\x00", wantErr: true},
+		{name: "newline refused", legalName: marker + "\nline2", wantErr: true},
+		{name: "trailing newline refused", legalName: marker + "\n", wantErr: true},
+		{name: "del refused", legalName: marker + "\x7f", wantErr: true},
+		{name: "c1 control refused", legalName: marker + "\u0085", wantErr: true},
+		{name: "invalid utf8 refused", legalName: marker + "\xff", wantErr: true},
+	}
+
+	for _, ctor := range constructors {
+		for _, tt := range tests {
+			t.Run(ctor.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				m, err := ctor.fn(uuid.New(), tt.legalName, "12345678000199", "ops@acme.test", now)
+				if !tt.wantErr {
+					if err != nil {
+						t.Fatalf("err = %v, want nil", err)
+					}
+					if m.LegalName != tt.legalName {
+						t.Fatalf("LegalName = %q, want %q", m.LegalName, tt.legalName)
+					}
+					return
+				}
+				if !errors.Is(err, domain.ErrValidation) {
+					t.Fatalf("err = %v, want ErrValidation", err)
+				}
+				if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), tt.legalName) {
+					t.Fatalf("error echoed legal_name: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func merchantStatusNewFixture(status domain.MerchantStatus, createdAt time.Time, approvedAt *time.Time) domain.Merchant {
 	var approvedCopy *time.Time
 	if approvedAt != nil {
