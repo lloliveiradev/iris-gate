@@ -416,10 +416,24 @@ func TestSessionTokens_NeverPrintTheTokens(t *testing.T) {
 	s := rig.signIn()
 
 	var logs syncBuffer
-	slog.New(slog.NewJSONHandler(&logs, nil)).Info("session", "session", s)
-	out := s.String() + fmt.Sprintf("%v %+v", s, s) + logs.String()
-	if strings.Contains(out, s.RefreshToken) || strings.Contains(out, s.AccessToken) {
-		t.Fatalf("formatted session leaks a token: %s", out)
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("session", "session", s, "session_ptr", &s)
+
+	for name, text := range map[string]string{
+		"value String": s.String(),
+		"value %v":     fmt.Sprintf("%v", s),
+		"value %+v":    fmt.Sprintf("%+v", s),
+		"value %#v":    fmt.Sprintf("%#v", s),
+		"pointer %v":   fmt.Sprintf("%v", &s),
+		"pointer %+v":  fmt.Sprintf("%+v", &s),
+		"pointer %#v":  fmt.Sprintf("%#v", &s),
+		"log":          logs.String(),
+	} {
+		if strings.Contains(text, s.RefreshToken) || strings.Contains(text, s.AccessToken) {
+			t.Fatalf("%s leaks a token: %s", name, text)
+		}
+		if !strings.Contains(text, s.SessionID) {
+			t.Fatalf("%s lost the session id: %s", name, text)
+		}
 	}
 }
 

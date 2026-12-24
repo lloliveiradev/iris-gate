@@ -238,12 +238,16 @@ func TestBootstrapAdminOutput_FormattingAndLoggingLeaveTheTokenOut(t *testing.T)
 		ExpiresAt:  sessionNow.Add(time.Hour),
 	}
 	var logs bytes.Buffer
-	slog.New(slog.NewJSONHandler(&logs, nil)).Info("bootstrap", slog.Any("admin", out))
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("bootstrap", slog.Any("admin", out), slog.Any("admin_ptr", &out))
 
 	for name, text := range map[string]string{
-		"%v":  fmt.Sprintf("%v", out),
-		"%+v": fmt.Sprintf("%+v", out),
-		"log": logs.String(),
+		"value %v":    fmt.Sprintf("%v", out),
+		"value %+v":   fmt.Sprintf("%+v", out),
+		"value %#v":   fmt.Sprintf("%#v", out),
+		"pointer %v":  fmt.Sprintf("%v", &out),
+		"pointer %+v": fmt.Sprintf("%+v", &out),
+		"pointer %#v": fmt.Sprintf("%#v", &out),
+		"log":         logs.String(),
 	} {
 		if strings.Contains(text, fixtureSetupPlaintext) {
 			t.Fatalf("%s prints the setup token", name)
