@@ -118,16 +118,23 @@ func (r *MembershipsRepo) updateMembership(ctx context.Context, m domain.Members
 // domain.Membership.Reactivate returned. The update matches only a row that
 // is still removed, so of two transactions reactivating one membership only
 // the first writes; the other, and a missing row, answer
-// domain.ErrInvalidStatusTransition and write nothing.
+// domain.ErrInvalidStatusTransition and write nothing. A membership that is
+// not active was not reactivated: it answers domain.ErrValidation and writes
+// nothing. A second active owner answers domain.ErrMerchantOwnerExists.
 func (r *MembershipsRepo) SaveReactivated(ctx context.Context, m domain.Membership) error {
+	if m.Status != domain.MembershipActive {
+		return fmt.Errorf("%w: reactivated membership must be active", domain.ErrValidation)
+	}
 	const q = `UPDATE merchant_memberships SET role = $3, status = $4
 		WHERE merchant_id = $1 AND user_id = $2 AND status = $5`
 	tag, err := r.db.Exec(ctx, q, m.MerchantID, m.UserID, string(m.Role), string(m.Status),
 		string(domain.MembershipRemoved))
-	if err != nil {
+	switch {
+	case isUniqueViolation(err, "merchant_memberships_one_owner_idx"):
+		return domain.ErrMerchantOwnerExists
+	case err != nil:
 		return fmt.Errorf("reactivate membership: %w", err)
-	}
-	if tag.RowsAffected() != 1 {
+	case tag.RowsAffected() != 1:
 		return fmt.Errorf("%w: membership is not removed", domain.ErrInvalidStatusTransition)
 	}
 	return nil
