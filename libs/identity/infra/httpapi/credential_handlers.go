@@ -292,11 +292,11 @@ func decodeSignUpInput(w http.ResponseWriter, r *http.Request) (application.Sign
 	if !decodeStrictJSON(w, r, &body) {
 		return application.SignUpInput{}, false
 	}
-	name, ok := isValidDisplayName(body.Name, maxSignUpNameLength)
+	name, ok := normalizeDisplayName(body.Name, maxSignUpNameLength)
 	if !ok {
 		return application.SignUpInput{}, false
 	}
-	legalName, ok := isValidDisplayName(body.LegalName, maxSignUpNameLength)
+	legalName, ok := normalizeDisplayName(body.LegalName, maxSignUpNameLength)
 	if !ok {
 		return application.SignUpInput{}, false
 	}
@@ -372,7 +372,7 @@ func decodePasswordChangeInput(w http.ResponseWriter, r *http.Request) (password
 	if body.CurrentPassword == nil || *body.CurrentPassword == "" || utf8.RuneCountInString(*body.CurrentPassword) > maxPasswordLength {
 		return passwordChangePayload{}, false
 	}
-	if body.NewPassword == nil || *body.NewPassword == "" || utf8.RuneCountInString(*body.NewPassword) > maxPasswordLength {
+	if body.NewPassword == nil || !isValidNewPassword(*body.NewPassword) {
 		return passwordChangePayload{}, false
 	}
 	return passwordChangePayload{
@@ -393,10 +393,10 @@ func validateRequestEmail(raw string) (string, bool) {
 	return canonical, true
 }
 
-func isValidDisplayName(raw string, maxRunes int) (string, bool) {
-	if !utf8.ValidString(raw) {
-		return "", false
-	}
+// normalizeDisplayName rejects control characters (before trimming so leading
+// or trailing tabs and newlines are refused), trims surrounding whitespace,
+// and returns the normalized text if its rune length is in [1, maxRunes].
+func normalizeDisplayName(raw string, maxRunes int) (string, bool) {
 	for _, r := range raw {
 		if unicode.IsControl(r) {
 			return "", false

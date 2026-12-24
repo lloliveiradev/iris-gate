@@ -1053,28 +1053,30 @@ func TestSignUp_ValidationAndStoreErrors(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
-		"empty body":          ``,
-		"malformed json":      `{`,
-		"unknown field":       `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `","extra":1}`,
-		"trailing tokens":     `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}{}`,
-		"oversized body":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"` + strings.Repeat(" ", credentialMaxBodyBytes) + `}`,
-		"blank name":          `{"name":"   ","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name too long":       `{"name":"` + strings.Repeat("a", 121) + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name nul char":       `{"name":"Ada\u0000Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name newline":        `{"name":"Ada\nLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name del char":       `{"name":"Ada\u007fLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name c1 control":     `{"name":"Ada\u0085Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name too long": `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + strings.Repeat("b", 121) + `","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name nul":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0000LTDA","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name newline":  `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\nLTDA","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name del":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u007fLTDA","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name c1 ctrl":  `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0085LTDA","document":"` + credentialFixtureDocument + `"}`,
-		"malformed email":     `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureBadEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"display-name email":  `{"name":"` + credentialFixtureName + `","email":"Ada <` + credentialFixtureEmail + `>","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"missing password":    `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"short password":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixtureShortPassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"password too long":   `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + strings.Repeat("p", 129) + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"bad document":        `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"1234"}`,
+		"empty body":              ``,
+		"malformed json":          `{`,
+		"unknown field":           `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `","extra":1}`,
+		"trailing tokens":         `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}{}`,
+		"oversized body":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"` + strings.Repeat(" ", credentialMaxBodyBytes) + `}`,
+		"blank name":              `{"name":"   ","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name too long":           `{"name":"` + strings.Repeat("a", 121) + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name nul char":           `{"name":"Ada\u0000Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name newline":            `{"name":"Ada\nLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name del char":           `{"name":"Ada\u007fLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name c1 control":         `{"name":"Ada\u0085Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name invalid utf8":       `{"name":"Ada` + "\xff" + `Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name too long":     `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + strings.Repeat("b", 121) + `","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name nul":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0000LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name newline":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\nLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name del":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u007fLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name c1 ctrl":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0085LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name invalid utf8": `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME` + "\xff" + `LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"malformed email":         `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureBadEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"display-name email":      `{"name":"` + credentialFixtureName + `","email":"Ada <` + credentialFixtureEmail + `>","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"missing password":        `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"short password":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixtureShortPassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"password too long":       `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + strings.Repeat("p", 129) + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"bad document":            `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"1234"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1585,17 +1587,19 @@ func TestChangePassword_RefusalsAndValidationErrors(t *testing.T) {
 			wantStatus: http.StatusUnauthorized,
 			wantCode:   credentialCodeInvalidCredentials,
 		},
-		"wrong current hides short new password": {
+		"short new password with wrong current": {
 			bearer:     func(w *credentialWorld) string { return w.dashboardToken },
 			body:       `{"current_password":"` + credentialFixtureWrongPassword + `","new_password":"` + credentialFixtureShortPassword + `"}`,
-			wantStatus: http.StatusUnauthorized,
-			wantCode:   credentialCodeInvalidCredentials,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   credentialCodeValidationError,
+			noUseCase:  true,
 		},
 		"short new password": {
 			bearer:     func(w *credentialWorld) string { return w.dashboardToken },
 			body:       `{"current_password":"` + credentialFixturePassword + `","new_password":"` + credentialFixtureShortPassword + `"}`,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   credentialCodeValidationError,
+			noUseCase:  true,
 		},
 		"empty body": {
 			bearer:     func(w *credentialWorld) string { return w.dashboardToken },
@@ -1669,7 +1673,7 @@ func TestChangePassword_RefusalsAndValidationErrors(t *testing.T) {
 			if tc.noUseCase && w.store.changeCalls.Load() != 0 {
 				t.Fatalf("use case was called %d times, want 0", w.store.changeCalls.Load())
 			}
-			if name == "short new password" || name == "new password too long" {
+			if name == "short new password" || name == "short new password with wrong current" || name == "new password too long" {
 				if !strings.Contains(rec.Body.String(), "between 12 and 128 characters") {
 					t.Errorf("detail missing 12..128 character limit: %s", rec.Body.String())
 				}
