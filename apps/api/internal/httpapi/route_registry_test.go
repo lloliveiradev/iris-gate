@@ -45,13 +45,18 @@ func nopHandler(http.ResponseWriter, *http.Request) {}
 func fullMounters(guard httproute.Guard) httpapi.Mounters {
 	return httpapi.Mounters{
 		Identity: identityhttp.Deps{
-			RequireAccess:   guard,
-			JWKS:            &tokens.KeySet{},
-			Login:           &identityapp.LoginUseCase{},
-			RefreshSession:  &identityapp.RefreshSessionUseCase{},
-			Logout:          &identityapp.LogoutUseCase{},
-			Reauthenticate:  &identityapp.ReauthenticateUseCase{},
-			ListAuditEvents: &identityapp.ListAuditEventsUseCase{},
+			RequireAccess:        guard,
+			JWKS:                 &tokens.KeySet{},
+			SignUp:               &identityapp.SignUpUseCase{},
+			VerifyEmail:          &identityapp.VerifyEmailUseCase{},
+			Login:                &identityapp.LoginUseCase{},
+			RefreshSession:       &identityapp.RefreshSessionUseCase{},
+			Logout:               &identityapp.LogoutUseCase{},
+			RequestPasswordReset: &identityapp.RequestPasswordResetUseCase{},
+			ConfirmPasswordReset: &identityapp.ConfirmPasswordResetUseCase{},
+			ChangePassword:       &identityapp.ChangePasswordUseCase{},
+			Reauthenticate:       &identityapp.ReauthenticateUseCase{},
+			ListAuditEvents:      &identityapp.ListAuditEventsUseCase{},
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: &paymentsapp.CreatePaymentIntentUseCase{},
@@ -221,9 +226,14 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 			missing: []string{
 				"GET /v1/me",
 				"GET /.well-known/jwks.json",
+				"POST /v1/auth/signup",
+				"POST /v1/auth/verify-email",
 				"POST /v1/auth/login",
 				"POST /v1/auth/refresh",
 				"POST /v1/auth/logout",
+				"POST /v1/auth/password-reset",
+				"POST /v1/auth/password-reset/confirm",
+				"POST /v1/auth/password-change",
 				"POST /v1/auth/reauthenticate",
 				"GET /v1/audit-events",
 			},
@@ -235,6 +245,22 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"GET /.well-known/jwks.json"},
+		},
+		"signup not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.SignUp = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/signup"},
+		},
+		"verify email not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.VerifyEmail = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/verify-email"},
 		},
 		"login not wired": {
 			mounters: func() httpapi.Mounters {
@@ -259,6 +285,30 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/auth/logout"},
+		},
+		"request password reset not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.RequestPasswordReset = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/password-reset"},
+		},
+		"confirm password reset not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ConfirmPasswordReset = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/password-reset/confirm"},
+		},
+		"change password not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ChangePassword = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/password-change"},
 		},
 		"reauthenticate not wired": {
 			mounters: func() httpapi.Mounters {

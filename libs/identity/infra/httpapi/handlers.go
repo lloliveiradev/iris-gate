@@ -34,9 +34,14 @@ func Routes() []httproute.RouteSpec {
 	return []httproute.RouteSpec{
 		RouteMe,
 		RouteJWKS,
+		RouteSignUp,
+		RouteVerifyEmail,
 		RouteLogin,
 		RouteRefresh,
 		RouteLogout,
+		RouteRequestPasswordReset,
+		RouteConfirmPasswordReset,
+		RouteChangePassword,
 		RouteReauthenticate,
 		RouteListAuditEvents,
 	}
@@ -51,6 +56,11 @@ type Deps struct {
 	// JWKS publishes the public signing keys (*tokens.KeySet in production).
 	// Without it GET /.well-known/jwks.json is not mounted.
 	JWKS JWKSPublisher
+	// SignUp serves POST /v1/auth/signup. Without it the route is not mounted.
+	SignUp *application.SignUpUseCase
+	// VerifyEmail serves POST /v1/auth/verify-email. Without it the route is not
+	// mounted.
+	VerifyEmail *application.VerifyEmailUseCase
 	// Login serves POST /v1/auth/login. Without it the route is not mounted.
 	Login *application.LoginUseCase
 	// RefreshSession serves POST /v1/auth/refresh. Without it the route is not
@@ -58,6 +68,15 @@ type Deps struct {
 	RefreshSession *application.RefreshSessionUseCase
 	// Logout serves POST /v1/auth/logout. Without it the route is not mounted.
 	Logout *application.LogoutUseCase
+	// RequestPasswordReset serves POST /v1/auth/password-reset. Without it the
+	// route is not mounted.
+	RequestPasswordReset *application.RequestPasswordResetUseCase
+	// ConfirmPasswordReset serves POST /v1/auth/password-reset/confirm. Without
+	// it the route is not mounted.
+	ConfirmPasswordReset *application.ConfirmPasswordResetUseCase
+	// ChangePassword serves POST /v1/auth/password-change. Without it the route
+	// is not mounted.
+	ChangePassword *application.ChangePasswordUseCase
 	// Reauthenticate serves step-up. Without it POST /v1/auth/reauthenticate
 	// is not mounted.
 	Reauthenticate *application.ReauthenticateUseCase
@@ -88,6 +107,12 @@ func Mount(r chi.Router, d Deps) {
 	if d.JWKS != nil {
 		r.With(d.RequireAccess(RouteJWKS)).Method(RouteJWKS.Method, RouteJWKS.Pattern, handleJWKS(d.JWKS, clock))
 	}
+	if d.SignUp != nil {
+		r.With(d.RequireAccess(RouteSignUp)).Method(RouteSignUp.Method, RouteSignUp.Pattern, handleSignUp(d.SignUp))
+	}
+	if d.VerifyEmail != nil {
+		r.With(d.RequireAccess(RouteVerifyEmail)).Method(RouteVerifyEmail.Method, RouteVerifyEmail.Pattern, handleVerifyEmail(d.VerifyEmail))
+	}
 	if d.Login != nil {
 		r.With(d.RequireAccess(RouteLogin)).Method(RouteLogin.Method, RouteLogin.Pattern, handleLogin(d.Login))
 	}
@@ -96,6 +121,18 @@ func Mount(r chi.Router, d Deps) {
 	}
 	if d.Logout != nil {
 		r.With(d.RequireAccess(RouteLogout)).Method(RouteLogout.Method, RouteLogout.Pattern, handleLogout(d.Logout))
+	}
+	if d.RequestPasswordReset != nil {
+		r.With(d.RequireAccess(RouteRequestPasswordReset)).
+			Method(RouteRequestPasswordReset.Method, RouteRequestPasswordReset.Pattern, handleRequestPasswordReset(d.RequestPasswordReset))
+	}
+	if d.ConfirmPasswordReset != nil {
+		r.With(d.RequireAccess(RouteConfirmPasswordReset)).
+			Method(RouteConfirmPasswordReset.Method, RouteConfirmPasswordReset.Pattern, handleConfirmPasswordReset(d.ConfirmPasswordReset))
+	}
+	if d.ChangePassword != nil {
+		r.With(d.RequireAccess(RouteChangePassword)).
+			Method(RouteChangePassword.Method, RouteChangePassword.Pattern, handleChangePassword(d.ChangePassword))
 	}
 	if d.Reauthenticate != nil {
 		r.With(d.RequireAccess(RouteReauthenticate)).
