@@ -33,6 +33,10 @@ func main() {
 		slog.Error("config load", "err", err)
 		os.Exit(1)
 	}
+	if cfg.PublicWebURLIsDefault {
+		slog.Warn("using default PUBLIC_WEB_URL; set it explicitly outside local dev",
+			"env", config.EnvPublicWebURL, "url", cfg.PublicWebURL)
+	}
 
 	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
