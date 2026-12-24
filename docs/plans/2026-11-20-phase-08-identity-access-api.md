@@ -404,7 +404,7 @@ Area labels follow `AGENTS.md`: `identity`, `api`, `core`, `security`, `contract
 - **Migration number:** None (uses `0006`, `0007`, `0009`).
 - **Estimated size:** M (4–5 h).
 - **Files:**
-  - `libs/identity/domain/merchant.go` (`Approve(at)`, `Suspend(reason, at)`, `Reactivate(at)` state-machine methods)
+  - `libs/identity/domain/merchant.go` (`Approve(at)`, `Suspend(at)`, `Reactivate(at)` state-machine methods)
   - `libs/identity/application/platform_create_merchant.go`, `approve_merchant.go`, `suspend_merchant.go`, `reactivate_merchant.go`, `list_merchants.go`, `bootstrap_admin.go` + unit tests
   - `libs/identity/infra/pgstore/platform.go`
   - `libs/identity/infra/httpapi/platform_handlers.go` + HTTP tests
@@ -413,7 +413,7 @@ Area labels follow `AGENTS.md`: `identity`, `api`, `core`, `security`, `contract
   - `apps/api/internal/httpapi/route_registry.go`
 - **Steps:**
   1. Add `Approve`, `Suspend`, `Reactivate` methods on `domain.Merchant`:
-     - `pending -> active` (`Approve`, sets `approved_at`); `active -> suspended` (`Suspend`); `suspended -> active` (`Reactivate`). Reject invalid transitions (`suspended -> approve`? or idempotent repeat -> reject or no-op consistently and pin with tests!).
+     - `pending -> active` (`Approve`, sets `approved_at`); `active -> suspended` (`Suspend`); `suspended -> active` (`Reactivate`). The suspension reason lives only in the `data` of the audit event (task 08.12b), with no new column. Reject invalid transitions (`suspended -> approve`? or idempotent repeat -> reject or no-op consistently and pin with tests!).
   2. Implement `/v1/platform/merchants`:
      - `GET /v1/platform/merchants` (`ScopePlatform`, `AccessPlatform("platform.merchants.read")` — reads through `iris_platform`, `SELECT` only). Writes (create, approve, suspend, reactivate, invitations, audit events) run through `iris_app`.
      - `POST /v1/platform/merchants`: in one tx creates `Merchant` (`status = active`, `onboarding = sales_led`, `approved_at = now`), `Invitation` for owner (`role = owner`, 72h hashed token), and `audit_events` (`merchant.created`, `actor_type = platform_user`); sends invitation email via `Mailer` **after** commit (AC2).
