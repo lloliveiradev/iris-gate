@@ -38,6 +38,17 @@ const (
 	fixtureAcceptRequestID      = "req-accept-fixture"
 	// parallelAccepts is N of the concurrent accept race.
 	parallelAccepts = 16
+	// fixtureAuthTimeLeeway is how far ahead of the clock the token verifier
+	// lets auth_time be (issuedAtLeeway in infra/tokens).
+	fixtureAuthTimeLeeway = 30 * time.Second
+)
+
+// Steps of an accept transaction, in the documented lock order.
+const (
+	stepClaim      = "claim invitation"
+	stepLockUser   = "lock user"
+	stepMembership = "membership"
+	stepAudit      = "audit"
 )
 
 var (
@@ -66,8 +77,16 @@ type invitationDB struct {
 	acceptTxOpens  atomic.Int64
 	commits        atomic.Int32
 	beforeAcceptTx func()
-	failAudit      error
-	failCommit     error
+	// afterClaim and afterMembershipRead, when set, change the open snapshot
+	// right after the claim or a membership read, as a commit of another
+	// transaction becomes visible to the next READ COMMITTED statement.
+	afterClaim          func(*invitationSnapshot)
+	afterMembershipRead func(*invitationSnapshot)
+	// acceptSteps is the order in which the last accept transaction touched
+	// its rows, with consecutive repeats collapsed.
+	acceptSteps []string
+	failAudit   error
+	failCommit  error
 	// revokeAs, when set, is what RevokeByMerchant returns without writing.
 	// A row of another merchant exercises the use case's merchant check.
 	revokeAs *domain.Invitation
@@ -218,6 +237,8 @@ func (db *invitationDB) InInvitationAcceptTx(ctx context.Context, fn func(contex
 		db.beforeAcceptTx()
 	}
 	return db.inTransaction(ctx, func(snap *invitationSnapshot) error {
+		snap.afterClaim, snap.afterMembershipRead = db.afterClaim, db.afterMembershipRead
+		defer func() { db.acceptSteps = slices.Compact(snap.steps) }()
 		return fn(ctx, application.InvitationAcceptTx{
 			Claimer:       snap,
 			Users:         acceptUsers{s: snap},
@@ -272,6 +293,7 @@ func (db *invitationDB) Append(_ context.Context, tx application.Tx, event domai
 	if db.failAudit != nil {
 		return domain.AuditEvent{}, db.failAudit
 	}
+	snap.steps = append(snap.steps, stepAudit)
 	snap.audit = append(snap.audit, event)
 	return event, nil
 }
@@ -298,6 +320,10 @@ type invitationSnapshot struct {
 	revokeAs      *domain.Invitation
 	merchants     map[uuid.UUID]domain.Merchant
 	refreshTokens []domain.RefreshToken
+
+	steps               []string
+	afterClaim          func(*invitationSnapshot)
+	afterMembershipRead func(*invitationSnapshot)
 }
 
 // ClaimByTokenHash mirrors the conditional UPDATE: only a pending invitation
@@ -311,6 +337,10 @@ func (s *invitationSnapshot) ClaimByTokenHash(_ context.Context, tokenHash strin
 			return domain.Invitation{}, domain.ErrInvitationUnavailable
 		}
 		s.invitations[i] = inv
+		s.steps = append(s.steps, stepClaim)
+		if s.afterClaim != nil {
+			s.afterClaim(s)
+		}
 		return inv, nil
 	}
 	return domain.Invitation{}, domain.ErrInvitationUnavailable
@@ -367,7 +397,10 @@ func (s *invitationSnapshot) RevokeByMerchant(_ context.Context, merchantID, id 
 // write, like the port.
 type acceptUsers struct{ s *invitationSnapshot }
 
-func (u acceptUsers) GetByEmail(ctx context.Context, email string) (domain.User, error) {
+// GetByEmailForUpdate is the only user read of the port. The fake serializes
+// whole transactions, so it records the step instead of taking a row lock.
+func (u acceptUsers) GetByEmailForUpdate(ctx context.Context, email string) (domain.User, error) {
+	u.s.steps = append(u.s.steps, stepLockUser)
 	return u.s.GetByEmail(ctx, email)
 }
 
@@ -404,7 +437,12 @@ func (u acceptUsers) MarkEmailVerified(_ context.Context, tx application.Tx, use
 type acceptMemberships struct{ s *invitationSnapshot }
 
 func (m acceptMemberships) Get(ctx context.Context, merchantID, userID uuid.UUID) (domain.Membership, error) {
-	return m.s.Get(ctx, merchantID, userID)
+	m.s.steps = append(m.s.steps, stepMembership)
+	membership, err := m.s.Get(ctx, merchantID, userID)
+	if m.s.afterMembershipRead != nil {
+		m.s.afterMembershipRead(m.s)
+	}
+	return membership, err
 }
 
 func (m acceptMemberships) Create(_ context.Context, membership domain.Membership) error {
@@ -412,8 +450,7 @@ func (m acceptMemberships) Create(_ context.Context, membership domain.Membershi
 	if _, ok := m.s.memberships[key]; ok {
 		return domain.ErrMembershipExists
 	}
-	m.s.memberships[key] = membership
-	return nil
+	return m.write(key, membership)
 }
 
 func (m acceptMemberships) SaveReactivated(_ context.Context, membership domain.Membership) error {
@@ -421,6 +458,19 @@ func (m acceptMemberships) SaveReactivated(_ context.Context, membership domain.
 	current, ok := m.s.memberships[key]
 	if !ok || current.Status != domain.MembershipRemoved {
 		return domain.ErrInvalidStatusTransition
+	}
+	return m.write(key, membership)
+}
+
+// write stores membership under the one-active-owner index of the table.
+func (m acceptMemberships) write(key membershipKey, membership domain.Membership) error {
+	if membership.Role == domain.RoleOwner && membership.Status == domain.MembershipActive {
+		for other, stored := range m.s.memberships {
+			if other != key && other.merchantID == key.merchantID &&
+				stored.Role == domain.RoleOwner && stored.Status == domain.MembershipActive {
+				return domain.ErrMerchantOwnerExists
+			}
+		}
 	}
 	m.s.memberships[key] = membership
 	return nil

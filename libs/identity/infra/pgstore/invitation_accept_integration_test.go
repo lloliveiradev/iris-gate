@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
@@ -67,6 +69,270 @@ func TestIntegration_Memberships_SaveReactivatedOnlyFromRemoved(t *testing.T) {
 	missing := reactivated
 	missing.UserID = uuid.New()
 	requireErrorIs(t, "missing membership", repo.SaveReactivated(ctx, missing), domain.ErrInvalidStatusTransition)
+}
+
+func TestIntegration_Memberships_SaveReactivatedDefendsStatusAndOwner(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	merchantID, _ := seedMemberships(ctx, t, pool, domain.RoleOwner)
+	user := createUser(ctx, t, pool)
+	repo := pgstore.NewMembershipsRepo(pool)
+	removed := createRemovedMembership(ctx, t, pool, merchantID, user.ID)
+
+	requireErrorIs(t, "membership still removed", repo.SaveReactivated(ctx, removed), domain.ErrValidation)
+
+	owner := removed
+	owner.Role, owner.Status = domain.RoleOwner, domain.MembershipActive
+	requireErrorIs(t, "second active owner", repo.SaveReactivated(ctx, owner), domain.ErrMerchantOwnerExists)
+
+	requireEqual(t, "membership after refusals", storedMembership(ctx, t, repo, merchantID, user.ID), removed)
+}
+
+// TestIntegration_InvitationAcceptTx_UserLock holds the invitee's row the way
+// an accept does: a disable and a password change wait, and a new row that
+// references the user does not.
+func TestIntegration_InvitationAcceptTx_UserLock(t *testing.T) {
+	ctx := testContext(t)
+	w := newAcceptWorld(ctx, t)
+	otherMerchant := createMerchant(ctx, t, w.pool)
+
+	err := pgstore.NewInvitationTransactor(w.pool).InInvitationAcceptTx(ctx, func(ctx context.Context, tx application.InvitationAcceptTx) error {
+		locked, err := tx.Users.GetByEmailForUpdate(ctx, strings.ToUpper(w.user.Email))
+		if err != nil {
+			return err
+		}
+		requireEqual(t, "locked user", locked, w.user)
+
+		for _, change := range []struct {
+			name string
+			sql  string
+			arg  any
+		}{
+			{"disable", setUserStatusSQL, string(domain.UserDisabled)},
+			{"password change", setUserPasswordSQL, fixtureArgon2idHashNext},
+		} {
+			waitCtx, cancel := context.WithTimeout(ctx, membershipLockBlock)
+			_, err := w.pool.Exec(waitCtx, change.sql, w.user.ID, change.arg)
+			cancel()
+			if !errorIsLockWaitCanceled(err) {
+				t.Errorf("%s = %v, want it to stay blocked until cancelled", change.name, err)
+			}
+		}
+
+		fkCtx, cancel := context.WithTimeout(ctx, membershipLockWait)
+		defer cancel()
+		createMembership(fkCtx, t, pgstore.NewMembershipsRepo(w.pool), otherMerchant.ID, w.user.ID, domain.RoleViewer)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("accept transaction: %v", err)
+	}
+
+	if _, err := w.pool.Exec(ctx, setUserStatusSQL, w.user.ID, string(domain.UserDisabled)); err != nil {
+		t.Fatalf("disable after the lock is released: %v", err)
+	}
+}
+
+// TestIntegration_AcceptInvitation_LosesToAConcurrentChange starts an accept
+// while another transaction holds an uncommitted change of the invitee, then
+// commits that change. The accept must wait, see the change and roll its claim
+// back. The invitee is verified, so the accept itself never writes the users
+// row and only the lock can make it wait.
+func TestIntegration_AcceptInvitation_LosesToAConcurrentChange(t *testing.T) {
+	disable := func(ctx context.Context, tx pgx.Tx, w *acceptWorld) error {
+		_, err := tx.Exec(ctx, setUserStatusSQL, w.user.ID, string(domain.UserDisabled))
+		return err
+	}
+	for _, tt := range []struct {
+		name        string
+		withSession bool
+		// removedMember seeds a removed membership of the invitee.
+		removedMember bool
+		change        func(ctx context.Context, tx pgx.Tx, w *acceptWorld) error
+		wantErr       error
+	}{
+		{name: "user disabled, proved by password", change: disable, wantErr: domain.ErrInvalidCredentials},
+		{name: "user disabled, proved by session", withSession: true, change: disable, wantErr: domain.ErrInvalidCredentials},
+		{
+			name: "password changed",
+			change: func(ctx context.Context, tx pgx.Tx, w *acceptWorld) error {
+				_, err := tx.Exec(ctx, setUserPasswordSQL, w.user.ID, fixtureArgon2idHashNext)
+				return err
+			},
+			wantErr: domain.ErrInvalidCredentials,
+		},
+		{
+			name:          "membership reactivated",
+			removedMember: true,
+			change: func(ctx context.Context, tx pgx.Tx, w *acceptWorld) error {
+				repo := pgstore.NewMembershipsRepo(tx)
+				m, err := repo.Get(ctx, w.inv.MerchantID, w.user.ID)
+				if err != nil {
+					return err
+				}
+				if err := m.Reactivate(domain.RoleViewer, w.now); err != nil {
+					return err
+				}
+				return repo.SaveReactivated(ctx, m)
+			},
+			wantErr: domain.ErrMembershipExists,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testContext(t)
+			w := newAcceptWorld(ctx, t)
+			if tt.removedMember {
+				createRemovedMembership(ctx, t, w.pool, w.inv.MerchantID, w.user.ID)
+			}
+			holder, err := w.pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin holder: %v", err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if err := tt.change(ctx, holder, w); err != nil {
+				t.Fatalf("change held by the other transaction: %v", err)
+			}
+
+			acceptDone := make(chan error, 1)
+			go func() { acceptDone <- w.accept(ctx, tt.withSession) }()
+			select {
+			case err := <-acceptDone:
+				t.Fatalf("accept = %v before the other transaction ended, want it to wait", err)
+			case <-time.After(membershipLockBlock):
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("commit holder: %v", err)
+			}
+
+			err = <-acceptDone
+			requireErrorIs(t, "accept", err, tt.wantErr)
+			if errors.Is(err, domain.ErrInvalidStatusTransition) {
+				t.Fatalf("accept err = %v also matches ErrInvalidStatusTransition", err)
+			}
+			w.requireNotJoined(ctx, t)
+		})
+	}
+}
+
+// Statements of the concurrent changes. $1 is the user id.
+const (
+	setUserStatusSQL   = `UPDATE users SET status = $2 WHERE id = $1`
+	setUserPasswordSQL = `UPDATE users SET password_hash = $2 WHERE id = $1`
+)
+
+// fixtureAcceptTokenPrefix starts every generated invitation token. None is a
+// real credential.
+const fixtureAcceptTokenPrefix = "fixture-accept-token-"
+
+// acceptWorld is a verified, active user with fixtureSessionPassword, one
+// pending invitation of their email, and the accept use case on the pool.
+type acceptWorld struct {
+	pool  *pgxpool.Pool
+	user  domain.User
+	inv   domain.Invitation
+	token string
+	now   time.Time
+	uc    *application.AcceptInvitationUseCase
+}
+
+func newAcceptWorld(ctx context.Context, t *testing.T) *acceptWorld {
+	t.Helper()
+	pool := newRepositoryPool(ctx, t)
+	w := &acceptWorld{pool: pool, token: fixtureAcceptTokenPrefix + uuid.NewString(), now: testNow()}
+	hash, err := sha256Hasher{}.Hash(fixtureSessionPassword)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	w.user, err = domain.NewUser(uuid.New(), uniqueEmail(), w.now)
+	if err != nil {
+		t.Fatalf("NewUser: %v", err)
+	}
+	w.user.PasswordHash, w.user.EmailVerifiedAt = hash, &w.now
+	if err := pgstore.NewUsersRepo(pool).Create(ctx, w.user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	invitations := pgstore.NewInvitationsRepo(pool)
+	w.inv, err = domain.NewInvitation(uuid.New(), createMerchant(ctx, t, pool).ID, w.user.Email, domain.RoleDeveloper,
+		application.HashInvitationToken(w.token), fixtureActor, w.now.Add(invitationTTL), w.now)
+	if err != nil {
+		t.Fatalf("NewInvitation: %v", err)
+	}
+	if err := invitations.Create(ctx, w.inv); err != nil {
+		t.Fatalf("create invitation: %v", err)
+	}
+
+	merchants, _ := pgstore.New(pool).Repos()
+	w.uc, err = application.NewAcceptInvitationUseCase(application.AcceptInvitationDeps{
+		Invitations: invitations,
+		Users:       pgstore.NewUsersRepo(pool),
+		Merchants:   merchants,
+		Transactor:  pgstore.NewInvitationTransactor(pool),
+		Audit:       pgstore.NewAuditEventsRepo(pool),
+		Hasher:      sha256Hasher{},
+		Issuer:      &countingIssuer{},
+		Tokens:      application.RandomOpaqueTokens{},
+		IDs:         application.UUIDGen{},
+		Clock:       integrationFixedClock{now: w.now},
+	})
+	if err != nil {
+		t.Fatalf("NewAcceptInvitationUseCase: %v", err)
+	}
+	return w
+}
+
+// accept runs the use case, proving the account by session or by password.
+func (w *acceptWorld) accept(ctx context.Context, withSession bool) error {
+	in := application.AcceptInvitationInput{Token: w.token, Password: fixtureSessionPassword, RequestID: uuid.NewString()}
+	if withSession {
+		in.Password = ""
+		in.Session = &application.AcceptInvitationSession{
+			Principal: domain.Principal{
+				Type: domain.PrincipalUser, ID: w.user.ID, MerchantID: uuid.New(), SessionID: uuid.NewString(),
+				Audience: domain.AudienceDashboard, AuthTime: w.now,
+			},
+			Email: w.user.Email,
+		}
+	}
+	_, err := w.uc.Execute(ctx, in)
+	return err
+}
+
+// requireNotJoined fails when a refused accept spent the token or left a
+// session or an audit row behind.
+func (w *acceptWorld) requireNotJoined(ctx context.Context, t *testing.T) {
+	t.Helper()
+	stored := storedInvitation(ctx, t, pgstore.NewInvitationsRepo(w.pool), w.inv.MerchantID, w.inv.ID)
+	if stored.AcceptedAt != nil {
+		t.Fatal("refused accept left the invitation accepted")
+	}
+	if n := countRows(ctx, t, w.pool, `SELECT count(*) FROM refresh_tokens WHERE user_id = $1`, w.user.ID); n != 0 {
+		t.Fatalf("refresh tokens = %d, want 0", n)
+	}
+	if n := countRows(ctx, t, w.pool, `SELECT count(*) FROM audit_events WHERE entity_id = $1`, w.inv.ID.String()); n != 0 {
+		t.Fatalf("audit rows = %d, want 0", n)
+	}
+	// The invitation is for a developer; a concurrent reactivation is not.
+	if n := countRows(ctx, t, w.pool, `SELECT count(*) FROM merchant_memberships
+		WHERE user_id = $1 AND role = 'developer'`, w.user.ID); n != 0 {
+		t.Fatalf("memberships with the invited role = %d, want 0", n)
+	}
+}
+
+func createRemovedMembership(ctx context.Context, t *testing.T, pool *pgxpool.Pool, merchantID, userID uuid.UUID) domain.Membership {
+	t.Helper()
+	now := testNow()
+	m, err := domain.NewMembership(merchantID, userID, domain.RoleViewer, now)
+	if err != nil {
+		t.Fatalf("NewMembership: %v", err)
+	}
+	if err := m.Remove(now); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if err := pgstore.NewMembershipsRepo(pool).Create(ctx, m); err != nil {
+		t.Fatalf("create membership: %v", err)
+	}
+	return m
 }
 
 // TestIntegration_InvitationAcceptTx_RollbackKeepsTheTokenClaimable writes

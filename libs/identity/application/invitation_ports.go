@@ -118,7 +118,13 @@ type InvitationTransactor interface {
 // transaction. It has no password write: accepting an invitation never
 // changes the password of an account that already exists.
 type InvitedUserStore interface {
-	UserEmailReader
+	// GetByEmailForUpdate loads a user by email, compared case-insensitively,
+	// and locks the row until the transaction ends, so the status and the
+	// password hash it returns cannot change before the commit. It waits for a
+	// change in flight and returns the row as that change left it. An unknown
+	// address answers domain.ErrUserNotFound and locks nothing. The port has no
+	// unlocked read: a decision taken on one could be stale at commit.
+	GetByEmailForUpdate(ctx context.Context, email string) (domain.User, error)
 	// Create inserts a new user. A taken email, compared case-insensitively,
 	// answers domain.ErrUserEmailExists.
 	Create(ctx context.Context, u domain.User) error
@@ -144,8 +150,8 @@ type InvitationAcceptTx struct {
 // InvitationAcceptTransactor runs fn in one READ COMMITTED transaction. It
 // commits when fn returns nil and rolls back otherwise, so a refusal after the
 // claim leaves the invitation claimable. Inside fn, take locks in this order:
-// the invitations row (ClaimByTokenHash), the users row, the membership row,
-// then the audit chain lock (AuditLog.Append, last).
+// the invitations row (ClaimByTokenHash), the users row (GetByEmailForUpdate),
+// the membership row, then the audit chain lock (AuditLog.Append, last).
 type InvitationAcceptTransactor interface {
 	InInvitationAcceptTx(ctx context.Context, fn func(ctx context.Context, tx InvitationAcceptTx) error) error
 }
