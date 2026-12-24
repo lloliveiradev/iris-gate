@@ -89,8 +89,10 @@ func (f *fakeIssuer) Execute(_ context.Context, in identityapp.IssueAPIKeyInput)
 			ID:         uuid.MustParse(testKeyID),
 			MerchantID: in.MerchantID,
 			Kind:       in.Kind,
+			Name:       in.Name,
 			Prefix:     "pfx123",
 			Scopes:     in.Scopes,
+			ExpiresAt:  in.ExpiresAt,
 		},
 		Token: testSecret,
 	}, nil
@@ -218,11 +220,60 @@ func TestIssueAPIKey_PrintsSecretExactlyOnceAndNothingElseSecret(t *testing.T) {
 	if r.issuer.got.MerchantID.String() != testMerchantID {
 		t.Fatalf("merchant id = %s", r.issuer.got.MerchantID)
 	}
+	if r.issuer.got.Name != domain.LegacyAPIKeyName {
+		t.Fatalf("name = %q, want %q", r.issuer.got.Name, domain.LegacyAPIKeyName)
+	}
+	if r.issuer.got.ExpiresAt != nil {
+		t.Fatalf("expires_at = %v, want nil", r.issuer.got.ExpiresAt)
+	}
+	wantActor := actor.Actor{Type: actor.TypeSystem, ID: irisctlActorID}
+	if r.issuer.got.Actor != wantActor {
+		t.Fatalf("actor = %+v, want %+v", r.issuer.got.Actor, wantActor)
+	}
 	var out issuedKeyOutput
 	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
 		t.Fatalf("stdout is not JSON: %q", r.stdout)
 	}
-	if out.Secret != testSecret || out.Prefix != "pfx123" || out.ID != testKeyID || out.Kind != string(domain.APIKeyRestricted) {
+	if out.Secret != testSecret || out.Prefix != "pfx123" || out.ID != testKeyID || out.Kind != string(domain.APIKeyRestricted) || out.Name != domain.LegacyAPIKeyName || out.ExpiresAt != nil {
+		t.Fatalf("output = %+v", out)
+	}
+}
+
+func TestIssueAPIKey_NameAndExpiresAtFlags(t *testing.T) {
+	t.Parallel()
+	r := newRig()
+
+	const (
+		issueKeyNameFlag    = "ci-deploy"
+		issueKeyExpiresFlag = "2027-06-15T10:30:00-03:00"
+		issueKeyExpiresUTC  = "2027-06-15T13:30:00Z"
+	)
+
+	code := r.run(
+		"issue-api-key",
+		"--merchant-id", testMerchantID,
+		"--name", issueKeyNameFlag,
+		"--expires-at", issueKeyExpiresFlag,
+	)
+	if code != exitOK {
+		t.Fatalf("exit = %d, stderr=%s", code, r.stderr)
+	}
+	if r.issuer.got.Name != issueKeyNameFlag {
+		t.Fatalf("name = %q, want %q", r.issuer.got.Name, issueKeyNameFlag)
+	}
+	wantExpiry := time.Date(2027, 6, 15, 13, 30, 0, 0, time.UTC)
+	if r.issuer.got.ExpiresAt == nil || !r.issuer.got.ExpiresAt.Equal(wantExpiry) {
+		t.Fatalf("expires_at = %v, want %v", r.issuer.got.ExpiresAt, wantExpiry)
+	}
+	wantActor := actor.Actor{Type: actor.TypeSystem, ID: irisctlActorID}
+	if r.issuer.got.Actor != wantActor {
+		t.Fatalf("actor = %+v, want %+v", r.issuer.got.Actor, wantActor)
+	}
+	var out issuedKeyOutput
+	if err := json.Unmarshal(r.stdout.Bytes(), &out); err != nil {
+		t.Fatalf("stdout is not JSON: %q", r.stdout)
+	}
+	if out.Name != issueKeyNameFlag || out.ExpiresAt == nil || *out.ExpiresAt != issueKeyExpiresUTC || out.Secret != testSecret {
 		t.Fatalf("output = %+v", out)
 	}
 }
@@ -284,7 +335,7 @@ func TestRevokeAPIKey_PrintsStatusWithoutSecret(t *testing.T) {
 	want := identityapp.RevokeAPIKeyInput{
 		MerchantID: uuid.MustParse(testMerchantID),
 		KeyID:      uuid.MustParse(testKeyID),
-		Actor:      actor.Actor{Type: actor.TypeSystem, ID: "irisctl"},
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: irisctlActorID},
 	}
 	if r.revoker.got != want {
 		t.Fatalf("input = %+v, want %+v", r.revoker.got, want)
@@ -313,6 +364,7 @@ func TestUsageErrors_ExitTwoAndRunNoUseCase(t *testing.T) {
 		"issue secret with scopes":    {"issue-api-key", "--merchant-id", testMerchantID, "--kind", "secret", "--scopes", "payments.read"},
 		"issue publishable scopes":    {"issue-api-key", "--merchant-id", testMerchantID, "--kind", "publishable", "--scopes", "payments.read"},
 		"issue unknown kind":          {"issue-api-key", "--merchant-id", testMerchantID, "--kind", "admin"},
+		"issue malformed expires-at":  {"issue-api-key", "--merchant-id", testMerchantID, "--expires-at", "2027-06-15"},
 		"revoke missing merchant":     {"revoke-api-key", "--id", testKeyID},
 		"revoke malformed merchant":   {"revoke-api-key", "--merchant-id", "not-a-uuid", "--id", testKeyID},
 		"revoke missing id":           {"revoke-api-key", "--merchant-id", testMerchantID},

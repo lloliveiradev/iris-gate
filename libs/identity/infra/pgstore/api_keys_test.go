@@ -17,6 +17,7 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/hasher"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
+	"github.com/iris-gate/iris-gate/libs/shared/actor"
 )
 
 // Fake values for container-free pgstore API key tests. None is a real credential.
@@ -313,6 +314,29 @@ func TestAPIKeysRepo_GetByPrefix_StaysUnscoped(t *testing.T) {
 	}
 }
 
+type issueKeyStubTx struct {
+	merchants application.APIKeyMerchantReader
+	keys      application.APIKeyCreator
+}
+
+func (s issueKeyStubTx) InIssueAPIKeyTx(ctx context.Context, fn func(context.Context, application.IssueAPIKeyTx) error) error {
+	return fn(ctx, application.IssueAPIKeyTx{
+		Merchants: s.merchants,
+		Keys:      s.keys,
+		Raw:       &s,
+	})
+}
+
+type issueKeyStubAudit struct{}
+
+func (issueKeyStubAudit) Append(_ context.Context, _ application.Tx, event domain.AuditEvent) (domain.AuditEvent, error) {
+	return event, nil
+}
+
+func (issueKeyStubAudit) ListByMerchant(context.Context, uuid.UUID, application.AuditListFilter) ([]domain.AuditEvent, error) {
+	return nil, nil
+}
+
 func TestAPIKeysRepo_Create_PublishableNullHashAndArgon2idForSecrets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -328,14 +352,25 @@ func TestAPIKeysRepo_Create_PublishableNullHashAndArgon2idForSecrets(t *testing.
 	db.merchants[merchant.ID] = merchant
 
 	argon := hasher.New(cheapArgon2Params())
-	issueUC := application.NewIssueAPIKeyUseCase(
-		merchants, keys, argon, hasher.SecretGenerator{}, unitClock{now: now}, &unitIDs{},
-	)
+	issueUC, err := application.NewIssueAPIKeyUseCase(application.IssueAPIKeyDeps{
+		Tx:      issueKeyStubTx{merchants: merchants, keys: keys},
+		Audit:   issueKeyStubAudit{},
+		Hasher:  argon,
+		Secrets: hasher.SecretGenerator{},
+		Clock:   unitClock{now: now},
+		IDs:     &unitIDs{},
+	})
+	if err != nil {
+		t.Fatalf("NewIssueAPIKeyUseCase: %v", err)
+	}
+	issueKeyActor := actor.Actor{Type: actor.TypeSystem, ID: "pgstore-unit-test"}
 
 	t.Run("publishable persists SQL NULL hash and no secret", func(t *testing.T) {
 		out, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 			MerchantID: merchant.ID,
 			Kind:       domain.APIKeyPublishable,
+			Name:       domain.LegacyAPIKeyName,
+			Actor:      issueKeyActor,
 		})
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
@@ -372,7 +407,9 @@ func TestAPIKeysRepo_Create_PublishableNullHashAndArgon2idForSecrets(t *testing.
 			out, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 				MerchantID: merchant.ID,
 				Kind:       tc.kind,
+				Name:       domain.LegacyAPIKeyName,
 				Scopes:     tc.scopes,
+				Actor:      issueKeyActor,
 			})
 			if err != nil {
 				t.Fatalf("Execute: %v", err)

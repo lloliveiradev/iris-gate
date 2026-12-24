@@ -117,13 +117,23 @@ func TestFakeAPIKeyRepo_GetByID_ScopedToMerchant(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	merchantA, merchantB := seedTwoMerchants(t, h)
-	issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, h.hasher, h.secrets, h.clock, h.ids)
+	issueUC := issueKeyNewUseCase(t, h.merchants, h.keys, h.hasher, h.secrets, h.clock, h.ids)
 
-	keyA, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantA.ID, Kind: domain.APIKeySecret})
+	keyA, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
+		MerchantID: merchantA.ID,
+		Kind:       domain.APIKeySecret,
+		Name:       domain.LegacyAPIKeyName,
+		Actor:      issueKeyTestActor,
+	})
 	if err != nil {
 		t.Fatalf("issue key A: %v", err)
 	}
-	keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantB.ID, Kind: domain.APIKeySecret})
+	keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
+		MerchantID: merchantB.ID,
+		Kind:       domain.APIKeySecret,
+		Name:       domain.LegacyAPIKeyName,
+		Actor:      issueKeyTestActor,
+	})
 	if err != nil {
 		t.Fatalf("issue key B: %v", err)
 	}
@@ -178,12 +188,13 @@ func TestIssueAPIKey_PublishablePersistsNoHashOrSecret(t *testing.T) {
 	h := newHarness(t)
 	merchantA, _ := seedTwoMerchants(t, h)
 	spy := &spyHasher{}
-	issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
+	issueUC := issueKeyNewUseCase(t, h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
 
 	out, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 		MerchantID: merchantA.ID,
 		Kind:       domain.APIKeyPublishable,
-		Scopes:     []string{string(domain.PermPaymentsWrite)},
+		Name:       domain.LegacyAPIKeyName,
+		Actor:      issueKeyTestActor,
 	})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -265,13 +276,15 @@ func TestIssueAPIKey_SecretAndRestrictedHashSecret(t *testing.T) {
 			h := newHarness(t)
 			merchantA, _ := seedTwoMerchants(t, h)
 			spy := &spyHasher{}
-			issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
+			issueUC := issueKeyNewUseCase(t, h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
 
 			inputScopes := slices.Clone(tc.scopes)
 			out, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 				MerchantID: merchantA.ID,
 				Kind:       tc.inputKind,
+				Name:       domain.LegacyAPIKeyName,
 				Scopes:     inputScopes,
+				Actor:      issueKeyTestActor,
 			})
 			if err != nil {
 				t.Fatalf("Execute: %v", err)
@@ -333,9 +346,10 @@ func TestIssueAPIKey_RejectsInvalidKindOrScopes(t *testing.T) {
 		kind   domain.APIKeyKind
 		scopes []string
 	}{
-		"empty kind":         {kind: ""},
-		"unknown kind":       {kind: apiKeyTestUnknownKind},
-		"secret with scopes": {kind: domain.APIKeySecret, scopes: []string{string(domain.PermPaymentsRead)}},
+		"empty kind":              {kind: ""},
+		"unknown kind":            {kind: apiKeyTestUnknownKind},
+		"secret with scopes":      {kind: domain.APIKeySecret, scopes: []string{string(domain.PermPaymentsRead)}},
+		"publishable with scopes": {kind: domain.APIKeyPublishable, scopes: []string{string(domain.PermPaymentsWrite)}},
 	}
 
 	for name, tc := range cases {
@@ -345,12 +359,14 @@ func TestIssueAPIKey_RejectsInvalidKindOrScopes(t *testing.T) {
 			h := newHarness(t)
 			merchantA, _ := seedTwoMerchants(t, h)
 			spy := &spyHasher{}
-			issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
+			issueUC := issueKeyNewUseCase(t, h.merchants, h.keys, spy, h.secrets, h.clock, h.ids)
 
 			_, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 				MerchantID: merchantA.ID,
 				Kind:       tc.kind,
+				Name:       domain.LegacyAPIKeyName,
 				Scopes:     tc.scopes,
+				Actor:      issueKeyTestActor,
 			})
 			if !errors.Is(err, domain.ErrValidation) {
 				t.Fatalf("err = %v, want ErrValidation", err)
@@ -371,11 +387,18 @@ func TestIssueAPIKey_RejectsEmptyHashForSecretAndRestricted(t *testing.T) {
 			ctx := context.Background()
 			h := newHarness(t)
 			merchantA, _ := seedTwoMerchants(t, h)
-			issueUC := application.NewIssueAPIKeyUseCase(h.merchants, h.keys, emptyHasher{}, h.secrets, h.clock, h.ids)
+			issueUC := issueKeyNewUseCase(t, h.merchants, h.keys, emptyHasher{}, h.secrets, h.clock, h.ids)
 
+			var scopes []string
+			if kind == domain.APIKeyRestricted {
+				scopes = []string{string(domain.PermPaymentsRead)}
+			}
 			_, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 				MerchantID: merchantA.ID,
 				Kind:       kind,
+				Name:       domain.LegacyAPIKeyName,
+				Scopes:     scopes,
+				Actor:      issueKeyTestActor,
 			})
 			if !errors.Is(err, domain.ErrAPIKeyInvalid) {
 				t.Fatalf("err = %v, want ErrAPIKeyInvalid", err)
@@ -399,7 +422,7 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 				h := newHarness(t)
 				merchantA, _ := seedTwoMerchants(t, h)
 				keys := &spyAPIKeyRepo{fakeAPIKeyRepo: h.keys}
-				issueUC := application.NewIssueAPIKeyUseCase(h.merchants, keys, h.hasher, h.secrets, h.clock, h.ids)
+				issueUC := issueKeyNewUseCase(t, h.merchants, keys, h.hasher, h.secrets, h.clock, h.ids)
 
 				var scopes []string
 				if kind == domain.APIKeyRestricted {
@@ -408,7 +431,9 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 				out, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
 					MerchantID: merchantA.ID,
 					Kind:       kind,
+					Name:       domain.LegacyAPIKeyName,
 					Scopes:     scopes,
+					Actor:      issueKeyTestActor,
 				})
 				if err != nil {
 					t.Fatalf("issue: %v", err)
@@ -455,9 +480,14 @@ func TestRevokeAPIKey_ScopedToMerchant(t *testing.T) {
 		h := newHarness(t)
 		merchantA, merchantB := seedTwoMerchants(t, h)
 		keys := &spyAPIKeyRepo{fakeAPIKeyRepo: h.keys}
-		issueUC := application.NewIssueAPIKeyUseCase(h.merchants, keys, h.hasher, h.secrets, h.clock, h.ids)
+		issueUC := issueKeyNewUseCase(t, h.merchants, keys, h.hasher, h.secrets, h.clock, h.ids)
 
-		keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{MerchantID: merchantB.ID, Kind: domain.APIKeySecret})
+		keyB, err := issueUC.Execute(ctx, application.IssueAPIKeyInput{
+			MerchantID: merchantB.ID,
+			Kind:       domain.APIKeySecret,
+			Name:       domain.LegacyAPIKeyName,
+			Actor:      issueKeyTestActor,
+		})
 		if err != nil {
 			t.Fatalf("issue key B: %v", err)
 		}

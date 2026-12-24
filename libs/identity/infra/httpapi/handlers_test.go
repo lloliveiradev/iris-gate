@@ -21,6 +21,7 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
+	"github.com/iris-gate/iris-gate/libs/shared/actor"
 )
 
 // ---------- in-memory fakes (copy of the application fixtures) ----------
@@ -171,6 +172,29 @@ func (g *seqIDs) NewUUID() uuid.UUID {
 	return uuid.NewMD5(uuid.NameSpaceOID, []byte(strconv.Itoa(g.n)))
 }
 
+type issueKeyTxStub struct {
+	merchants *fakeMerchantRepo
+	keys      *fakeAPIKeyRepo
+}
+
+func (s issueKeyTxStub) InIssueAPIKeyTx(ctx context.Context, fn func(context.Context, application.IssueAPIKeyTx) error) error {
+	return fn(ctx, application.IssueAPIKeyTx{
+		Merchants: s.merchants,
+		Keys:      s.keys,
+		Raw:       &s,
+	})
+}
+
+type issueKeyAuditStub struct{}
+
+func (issueKeyAuditStub) Append(_ context.Context, _ application.Tx, event domain.AuditEvent) (domain.AuditEvent, error) {
+	return event, nil
+}
+
+func (issueKeyAuditStub) ListByMerchant(context.Context, uuid.UUID, application.AuditListFilter) ([]domain.AuditEvent, error) {
+	return nil, nil
+}
+
 // ---------- Test fixture ----------
 
 type rig struct {
@@ -190,7 +214,17 @@ func newRig(t *testing.T) (*rig, application.IssueAPIKeyOutput) {
 	secrets := &seqSecrets{}
 
 	createMerchant := application.NewCreateMerchantUseCase(merchants, clock, ids)
-	issueAPIKey := application.NewIssueAPIKeyUseCase(merchants, keys, hasher, secrets, clock, ids)
+	issueAPIKey, err := application.NewIssueAPIKeyUseCase(application.IssueAPIKeyDeps{
+		Tx:      issueKeyTxStub{merchants: merchants, keys: keys},
+		Audit:   issueKeyAuditStub{},
+		Hasher:  hasher,
+		Secrets: secrets,
+		Clock:   clock,
+		IDs:     ids,
+	})
+	if err != nil {
+		t.Fatalf("wire issue api key: %v", err)
+	}
 	auth := application.NewAuthenticateAPIKeyUseCase(keys, merchants, hasher, clock)
 
 	r := chi.NewRouter()
@@ -212,6 +246,8 @@ func newRig(t *testing.T) (*rig, application.IssueAPIKeyOutput) {
 	out, err := issueAPIKey.Execute(context.Background(), application.IssueAPIKeyInput{
 		MerchantID: m.ID,
 		Kind:       domain.APIKeySecret,
+		Name:       domain.LegacyAPIKeyName,
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: "httpapi-test"},
 	})
 	if err != nil {
 		t.Fatalf("seed api key: %v", err)

@@ -47,9 +47,21 @@ func realMain() int {
 	}
 	defer pool.Close()
 
-	merchants, keys := identitypg.New(pool).Repos()
+	merchants, _ := identitypg.New(pool).Repos()
 	clock := identityapp.SystemClock{}
 	ids := identityapp.UUIDGen{}
+	issueAPIKey, err := identityapp.NewIssueAPIKeyUseCase(identityapp.IssueAPIKeyDeps{
+		Tx:      identitypg.NewIssueAPIKeyTransactor(pool),
+		Audit:   identitypg.NewAuditEventsRepo(pool),
+		Hasher:  identityhasher.NewDefault(),
+		Secrets: identityhasher.SecretGenerator{},
+		Clock:   clock,
+		IDs:     ids,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "irisctl: wire issue-api-key: %v\n", err)
+		return exitError
+	}
 	bootstrapAdmin, err := identityapp.NewBootstrapAdminUseCase(identityapp.BootstrapAdminDeps{
 		Tx:     identitypg.NewBootstrapAdminTransactor(pool),
 		Tokens: identityapp.RandomOpaqueTokens{},
@@ -62,8 +74,7 @@ func realMain() int {
 	}
 	return cli{
 		createMerchant: identityapp.NewCreateMerchantUseCase(merchants, clock, ids),
-		issueAPIKey: identityapp.NewIssueAPIKeyUseCase(
-			merchants, keys, identityhasher.NewDefault(), identityhasher.SecretGenerator{}, clock, ids),
+		issueAPIKey:    issueAPIKey,
 		revokeAPIKey: identityapp.NewRevokeAPIKeyUseCase(identityapp.RevokeAPIKeyDeps{
 			Transactor: identitypg.NewAPIKeyLifecycleTransactor(pool),
 			Audit:      identitypg.NewAuditEventsRepo(pool),

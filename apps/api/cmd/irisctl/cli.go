@@ -31,6 +31,10 @@ const (
 	cmdBootstrapAdmin = "bootstrap-admin"
 )
 
+// irisctlActorID identifies irisctl in the audit log when it runs an audited
+// command such as issue-api-key or revoke-api-key.
+const irisctlActorID = "irisctl"
+
 // passwordSetupConfirmPath is the route that spends the password_setup token
 // bootstrap-admin prints (owner decision 16: the path and the token, not a
 // page URL).
@@ -40,14 +44,16 @@ const usageText = `irisctl: operator CLI for merchants, API keys and the first p
 
 Usage:
   irisctl create-merchant --legal-name <name> --document <14 digits> --contact-email <email> [--active]
-  irisctl issue-api-key   --merchant-id <uuid> [--kind secret|restricted|publishable] [--scopes <a,b>]
+  irisctl issue-api-key   --merchant-id <uuid> [--kind secret|restricted|publishable] [--name <name>] [--scopes <a,b>] [--expires-at <rfc3339>]
   irisctl revoke-api-key  --merchant-id <uuid> --id <uuid>
   irisctl bootstrap-admin --email <email>
 
 Pass --active on create-merchant for local/dev onboarding so the merchant starts
 active and can call payment routes immediately; without it, new merchants start
 pending. For issue-api-key, --kind defaults to secret when --scopes is empty;
---scopes requires --kind restricted.
+--scopes requires --kind restricted and is disallowed for other kinds; --name
+defaults to "legacy"; --expires-at is an optional RFC 3339 timestamp in the
+future.
 
 bootstrap-admin creates the first platform admin, without a password, and fails
 when a platform admin already exists. It prints a single-use setup token that
@@ -189,14 +195,16 @@ func (c cli) runCreateMerchant(ctx context.Context, args []string) (any, error) 
 	return merchantOutput{ID: m.ID.String(), LegalName: m.LegalName, Status: string(m.Status)}, nil
 }
 
-// issuedKeyOutput is the only output that carries a secret. It is produced
-// once, by issue-api-key.
+// issuedKeyOutput carries the API key token once, produced by issue-api-key
+// (bootstrap-admin carries a setup token in bootstrapAdminOutput).
 type issuedKeyOutput struct {
 	ID         string   `json:"id"`
 	MerchantID string   `json:"merchant_id"`
 	Kind       string   `json:"kind"`
+	Name       string   `json:"name"`
 	Prefix     string   `json:"prefix"`
 	Scopes     []string `json:"scopes"`
+	ExpiresAt  *string  `json:"expires_at,omitempty"`
 	Secret     string   `json:"secret"`
 }
 
@@ -204,7 +212,9 @@ func (c cli) runIssueAPIKey(ctx context.Context, args []string) (any, error) {
 	fs := c.newFlagSet(cmdIssueAPIKey)
 	merchantID := fs.String("merchant-id", "", "merchant UUID (required)")
 	kindFlag := fs.String("kind", "", "API key kind: secret, restricted, or publishable (default: secret when --scopes is empty)")
+	nameFlag := fs.String("name", domain.LegacyAPIKeyName, "API key name (default: legacy)")
 	scopesFlag := fs.String("scopes", "", "comma-separated scopes (only with --kind restricted)")
+	expiresAtFlag := fs.String("expires-at", "", "optional expiry timestamp in RFC 3339 format")
 	if err := parse(fs, args); err != nil {
 		return nil, err
 	}
@@ -217,23 +227,49 @@ func (c cli) runIssueAPIKey(ctx context.Context, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	expiresAt, err := parseOptionalRFC3339Flag("--expires-at", *expiresAtFlag)
+	if err != nil {
+		return nil, err
+	}
 
 	issued, err := c.issueAPIKey.Execute(ctx, identityapp.IssueAPIKeyInput{
 		MerchantID: id,
 		Kind:       kind,
+		Name:       *nameFlag,
 		Scopes:     scopes,
+		ExpiresAt:  expiresAt,
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: irisctlActorID},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("issue api key: %w", err)
+	}
+	var outExpiresAt *string
+	if issued.APIKey.ExpiresAt != nil {
+		formatted := issued.APIKey.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		outExpiresAt = &formatted
 	}
 	return issuedKeyOutput{
 		ID:         issued.APIKey.ID.String(),
 		MerchantID: issued.APIKey.MerchantID.String(),
 		Kind:       string(issued.APIKey.Kind),
+		Name:       issued.APIKey.Name,
 		Prefix:     issued.APIKey.Prefix,
 		Scopes:     issued.APIKey.Scopes,
+		ExpiresAt:  outExpiresAt,
 		Secret:     issued.Token,
 	}, nil
+}
+
+func parseOptionalRFC3339Flag(flagName, raw string) (*time.Time, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return nil, usageError{msg: flagName + " must be an RFC 3339 timestamp"}
+	}
+	utc := parsed.UTC()
+	return &utc, nil
 }
 
 func resolveIssueKeyKind(rawKind string, scopes []string) (domain.APIKeyKind, error) {
@@ -255,9 +291,6 @@ func resolveIssueKeyKind(rawKind string, scopes []string) (domain.APIKeyKind, er
 		return "", usageError{msg: fmt.Sprintf("unknown --kind %q: must be secret, restricted, or publishable", rawKind)}
 	}
 }
-
-// revokeAPIKeyActorID is the system actor recorded for an operator revoke.
-const revokeAPIKeyActorID = "irisctl"
 
 type revokedKeyOutput struct {
 	ID     string `json:"id"`
@@ -283,7 +316,7 @@ func (c cli) runRevokeAPIKey(ctx context.Context, args []string) (any, error) {
 	k, err := c.revokeAPIKey.Execute(ctx, identityapp.RevokeAPIKeyInput{
 		MerchantID: merchantID,
 		KeyID:      id,
-		Actor:      actor.Actor{Type: actor.TypeSystem, ID: revokeAPIKeyActorID},
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: irisctlActorID},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("revoke api key: %w", err)
