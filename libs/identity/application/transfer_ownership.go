@@ -43,9 +43,12 @@ func NewTransferOwnershipUseCase(deps TransferOwnershipDeps) *TransferOwnershipU
 // Execute transfers ownership. Only the owner may: the caller's role is read
 // from the locked membership, not from the token, so an admin, who holds
 // members.manage, answers ErrInsufficientRole (owner decision 14). A target
-// that is not an active member of the merchant answers
-// domain.ErrMembershipNotFound. Neither writes anything. The owner naming
-// itself as target changes nothing and appends no event.
+// that is not an active member of the merchant, or whose user record is missing
+// or not active, answers domain.ErrMembershipNotFound. The target user is read
+// on tx, the transaction's own connection, so a read failure rolls the
+// transaction back. None of those refusals writes anything or appends an audit
+// event. The owner naming itself as target changes nothing and appends no
+// event.
 func (uc *TransferOwnershipUseCase) Execute(ctx context.Context, in TransferOwnershipInput) error {
 	caller, err := memberCallerOf(in.Principal)
 	if err != nil {
@@ -64,6 +67,13 @@ func (uc *TransferOwnershipUseCase) Execute(ctx context.Context, in TransferOwne
 		}
 		if in.TargetUserID == caller.userID {
 			return nil
+		}
+		target, err := memberUser(ctx, tx, in.TargetUserID)
+		if err != nil {
+			return err
+		}
+		if target.Status != domain.UserActive {
+			return fmt.Errorf("%w: target user is %s", domain.ErrMembershipNotFound, target.Status)
 		}
 		previous, current, err := tx.TransferOwnership(ctx, caller.userID, in.TargetUserID, now)
 		if err != nil {
