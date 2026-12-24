@@ -48,10 +48,10 @@ type Member struct {
 	CreatedAt time.Time
 }
 
-// ListMembersInput names the merchant whose members are listed. The handler
-// takes it from the authenticated principal, never from the request.
+// ListMembersInput carries the authenticated caller whose merchant's members
+// are listed. The merchant comes from the principal, never from the request.
 type ListMembersInput struct {
-	MerchantID uuid.UUID
+	Principal domain.Principal
 }
 
 // ListMembersUseCase lists the active members of one merchant.
@@ -65,18 +65,30 @@ func NewListMembersUseCase(memberships MembershipRepo, users UserRepo) *ListMemb
 	return &ListMembersUseCase{memberships: memberships, users: users}
 }
 
-// Execute returns the merchant's active members. A row of another merchant or
-// a removed row, should the repository return one, is left out.
+// Execute returns the merchant's active members. It accepts only a merchant
+// user principal through memberCallerOf, so an API key, a platform user or a
+// principal without a merchant answers ErrInsufficientRole before any read.
+// No database role read is performed: the route's access rule enforces
+// members.manage. A row whose merchant id is not the caller's is a storage
+// fault: the whole call fails closed and returns nothing (matching
+// ListInvitationsUseCase and ListAuditEventsUseCase). Inactive rows of the
+// caller's merchant are left out.
 func (uc *ListMembersUseCase) Execute(ctx context.Context, in ListMembersInput) ([]Member, error) {
-	if in.MerchantID == uuid.Nil {
-		return nil, fmt.Errorf("%w: merchant_id required", domain.ErrValidation)
+	caller, err := memberCallerOf(in.Principal)
+	if err != nil {
+		return nil, err
 	}
-	memberships, err := uc.memberships.ListActiveByMerchant(ctx, in.MerchantID)
+	memberships, err := uc.memberships.ListActiveByMerchant(ctx, caller.merchantID)
 	if err != nil {
 		return nil, fmt.Errorf("list memberships: %w", err)
 	}
+	for _, m := range memberships {
+		if m.MerchantID != caller.merchantID {
+			return nil, fmt.Errorf("list memberships: membership for user %s is outside the merchant", m.UserID)
+		}
+	}
 	memberships = slices.DeleteFunc(memberships, func(m domain.Membership) bool {
-		return m.MerchantID != in.MerchantID || m.Status != domain.MembershipActive
+		return m.Status != domain.MembershipActive
 	})
 	members := make([]Member, 0, len(memberships))
 	for _, m := range memberships {
