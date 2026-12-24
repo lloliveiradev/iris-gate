@@ -179,3 +179,167 @@ func TestNewSelfSignupMerchant_Invalid(t *testing.T) {
 		})
 	}
 }
+
+func merchantStatusNewFixture(status domain.MerchantStatus, createdAt time.Time, approvedAt *time.Time) domain.Merchant {
+	var approvedCopy *time.Time
+	if approvedAt != nil {
+		v := *approvedAt
+		approvedCopy = &v
+	}
+	return domain.Merchant{
+		ID:           uuid.New(),
+		LegalName:    "ACME Pagamentos LTDA",
+		Document:     "12345678000199",
+		ContactEmail: "ops@acme.test",
+		Status:       status,
+		Onboarding:   domain.MerchantSalesLed,
+		ApprovedAt:   approvedCopy,
+		CreatedAt:    createdAt,
+		UpdatedAt:    createdAt,
+	}
+}
+
+func merchantStatusEqualTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+func TestMerchant_StatusTransitions(t *testing.T) {
+	t.Parallel()
+
+	createdAt := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
+	approvedAt := createdAt.Add(time.Minute)
+	actionAt := createdAt.Add(2 * time.Minute)
+
+	methods := []struct {
+		name string
+		call func(*domain.Merchant, time.Time) error
+	}{
+		{"approve", (*domain.Merchant).Approve},
+		{"suspend", (*domain.Merchant).Suspend},
+		{"reactivate", (*domain.Merchant).Reactivate},
+	}
+
+	statuses := []struct {
+		name       string
+		status     domain.MerchantStatus
+		approvedAt *time.Time
+	}{
+		{"pending", domain.MerchantPending, nil},
+		{"active", domain.MerchantActive, &approvedAt},
+		{"suspended", domain.MerchantSuspended, &approvedAt},
+		{"empty", "", nil},
+	}
+
+	type merchantStatusExpect struct {
+		wantOK         bool
+		wantStatus     domain.MerchantStatus
+		wantApprovedAt *time.Time
+	}
+
+	matrix := map[string]merchantStatusExpect{
+		"pending/approve":      {wantOK: true, wantStatus: domain.MerchantActive, wantApprovedAt: &actionAt},
+		"active/suspend":       {wantOK: true, wantStatus: domain.MerchantSuspended, wantApprovedAt: &approvedAt},
+		"suspended/reactivate": {wantOK: true, wantStatus: domain.MerchantActive, wantApprovedAt: &approvedAt},
+	}
+
+	for _, st := range statuses {
+		for _, method := range methods {
+			key := st.name + "/" + method.name
+			expect, defined := matrix[key]
+			t.Run(key, func(t *testing.T) {
+				t.Parallel()
+
+				m := merchantStatusNewFixture(st.status, createdAt, st.approvedAt)
+				before := m
+
+				err := method.call(&m, actionAt)
+				if defined && expect.wantOK {
+					if err != nil {
+						t.Fatalf("%s err = %v, want nil", key, err)
+					}
+					if m.Status != expect.wantStatus {
+						t.Errorf("Status = %v, want %v", m.Status, expect.wantStatus)
+					}
+					if !merchantStatusEqualTimePtr(m.ApprovedAt, expect.wantApprovedAt) {
+						t.Errorf("ApprovedAt = %v, want %v", m.ApprovedAt, expect.wantApprovedAt)
+					}
+					if !m.UpdatedAt.Equal(actionAt) {
+						t.Errorf("UpdatedAt = %v, want %v", m.UpdatedAt, actionAt)
+					}
+					if !m.CreatedAt.Equal(createdAt) {
+						t.Errorf("CreatedAt = %v, want %v", m.CreatedAt, createdAt)
+					}
+					return
+				}
+
+				if !errors.Is(err, domain.ErrInvalidStatusTransition) {
+					t.Fatalf("%s err = %v, want ErrInvalidStatusTransition", key, err)
+				}
+				if m.ID != before.ID ||
+					m.LegalName != before.LegalName ||
+					m.Document != before.Document ||
+					m.ContactEmail != before.ContactEmail ||
+					m.Status != before.Status ||
+					m.Onboarding != before.Onboarding ||
+					!merchantStatusEqualTimePtr(m.ApprovedAt, before.ApprovedAt) ||
+					m.ApprovedAt != before.ApprovedAt ||
+					!m.CreatedAt.Equal(before.CreatedAt) ||
+					!m.UpdatedAt.Equal(before.UpdatedAt) {
+					t.Errorf("merchant mutated on error: got %+v, want %+v", m, before)
+				}
+			})
+		}
+	}
+}
+
+func TestMerchant_SuspendReactivateRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	createdAt := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
+	approvedAt := createdAt.Add(time.Minute)
+	suspendedAt := createdAt.Add(2 * time.Minute)
+	reactivatedAt := createdAt.Add(3 * time.Minute)
+
+	m, err := domain.NewMerchant(uuid.New(), "ACME Pagamentos LTDA", "12345678000199", "ops@acme.test", createdAt)
+	if err != nil {
+		t.Fatalf("NewMerchant err = %v", err)
+	}
+	if err := m.Approve(approvedAt); err != nil {
+		t.Fatalf("Approve err = %v", err)
+	}
+
+	if err := m.Suspend(suspendedAt); err != nil {
+		t.Fatalf("Suspend err = %v", err)
+	}
+	if m.Status != domain.MerchantSuspended {
+		t.Errorf("after Suspend Status = %v, want %v", m.Status, domain.MerchantSuspended)
+	}
+	if m.ApprovedAt == nil || !m.ApprovedAt.Equal(approvedAt) {
+		t.Errorf("after Suspend ApprovedAt = %v, want %v", m.ApprovedAt, approvedAt)
+	}
+	if !m.UpdatedAt.Equal(suspendedAt) {
+		t.Errorf("after Suspend UpdatedAt = %v, want %v", m.UpdatedAt, suspendedAt)
+	}
+	if !m.CreatedAt.Equal(createdAt) {
+		t.Errorf("after Suspend CreatedAt = %v, want %v", m.CreatedAt, createdAt)
+	}
+
+	if err := m.Reactivate(reactivatedAt); err != nil {
+		t.Fatalf("Reactivate err = %v", err)
+	}
+	if m.Status != domain.MerchantActive {
+		t.Errorf("after Reactivate Status = %v, want %v", m.Status, domain.MerchantActive)
+	}
+	if m.ApprovedAt == nil || !m.ApprovedAt.Equal(approvedAt) {
+		t.Errorf("after Reactivate ApprovedAt = %v, want %v", m.ApprovedAt, approvedAt)
+	}
+	if !m.UpdatedAt.Equal(reactivatedAt) {
+		t.Errorf("after Reactivate UpdatedAt = %v, want %v", m.UpdatedAt, reactivatedAt)
+	}
+	if !m.CreatedAt.Equal(createdAt) {
+		t.Errorf("after Reactivate CreatedAt = %v, want %v", m.CreatedAt, createdAt)
+	}
+}

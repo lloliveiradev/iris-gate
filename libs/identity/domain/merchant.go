@@ -105,3 +105,29 @@ func (m *Merchant) Approve(at time.Time) error {
 	m.UpdatedAt = at
 	return nil
 }
+
+// Suspend moves an active merchant to suspended and updates UpdatedAt.
+// ApprovedAt is left untouched. No reason is stored on the aggregate: the
+// suspend reason lives only in the audit event data written by the use case
+// (owner decision 18). Any status other than active yields
+// ErrInvalidStatusTransition without modifying the merchant.
+func (m *Merchant) Suspend(at time.Time) error {
+	if m.Status != MerchantActive {
+		return fmt.Errorf("%w: cannot suspend from %s", ErrInvalidStatusTransition, m.Status)
+	}
+	m.Status = MerchantSuspended
+	m.UpdatedAt = at
+	return nil
+}
+
+// Reactivate moves a suspended merchant back to active and updates UpdatedAt.
+// ApprovedAt is left untouched. Any status other than suspended yields
+// ErrInvalidStatusTransition without modifying the merchant.
+func (m *Merchant) Reactivate(at time.Time) error {
+	if m.Status != MerchantSuspended {
+		return fmt.Errorf("%w: cannot reactivate from %s", ErrInvalidStatusTransition, m.Status)
+	}
+	m.Status = MerchantActive
+	m.UpdatedAt = at
+	return nil
+}
