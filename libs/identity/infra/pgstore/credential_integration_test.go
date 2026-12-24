@@ -525,3 +525,252 @@ func insertRevokedRefreshToken(
 	}
 	return rt
 }
+
+// Fake password and token prefixes for the password-retirement integration
+// tests. None is a real credential.
+const (
+	fixtureIntegrationCurrentPassword = "fixture-integration-current-password"
+	fixtureIntegrationNewPassword     = "fixture-integration-new-password"
+	fixtureIntegrationPHCPrefix       = "$argon2id$"
+	fixtureIntegrationTokenPrefix     = "fixture-integration-token-"
+)
+
+type integrationPHCHasher struct{}
+
+func (integrationPHCHasher) Hash(secret string) (string, error) {
+	return fixtureIntegrationPHCPrefix + application.HashUserToken(secret), nil
+}
+
+func (integrationPHCHasher) Verify(secret, hash string) (bool, error) {
+	return hash == fixtureIntegrationPHCPrefix+application.HashUserToken(secret), nil
+}
+
+func insertUserTokenWithPlaintext(
+	ctx context.Context,
+	t *testing.T,
+	pool *pgxpool.Pool,
+	userID uuid.UUID,
+	purpose domain.UserTokenPurpose,
+	createdAt, expiresAt time.Time,
+) (string, domain.UserToken) {
+	t.Helper()
+	plaintext := fixtureIntegrationTokenPrefix + uuid.NewString()
+	tok, err := domain.NewUserToken(uuid.New(), userID, purpose, application.HashUserToken(plaintext), expiresAt, createdAt)
+	if err != nil {
+		t.Fatalf("NewUserToken: %v", err)
+	}
+	if err := pgstore.NewUserTokensRepo(pool).Create(ctx, tok); err != nil {
+		t.Fatalf("create user token: %v", err)
+	}
+	return plaintext, tok
+}
+
+// TestIntegration_ConfirmPasswordReset_RetiresOtherPasswordTokens checks that
+// spending a password_reset or password_setup token retires every other unused
+// password_reset and password_setup token of that user in Postgres, while
+// leaving already-spent tokens, email_verification tokens and other users'
+// tokens untouched.
+func TestIntegration_ConfirmPasswordReset_RetiresOtherPasswordTokens(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+
+	cases := []struct {
+		name    string
+		purpose domain.UserTokenPurpose
+	}{
+		{name: "password_reset token", purpose: domain.UserTokenPasswordReset},
+		{name: "password_setup token", purpose: domain.UserTokenPasswordSetup},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := testNow()
+			prior := now.Add(-time.Hour)
+			user := createUser(ctx, t, pool)
+			other := createUser(ctx, t, pool)
+
+			spentPlain, spentTok := insertUserTokenWithPlaintext(ctx, t, pool, user.ID, tc.purpose, now, now.Add(passwordResetTTL))
+			otherResetPlain, otherResetTok := insertUserTokenWithPlaintext(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+			otherSetupPlain, otherSetupTok := insertUserTokenWithPlaintext(ctx, t, pool, user.ID, domain.UserTokenPasswordSetup, now, now.Add(passwordResetTTL))
+			alreadySpent := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, prior, now.Add(passwordResetTTL))
+			if _, err := claimToken(ctx, t, pool, domain.UserTokenPasswordReset, alreadySpent.TokenHash, prior); err != nil {
+				t.Fatalf("claim prior token: %v", err)
+			}
+			verifyTok := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenEmailVerification, now, now.Add(passwordResetTTL))
+			outsiderReset := insertUserToken(ctx, t, pool, other.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+			outsiderSetup := insertUserToken(ctx, t, pool, other.ID, domain.UserTokenPasswordSetup, now, now.Add(passwordResetTTL))
+
+			uc, err := application.NewConfirmPasswordResetUseCase(application.ConfirmPasswordResetDeps{
+				Transactor: pgstore.NewCredentialTransactor(pool),
+				Hasher:     integrationPHCHasher{},
+				Clock:      integrationFixedClock{now: now},
+			})
+			if err != nil {
+				t.Fatalf("NewConfirmPasswordResetUseCase: %v", err)
+			}
+			if err := uc.Execute(ctx, application.ConfirmPasswordResetInput{
+				Token: spentPlain, NewPassword: fixtureIntegrationNewPassword,
+			}); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+
+			requireTimeEqual(t, "spent token used_at", storedUserToken(ctx, t, pool, tc.purpose, spentTok.TokenHash).UsedAt, now)
+			requireTimeEqual(t, "other reset used_at", storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, otherResetTok.TokenHash).UsedAt, now)
+			requireTimeEqual(t, "other setup used_at", storedUserToken(ctx, t, pool, domain.UserTokenPasswordSetup, otherSetupTok.TokenHash).UsedAt, now)
+			requireTimeEqual(t, "already spent used_at", storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, alreadySpent.TokenHash).UsedAt, prior)
+			requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenEmailVerification, verifyTok.TokenHash))
+			requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, outsiderReset.TokenHash))
+			requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordSetup, outsiderSetup.TokenHash))
+
+			for _, retired := range []string{otherResetPlain, otherSetupPlain} {
+				err := uc.Execute(ctx, application.ConfirmPasswordResetInput{
+					Token: retired, NewPassword: fixtureIntegrationNewPassword,
+				})
+				requireErrorIs(t, "retired token confirm", err, application.ErrPasswordTokenInvalid)
+			}
+		})
+	}
+}
+
+// TestIntegration_ChangePassword_RetiresPendingPasswordTokens checks that
+// changing a password retires the user's unused password_reset and
+// password_setup tokens in Postgres, refuses them on confirm, and leaves
+// already-spent tokens, email_verification tokens and other users' tokens
+// untouched.
+func TestIntegration_ChangePassword_RetiresPendingPasswordTokens(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+	now := testNow()
+	prior := now.Add(-time.Hour)
+	user := createUser(ctx, t, pool)
+	other := createUser(ctx, t, pool)
+
+	currentHash, err := (integrationPHCHasher{}).Hash(fixtureIntegrationCurrentPassword)
+	if err != nil {
+		t.Fatalf("hash current password: %v", err)
+	}
+	err = pgstore.NewCredentialTransactor(pool).InCredentialTx(ctx, func(ctx context.Context, tx application.CredentialTx) error {
+		return tx.Users.SavePassword(ctx, tx.Tx, user.ID, currentHash, prior)
+	})
+	if err != nil {
+		t.Fatalf("seed current password: %v", err)
+	}
+
+	pendingResetPlain, pendingResetTok := insertUserTokenWithPlaintext(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+	pendingSetupPlain, pendingSetupTok := insertUserTokenWithPlaintext(ctx, t, pool, user.ID, domain.UserTokenPasswordSetup, now, now.Add(passwordResetTTL))
+	alreadySpentSetup := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordSetup, prior, now.Add(passwordResetTTL))
+	if _, err := claimToken(ctx, t, pool, domain.UserTokenPasswordSetup, alreadySpentSetup.TokenHash, prior); err != nil {
+		t.Fatalf("claim prior setup token: %v", err)
+	}
+	verifyTok := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenEmailVerification, now, now.Add(passwordResetTTL))
+	outsiderReset := insertUserToken(ctx, t, pool, other.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+	outsiderSetup := insertUserToken(ctx, t, pool, other.ID, domain.UserTokenPasswordSetup, now, now.Add(passwordResetTTL))
+
+	txer := pgstore.NewCredentialTransactor(pool)
+	changeUC, err := application.NewChangePasswordUseCase(application.ChangePasswordDeps{
+		Users:      pgstore.NewUsersRepo(pool),
+		Transactor: txer,
+		Hasher:     integrationPHCHasher{},
+		Clock:      integrationFixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("NewChangePasswordUseCase: %v", err)
+	}
+	if err := changeUC.Execute(ctx, application.ChangePasswordInput{
+		UserID:          user.ID,
+		CurrentPassword: fixtureIntegrationCurrentPassword,
+		NewPassword:     fixtureIntegrationNewPassword,
+	}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	requireTimeEqual(t, "pending reset used_at", storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, pendingResetTok.TokenHash).UsedAt, now)
+	requireTimeEqual(t, "pending setup used_at", storedUserToken(ctx, t, pool, domain.UserTokenPasswordSetup, pendingSetupTok.TokenHash).UsedAt, now)
+	requireTimeEqual(t, "already spent setup used_at", storedUserToken(ctx, t, pool, domain.UserTokenPasswordSetup, alreadySpentSetup.TokenHash).UsedAt, prior)
+	requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenEmailVerification, verifyTok.TokenHash))
+	requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, outsiderReset.TokenHash))
+	requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordSetup, outsiderSetup.TokenHash))
+
+	confirmUC, err := application.NewConfirmPasswordResetUseCase(application.ConfirmPasswordResetDeps{
+		Transactor: txer,
+		Hasher:     integrationPHCHasher{},
+		Clock:      integrationFixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("NewConfirmPasswordResetUseCase: %v", err)
+	}
+	for _, retired := range []string{pendingResetPlain, pendingSetupPlain} {
+		err := confirmUC.Execute(ctx, application.ConfirmPasswordResetInput{
+			Token: retired, NewPassword: fixtureIntegrationNewPassword,
+		})
+		requireErrorIs(t, "retired token confirm", err, application.ErrPasswordTokenInvalid)
+	}
+}
+
+// TestIntegration_Credentials_RetirePasswordTokensRollsBack checks that a
+// transaction rollback leaves retired password_reset and password_setup tokens
+// unused in both confirm and change-password flows.
+func TestIntegration_Credentials_RetirePasswordTokensRollsBack(t *testing.T) {
+	ctx := testContext(t)
+	pool := newRepositoryPool(ctx, t)
+
+	t.Run("confirm rollback", func(t *testing.T) {
+		now := testNow()
+		user := createUser(ctx, t, pool)
+		claimedTok := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+		otherReset := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+		otherSetup := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordSetup, now, now.Add(passwordResetTTL))
+
+		err := pgstore.NewCredentialTransactor(pool).InCredentialTx(ctx, func(ctx context.Context, tx application.CredentialTx) error {
+			if _, err := tx.Tokens.Claim(ctx, tx.Tx, domain.UserTokenPasswordReset, claimedTok.TokenHash, now); err != nil {
+				return err
+			}
+			if err := tx.PasswordTokens.RetireUnusedPasswordTokens(ctx, user.ID, now); err != nil {
+				return err
+			}
+			if err := tx.Users.SavePassword(ctx, tx.Tx, user.ID, fixtureArgon2idHash, now); err != nil {
+				return err
+			}
+			return errCredentialTestRollback
+		})
+		requireErrorIs(t, "confirm rollback", err, errCredentialTestRollback)
+
+		requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, claimedTok.TokenHash))
+		requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, otherReset.TokenHash))
+		requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordSetup, otherSetup.TokenHash))
+		if storedUser(ctx, t, pool, user.ID).PasswordHash != "" {
+			t.Fatal("rollback stored a password")
+		}
+	})
+
+	t.Run("change rollback", func(t *testing.T) {
+		now := testNow()
+		prior := now.Add(-time.Hour)
+		user := createUser(ctx, t, pool)
+		err := pgstore.NewCredentialTransactor(pool).InCredentialTx(ctx, func(ctx context.Context, tx application.CredentialTx) error {
+			return tx.Users.SavePassword(ctx, tx.Tx, user.ID, fixtureArgon2idHash, prior)
+		})
+		if err != nil {
+			t.Fatalf("seed password: %v", err)
+		}
+		pendingReset := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordReset, now, now.Add(passwordResetTTL))
+		pendingSetup := insertUserToken(ctx, t, pool, user.ID, domain.UserTokenPasswordSetup, now, now.Add(passwordResetTTL))
+
+		err = pgstore.NewCredentialTransactor(pool).InCredentialTx(ctx, func(ctx context.Context, tx application.CredentialTx) error {
+			if err := tx.PasswordTokens.RetireUnusedPasswordTokens(ctx, user.ID, now); err != nil {
+				return err
+			}
+			if err := tx.Users.ReplacePassword(ctx, tx.Tx, user.ID, fixtureArgon2idHash, fixtureArgon2idHashNext, now); err != nil {
+				return err
+			}
+			return errCredentialTestRollback
+		})
+		requireErrorIs(t, "change rollback", err, errCredentialTestRollback)
+
+		requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordReset, pendingReset.TokenHash))
+		requireUnused(t, storedUserToken(ctx, t, pool, domain.UserTokenPasswordSetup, pendingSetup.TokenHash))
+		if storedUser(ctx, t, pool, user.ID).PasswordHash != fixtureArgon2idHash {
+			t.Fatal("rollback replaced the password")
+		}
+	})
+}

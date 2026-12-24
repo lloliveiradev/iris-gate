@@ -80,18 +80,35 @@ type UserCredentialStore interface {
 	MarkEmailVerified(ctx context.Context, tx Tx, userID uuid.UUID, verifiedAt time.Time) error
 }
 
+// PasswordTokenRetirer marks unused password tokens (password_reset and
+// password_setup) used inside the caller's transaction. Tokens of any other
+// purpose, such as email_verification, stay unused.
+type PasswordTokenRetirer interface {
+	// RetireUnusedPasswordTokens sets used_at to now on every unused
+	// password_reset and password_setup token of the user. Tokens of any other
+	// purpose, including email_verification, are left unused. An already used
+	// token keeps the used_at it already has. now is truncated by the store to
+	// microseconds. A zero now or a nil userID answers domain.ErrValidation
+	// and writes nothing. The store must be the one bound to the open
+	// transaction; on a pool the statement would commit alone and answers
+	// ErrCredentialTxRequired. The store takes the user's password-reset
+	// advisory lock before the update and holds it until the transaction ends,
+	// serializing with RetireUnusedPasswordResets.
+	RetireUnusedPasswordTokens(ctx context.Context, userID uuid.UUID, now time.Time) error
+}
+
 // CredentialTx is one credential transaction. Tx is the open transaction the
 // claim and the user writes take, and Tokens and Users run on it.
 // RefreshTokens is bound to that same transaction, so RevokeAllByUser revokes
 // every refresh family of the user there and rolls back with the claim.
-// PasswordResets retires unused password_reset tokens on that same
-// transaction.
+// PasswordTokens retires unused password_reset and password_setup tokens on
+// that same transaction.
 type CredentialTx struct {
 	Tx             Tx
 	Tokens         UserTokenClaimer
 	Users          UserCredentialStore
 	RefreshTokens  RefreshTokenFamilyRevoker
-	PasswordResets PasswordResetRetirer
+	PasswordTokens PasswordTokenRetirer
 }
 
 // CredentialTransactor runs fn in one READ COMMITTED transaction. It commits

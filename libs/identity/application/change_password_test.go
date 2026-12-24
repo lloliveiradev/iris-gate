@@ -34,11 +34,29 @@ func TestChangePassword_UpdatesHashAndRevokesEveryFamily(t *testing.T) {
 	assertFamiliesRevoked(t, h.db, fakeUserID, sessionNow)
 	assertFamiliesOpen(t, h.db, fixtureOtherUserID)
 	assertCredentialUsed(t, h.db, fixtureOutstandingResetToken, sessionNow)
+	assertCredentialUsed(t, h.db, fixtureSetupPlaintext, sessionNow)
 	assertCredentialUsed(t, h.db, fixtureSpentResetToken, fixtureSpentAt)
-	assertCredentialUnused(t, h.db, fixtureSetupPlaintext)
+	assertCredentialUsed(t, h.db, fixtureSpentSetupToken, fixtureSpentAt)
+	assertCredentialUnused(t, h.db, fixtureVerifyPlaintext)
 	assertCredentialUnused(t, h.db, fixtureOtherResetToken)
+	assertCredentialUnused(t, h.db, fixtureOtherSetupToken)
 	if other := h.db.mustUser(t, fixtureOtherUserID); other.PasswordHash != phcDigest(fakePassword) {
 		t.Fatal("another user's password changed")
+	}
+
+	confirmUC, err := application.NewConfirmPasswordResetUseCase(application.ConfirmPasswordResetDeps{
+		Transactor: h.db, Hasher: h.hasher, Clock: fixedClock{t: sessionNow},
+	})
+	if err != nil {
+		t.Fatalf("NewConfirmPasswordResetUseCase: %v", err)
+	}
+	for _, token := range []string{fixtureOutstandingResetToken, fixtureSetupPlaintext} {
+		err := confirmUC.Execute(t.Context(), application.ConfirmPasswordResetInput{
+			Token: token, NewPassword: fixtureNewPassword,
+		})
+		if !errors.Is(err, application.ErrPasswordTokenInvalid) {
+			t.Fatalf("confirm retired token %s err = %v, want ErrPasswordTokenInvalid", token, err)
+		}
 	}
 }
 
@@ -148,8 +166,11 @@ func TestChangePassword_DoesNotApplyAStaleHash(t *testing.T) {
 	assertFamiliesOpen(t, h.db, fakeUserID)
 	assertCredentialUnused(t, h.db, fixtureOutstandingResetToken)
 	assertCredentialUnused(t, h.db, fixtureSetupPlaintext)
+	assertCredentialUnused(t, h.db, fixtureVerifyPlaintext)
 	assertCredentialUnused(t, h.db, fixtureOtherResetToken)
+	assertCredentialUnused(t, h.db, fixtureOtherSetupToken)
 	assertCredentialUsed(t, h.db, fixtureSpentResetToken, fixtureSpentAt)
+	assertCredentialUsed(t, h.db, fixtureSpentSetupToken, fixtureSpentAt)
 }
 
 func TestChangePassword_RollsBackTogether(t *testing.T) {
@@ -158,6 +179,7 @@ func TestChangePassword_RollsBackTogether(t *testing.T) {
 	t.Run("save failure", func(t *testing.T) {
 		t.Parallel()
 		h := newChangeHarness(t)
+		seedPasswordChangeTokens(t, h.db)
 		h.db.failSave = errStoreBroken
 		err := h.uc.Execute(t.Context(), h.input(fakePassword, fixtureNewPassword))
 		if !errors.Is(err, errStoreBroken) || errors.Is(err, domain.ErrInvalidCredentials) {
@@ -167,11 +189,14 @@ func TestChangePassword_RollsBackTogether(t *testing.T) {
 			t.Fatal("save failure changed the password")
 		}
 		assertFamiliesOpen(t, h.db, fakeUserID)
+		assertCredentialUnused(t, h.db, fixtureOutstandingResetToken)
+		assertCredentialUnused(t, h.db, fixtureSetupPlaintext)
 	})
 
 	t.Run("revoke failure", func(t *testing.T) {
 		t.Parallel()
 		h := newChangeHarness(t)
+		seedPasswordChangeTokens(t, h.db)
 		h.db.failRevoke = errStoreBroken
 		if err := h.uc.Execute(t.Context(), h.input(fakePassword, fixtureNewPassword)); !errors.Is(err, errStoreBroken) {
 			t.Fatalf("err = %v, want the revoke error", err)
@@ -180,6 +205,8 @@ func TestChangePassword_RollsBackTogether(t *testing.T) {
 			t.Fatal("revoke failure kept the new password")
 		}
 		assertFamiliesOpen(t, h.db, fakeUserID)
+		assertCredentialUnused(t, h.db, fixtureOutstandingResetToken)
+		assertCredentialUnused(t, h.db, fixtureSetupPlaintext)
 	})
 
 	t.Run("retire failure", func(t *testing.T) {
@@ -196,6 +223,7 @@ func TestChangePassword_RollsBackTogether(t *testing.T) {
 		}
 		assertFamiliesOpen(t, h.db, fakeUserID)
 		assertCredentialUnused(t, h.db, fixtureOutstandingResetToken)
+		assertCredentialUnused(t, h.db, fixtureSetupPlaintext)
 	})
 
 	t.Run("lookup failure", func(t *testing.T) {
@@ -258,7 +286,10 @@ func seedPasswordChangeTokens(t *testing.T, db *credentialDB) {
 	db.addToken(t, fakeUserID, domain.UserTokenPasswordReset, fixtureOutstandingResetToken, live, nil)
 	db.addToken(t, fakeUserID, domain.UserTokenPasswordReset, fixtureSpentResetToken, live, &spent)
 	db.addToken(t, fakeUserID, domain.UserTokenPasswordSetup, fixtureSetupPlaintext, live, nil)
+	db.addToken(t, fakeUserID, domain.UserTokenPasswordSetup, fixtureSpentSetupToken, live, &spent)
+	db.addToken(t, fakeUserID, domain.UserTokenEmailVerification, fixtureVerifyPlaintext, live, nil)
 	db.addToken(t, fixtureOtherUserID, domain.UserTokenPasswordReset, fixtureOtherResetToken, live, nil)
+	db.addToken(t, fixtureOtherUserID, domain.UserTokenPasswordSetup, fixtureOtherSetupToken, live, nil)
 }
 
 func assertCredentialUsed(t *testing.T, db *credentialDB, plaintext string, used time.Time) {

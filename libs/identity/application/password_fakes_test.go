@@ -261,7 +261,7 @@ func (db *credentialDB) InCredentialTx(ctx context.Context, fn func(context.Cont
 		Tokens:         snap,
 		Users:          snap,
 		RefreshTokens:  snap,
-		PasswordResets: snap,
+		PasswordTokens: snap,
 	})
 	if err != nil {
 		return fmt.Errorf("credential transaction: %w", err)
@@ -356,15 +356,21 @@ func (s *credentialSnap) ReplacePassword(_ context.Context, tx application.Tx, u
 	return nil
 }
 
-func (s *credentialSnap) RetireUnusedPasswordResets(_ context.Context, userID uuid.UUID, now time.Time) error {
+func (s *credentialSnap) RetireUnusedPasswordTokens(_ context.Context, userID uuid.UUID, now time.Time) error {
 	if s.failRetire != nil {
 		return s.failRetire
 	}
 	if now.IsZero() {
 		return fmt.Errorf("%w: now required", domain.ErrValidation)
 	}
+	if userID == uuid.Nil {
+		return fmt.Errorf("%w: user_id required", domain.ErrValidation)
+	}
 	for id, tok := range s.tokens {
-		if tok.UserID != userID || tok.Purpose != domain.UserTokenPasswordReset || tok.UsedAt != nil {
+		if tok.UserID != userID || tok.UsedAt != nil {
+			continue
+		}
+		if tok.Purpose != domain.UserTokenPasswordReset && tok.Purpose != domain.UserTokenPasswordSetup {
 			continue
 		}
 		used := now
@@ -517,7 +523,7 @@ var (
 	_ application.UserCredentialStore       = (*credentialSnap)(nil)
 	_ application.RefreshTokenFamilyRevoker = (*credentialSnap)(nil)
 	_ application.UserByID                  = (*credentialDB)(nil)
-	_ application.PasswordResetRetirer      = (*credentialSnap)(nil)
+	_ application.PasswordTokenRetirer      = (*credentialSnap)(nil)
 )
 
 // safeLog is a writer the reset mail goroutine and the test can share.

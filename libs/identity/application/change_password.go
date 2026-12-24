@@ -29,8 +29,8 @@ type ChangePasswordDeps struct {
 
 // ChangePasswordUseCase replaces the password of a signed-in user when the
 // stored hash is still the one just checked, retires that user's unused
-// password_reset tokens, and revokes every refresh family, all in one
-// transaction.
+// password_reset and password_setup tokens, and revokes every refresh family,
+// all in one transaction.
 type ChangePasswordUseCase struct {
 	users  UserByID
 	tx     CredentialTransactor
@@ -54,8 +54,9 @@ func NewChangePasswordUseCase(deps ChangePasswordDeps) (*ChangePasswordUseCase, 
 }
 
 // Execute proves the current password, then in one transaction retires unused
-// password_reset tokens, stores the new hash only if that hash is still the
-// stored one and the user is still active, and revokes every refresh family.
+// password_reset and password_setup tokens, stores the new hash only if that
+// hash is still the stored one and the user is still active, and revokes every
+// refresh family.
 // A wrong password, a user with no password, a disabled user, an unknown user
 // and a hash that changed after the check all answer domain.ErrInvalidCredentials.
 // The new password is checked only after the current one has matched, and a
@@ -79,7 +80,7 @@ func (uc *ChangePasswordUseCase) Execute(ctx context.Context, in ChangePasswordI
 	now := uc.clock.Now()
 	return uc.tx.InCredentialTx(ctx, func(ctx context.Context, tx CredentialTx) error {
 		// user_tokens first, then the users row, then the refresh-token locks.
-		if err := tx.PasswordResets.RetireUnusedPasswordResets(ctx, in.UserID, now); err != nil {
+		if err := tx.PasswordTokens.RetireUnusedPasswordTokens(ctx, in.UserID, now); err != nil {
 			return err
 		}
 		err := tx.Users.ReplacePassword(ctx, tx.Tx, in.UserID, user.PasswordHash, hash, now)

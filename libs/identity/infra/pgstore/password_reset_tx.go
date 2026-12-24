@@ -18,6 +18,24 @@ import (
 // user id and is the same in every process.
 const passwordResetLockNamespace = "identity.user_tokens.password_reset"
 
+func (r *UserTokensRepo) lockPasswordTokensTx(ctx context.Context, userID uuid.UUID, now time.Time) (pgx.Tx, time.Time, error) {
+	now = clockInstant(now)
+	if now.IsZero() {
+		return nil, time.Time{}, fmt.Errorf("%w: now required", domain.ErrValidation)
+	}
+	if userID == uuid.Nil {
+		return nil, time.Time{}, fmt.Errorf("%w: user_id required", domain.ErrValidation)
+	}
+	pgTx, ok := r.db.(pgx.Tx)
+	if !ok || pgTx == nil {
+		return nil, time.Time{}, fmt.Errorf("%w: password reset lock", application.ErrCredentialTxRequired)
+	}
+	if _, err := pgTx.Exec(ctx, lockExclusiveSQL, advisoryLockKey(passwordResetLockNamespace, userID)); err != nil {
+		return nil, time.Time{}, fmt.Errorf("lock password reset tokens: %w", err)
+	}
+	return pgTx, now, nil
+}
+
 // RetireUnusedPasswordResets marks used_at on every unused password_reset
 // token of the user. Tokens of any other purpose stay unused, and a
 // password_reset token that already has used_at keeps that value. now is
@@ -31,25 +49,41 @@ const passwordResetLockNamespace = "identity.user_tokens.password_reset"
 // release at the end of this statement, so a caller that is not a transaction
 // answers application.ErrCredentialTxRequired and writes nothing.
 func (r *UserTokensRepo) RetireUnusedPasswordResets(ctx context.Context, userID uuid.UUID, now time.Time) error {
-	now = clockInstant(now)
-	if now.IsZero() {
-		return fmt.Errorf("%w: now required", domain.ErrValidation)
-	}
-	if userID == uuid.Nil {
-		return fmt.Errorf("%w: user_id required", domain.ErrValidation)
-	}
-	pgTx, ok := r.db.(pgx.Tx)
-	if !ok || pgTx == nil {
-		return fmt.Errorf("%w: password reset lock", application.ErrCredentialTxRequired)
-	}
-	if _, err := pgTx.Exec(ctx, lockExclusiveSQL, advisoryLockKey(passwordResetLockNamespace, userID)); err != nil {
-		return fmt.Errorf("lock password reset tokens: %w", err)
+	pgTx, at, err := r.lockPasswordTokensTx(ctx, userID, now)
+	if err != nil {
+		return err
 	}
 	const q = `UPDATE user_tokens
 		SET used_at = $3
 		WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL`
-	if _, err := pgTx.Exec(ctx, q, userID, string(domain.UserTokenPasswordReset), now); err != nil {
+	if _, err := pgTx.Exec(ctx, q, userID, string(domain.UserTokenPasswordReset), at); err != nil {
 		return fmt.Errorf("retire password reset tokens: %w", err)
+	}
+	return nil
+}
+
+// RetireUnusedPasswordTokens marks used_at on every unused password_reset and
+// password_setup token of the user. Tokens of any other purpose, including
+// email_verification, stay unused, and a token that already has used_at keeps
+// that value. now is truncated to microseconds. A zero now, or a nil user id,
+// answers domain.ErrValidation and writes nothing.
+//
+// The repo must be the one built on the open transaction. The method takes the
+// user's password-reset advisory lock before the update and holds it until
+// that transaction ends, serializing with RetireUnusedPasswordResets. On a
+// pool the lock would release at the end of this statement, so a caller that
+// is not a transaction answers application.ErrCredentialTxRequired and writes
+// nothing.
+func (r *UserTokensRepo) RetireUnusedPasswordTokens(ctx context.Context, userID uuid.UUID, now time.Time) error {
+	pgTx, at, err := r.lockPasswordTokensTx(ctx, userID, now)
+	if err != nil {
+		return err
+	}
+	const q = `UPDATE user_tokens
+		SET used_at = $4
+		WHERE user_id = $1 AND purpose IN ($2, $3) AND used_at IS NULL`
+	if _, err := pgTx.Exec(ctx, q, userID, string(domain.UserTokenPasswordReset), string(domain.UserTokenPasswordSetup), at); err != nil {
+		return fmt.Errorf("retire password tokens: %w", err)
 	}
 	return nil
 }
@@ -85,6 +119,7 @@ func (c *PasswordResetTransactor) InPasswordResetTx(
 var (
 	_ application.PasswordResetTransactor = (*PasswordResetTransactor)(nil)
 	_ application.PasswordResetTokenStore = (*UserTokensRepo)(nil)
+	_ application.PasswordTokenRetirer    = (*UserTokensRepo)(nil)
 	_ application.UserByEmail             = (*UsersRepo)(nil)
 	_ application.UserByID                = (*UsersRepo)(nil)
 )

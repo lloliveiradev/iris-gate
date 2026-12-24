@@ -18,6 +18,7 @@ var (
 	_ application.RefreshTokenRepo     = (*pgstore.RefreshTokensRepo)(nil)
 	_ application.UserTokenRepo        = (*pgstore.UserTokensRepo)(nil)
 	_ application.UserTokenClaimer     = (*pgstore.UserTokensRepo)(nil)
+	_ application.PasswordTokenRetirer = (*pgstore.UserTokensRepo)(nil)
 	_ application.UserCredentialStore  = (*pgstore.UsersRepo)(nil)
 	_ application.CredentialTransactor = (*pgstore.CredentialTransactor)(nil)
 

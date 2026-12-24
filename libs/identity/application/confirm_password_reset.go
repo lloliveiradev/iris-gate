@@ -26,8 +26,9 @@ type ConfirmPasswordResetDeps struct {
 
 // ConfirmPasswordResetUseCase sets a new password with a password_reset or
 // password_setup token. Either purpose spends the same way. In one transaction
-// it claims the token, stores the new password hash and revokes every refresh
-// family of that user.
+// it claims the token, retires the user's other unused password_reset and
+// password_setup tokens, stores the new password hash and revokes every
+// refresh family of that user.
 type ConfirmPasswordResetUseCase struct {
 	tx     CredentialTransactor
 	hasher Hasher
@@ -48,10 +49,11 @@ func NewConfirmPasswordResetUseCase(deps ConfirmPasswordResetDeps) (*ConfirmPass
 }
 
 // Execute checks the new password, then in one transaction claims a
-// password_reset or password_setup token, stores the hash and revokes every
+// password_reset or password_setup token, retires the user's other unused
+// password_reset and password_setup tokens, stores the hash and revokes every
 // refresh family of the user. A token that cannot be spent answers
 // ErrPasswordTokenInvalid, the same error for both purposes. The claim rolls
-// back with the password write and the revocation.
+// back with the retirement, the password write and the revocation.
 func (uc *ConfirmPasswordResetUseCase) Execute(ctx context.Context, in ConfirmPasswordResetInput) error {
 	password, err := domain.NewPassword(in.NewPassword)
 	if err != nil {
@@ -66,6 +68,9 @@ func (uc *ConfirmPasswordResetUseCase) Execute(ctx context.Context, in ConfirmPa
 	return uc.tx.InCredentialTx(ctx, func(ctx context.Context, tx CredentialTx) error {
 		claimed, err := claimPasswordToken(ctx, tx, tokenHash, now)
 		if err != nil {
+			return err
+		}
+		if err := tx.PasswordTokens.RetireUnusedPasswordTokens(ctx, claimed.UserID, now); err != nil {
 			return err
 		}
 		if err := tx.Users.SavePassword(ctx, tx.Tx, claimed.UserID, hash, now); err != nil {

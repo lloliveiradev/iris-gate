@@ -36,7 +36,7 @@ func NewCredentialTransactor(db credentialBeginner) *CredentialTransactor {
 //
 // Lock order inside fn, which callers keep so two credential transactions
 // cannot deadlock: user_tokens (Claim, or the password-reset advisory lock
-// and RetireUnusedPasswordResets), then the users row (SavePassword,
+// and RetireUnusedPasswordTokens), then the users row (SavePassword,
 // ReplacePassword or MarkEmailVerified), then the refresh-token session locks.
 // RevokeAllByUser takes the user lock exclusively. RevokeFamily takes it
 // shared and then the family lock.
@@ -51,7 +51,7 @@ func (c *CredentialTransactor) InCredentialTx(
 			Tokens:         tokens,
 			Users:          NewUsersRepo(pgTx),
 			RefreshTokens:  credentialSessions{tokens: NewRefreshTokensRepo(pgTx)},
-			PasswordResets: tokens,
+			PasswordTokens: tokens,
 		})
 	})
 	if err != nil {
