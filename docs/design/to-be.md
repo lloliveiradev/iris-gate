@@ -1083,7 +1083,7 @@ classDiagram
     +UUID ID
     +Status Status
     +Approve(at) error
-    +Suspend(reason, at) error
+    +Suspend(at) error
   }
   class Membership {
     +UUID MerchantID
