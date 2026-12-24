@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 #
 # Production API image.
 # Build context must be the repo root so local module replacements
@@ -6,7 +5,8 @@
 # Every module listed in go.work must be copied, or go refuses the workspace.
 # The ignore rules for that context live in Dockerfile.dockerignore, next to this file.
 
-FROM golang:1.27.4-alpine AS build
+# Pull Go from mirror.gcr.io to avoid anonymous Docker Hub rate limits.
+FROM mirror.gcr.io/library/golang:1.27.4-alpine AS build
 WORKDIR /src
 
 # --- Layer 1: workspace and module manifests (cached unless go.mod/go.sum change) ---
