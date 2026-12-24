@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
 )
@@ -633,8 +632,8 @@ func TestIntegration_APIKeys_ScopedToMerchant(t *testing.T) {
 	_, err = keys.Revoke(ctx, merchantA.ID, keyB.ID, revokedAt)
 	requireErrorIs(t, "direct repo revoke key of B under A", err, domain.ErrAPIKeyNotFound)
 
-	revokeUC := application.NewRevokeAPIKeyUseCase(keys, integrationFixedClock{now: revokedAt})
-	_, err = revokeUC.Execute(ctx, merchantA.ID, keyB.ID)
+	revokeUC := rollKeyIntegrationRevoke(pool, pgstore.NewAuditEventsRepo(pool), revokedAt)
+	_, err = revokeUC.Execute(ctx, rollKeyRevokeInput(merchantA.ID, keyB.ID))
 	requireErrorIs(t, "revoke key of B under A", err, domain.ErrAPIKeyNotFound)
 
 	stillActiveB, err := keys.GetByID(ctx, merchantB.ID, keyB.ID)
@@ -645,7 +644,7 @@ func TestIntegration_APIKeys_ScopedToMerchant(t *testing.T) {
 		t.Fatalf("key B status = %q, want active", stillActiveB.Status)
 	}
 
-	revokedA, err := revokeUC.Execute(ctx, merchantA.ID, keyA.ID)
+	revokedA, err := revokeUC.Execute(ctx, rollKeyRevokeInput(merchantA.ID, keyA.ID))
 	if err != nil {
 		t.Fatalf("revoke key A: %v", err)
 	}

@@ -179,8 +179,8 @@ func TestAuthenticateAPIKey_FullFlow(t *testing.T) {
 	})
 
 	t.Run("revoked token", func(t *testing.T) {
-		revokeUC := application.NewRevokeAPIKeyUseCase(h.keys, h.clock)
-		if _, err := revokeUC.Execute(context.Background(), m.ID, out.APIKey.ID); err != nil {
+		revokeUC := rollKeyRevokeOver(h.keys, h.clock)
+		if _, err := revokeUC.Execute(context.Background(), rollKeyRevokeInput(m.ID, out.APIKey.ID)); err != nil {
 			t.Fatalf("revoke: %v", err)
 		}
 		_, err := authUC.Execute(context.Background(), out.Token)
