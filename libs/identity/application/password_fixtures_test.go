@@ -31,8 +31,12 @@ const (
 	fixtureNotAnEmail            = "not-an-email"
 	fixtureUnknownUserStatus     = "archived"
 	fixtureOutstandingResetToken = "fixture-outstanding-password-reset"
+	fixtureSecondResetToken      = "fixture-second-password-reset-token"
+	fixtureSecondSetupToken      = "fixture-second-password-setup-token"
 	fixtureSpentResetToken       = "fixture-spent-password-reset-token"
+	fixtureSpentSetupToken       = "fixture-spent-password-setup-token"
 	fixtureOtherResetToken       = "fixture-other-user-password-reset"
+	fixtureOtherSetupToken       = "fixture-other-user-password-setup"
 	fixtureDivergedPasswordHash  = "$argon2id$fixture-diverged-password-hash"
 )
 

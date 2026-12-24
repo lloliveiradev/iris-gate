@@ -80,24 +80,58 @@ type UserCredentialStore interface {
 	MarkEmailVerified(ctx context.Context, tx Tx, userID uuid.UUID, verifiedAt time.Time) error
 }
 
+// PasswordTokenRetirer locks and retires unused password tokens
+// (password_reset and password_setup) inside the caller's transaction. Tokens
+// of any other purpose, such as email_verification, stay untouched.
+type PasswordTokenRetirer interface {
+	// LockPasswordTokensByHash finds the owner of a password_reset or
+	// password_setup token by its hash without locking the row, then takes
+	// the user's transaction-scoped password-reset advisory lock until the
+	// transaction ends. ConfirmPasswordResetUseCase calls it before Claim so
+	// every password-token mutation takes the user's advisory lock before any
+	// user_tokens row lock.
+	//
+	// No matching password_reset or password_setup row takes no lock and
+	// answers ErrPasswordTokenInvalid, the same sentinel Claim refusal maps
+	// to, so a caller cannot tell an unknown hash, a wrong purpose, an
+	// expired token and an already used token apart.
+	//
+	// The store must be the one bound to the open transaction; on a pool the
+	// lock would release at the end of the statement and answers
+	// ErrCredentialTxRequired.
+	LockPasswordTokensByHash(ctx context.Context, tokenHash string) error
+	// RetireUnusedPasswordTokens sets used_at to now on every unused
+	// password_reset and password_setup token of the user. Tokens of any other
+	// purpose, including email_verification, are left unused. An already used
+	// token keeps the used_at it already has. now is truncated by the store to
+	// microseconds. A zero now or a nil userID answers domain.ErrValidation
+	// and writes nothing. The store must be the one bound to the open
+	// transaction; on a pool the statement would commit alone and answers
+	// ErrCredentialTxRequired. The store takes the user's password-reset
+	// advisory lock before the update and holds it until the transaction ends,
+	// serializing with RetireUnusedPasswordResets and LockPasswordTokensByHash.
+	RetireUnusedPasswordTokens(ctx context.Context, userID uuid.UUID, now time.Time) error
+}
+
 // CredentialTx is one credential transaction. Tx is the open transaction the
 // claim and the user writes take, and Tokens and Users run on it.
 // RefreshTokens is bound to that same transaction, so RevokeAllByUser revokes
 // every refresh family of the user there and rolls back with the claim.
-// PasswordResets retires unused password_reset tokens on that same
-// transaction.
+// PasswordTokens locks and retires unused password_reset and password_setup
+// tokens on that same transaction.
 type CredentialTx struct {
 	Tx             Tx
 	Tokens         UserTokenClaimer
 	Users          UserCredentialStore
 	RefreshTokens  RefreshTokenFamilyRevoker
-	PasswordResets PasswordResetRetirer
+	PasswordTokens PasswordTokenRetirer
 }
 
 // CredentialTransactor runs fn in one READ COMMITTED transaction. It commits
 // when fn returns nil and rolls back otherwise. Inside fn, take locks in this
-// order: the user_tokens row, then the users row, then the refresh-token
-// session locks.
+// order: the user's password-reset advisory lock (for password-token flows:
+// LockPasswordTokensByHash before Claim, or RetireUnusedPasswordTokens), then
+// user_tokens rows, then the users row, then the refresh-token session locks.
 type CredentialTransactor interface {
 	InCredentialTx(ctx context.Context, fn func(ctx context.Context, tx CredentialTx) error) error
 }

@@ -579,9 +579,21 @@ func (tx *credentialTxSnap) RevokeAllByUser(_ context.Context, userID uuid.UUID,
 	return nil
 }
 
-func (tx *credentialTxSnap) RetireUnusedPasswordResets(_ context.Context, userID uuid.UUID, now time.Time) error {
+func (tx *credentialTxSnap) LockPasswordTokensByHash(_ context.Context, tokenHash string) error {
+	if tx.failConfirm != nil {
+		return tx.failConfirm
+	}
+	for _, purpose := range []domain.UserTokenPurpose{domain.UserTokenPasswordReset, domain.UserTokenPasswordSetup} {
+		if _, ok := tx.userTokens[credentialUserTokenKey(purpose, tokenHash)]; ok {
+			return nil
+		}
+	}
+	return application.ErrPasswordTokenInvalid
+}
+
+func (tx *credentialTxSnap) RetireUnusedPasswordTokens(_ context.Context, userID uuid.UUID, now time.Time) error {
 	for k, tok := range tx.userTokens {
-		if tok.UserID == userID && tok.Purpose == domain.UserTokenPasswordReset && tok.UsedAt == nil {
+		if tok.UserID == userID && (tok.Purpose == domain.UserTokenPasswordReset || tok.Purpose == domain.UserTokenPasswordSetup) && tok.UsedAt == nil {
 			used := now
 			tok.UsedAt = &used
 			tx.userTokens[k] = tok
@@ -605,7 +617,7 @@ func (s *credentialMemoryStore) InCredentialTx(ctx context.Context, fn func(cont
 		Tokens:         snap,
 		Users:          snap,
 		RefreshTokens:  snap,
-		PasswordResets: snap,
+		PasswordTokens: snap,
 	}); err != nil {
 		return err
 	}

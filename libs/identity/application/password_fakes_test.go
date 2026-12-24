@@ -175,11 +175,14 @@ type credentialDB struct {
 	refresh      map[uuid.UUID]domain.RefreshToken
 	commits      atomic.Int32
 	failGet      error
+	failLock     error
 	failClaim    error
 	failSave     error
 	failRetire   error
 	failRevoke   error
 	claims       []domain.UserTokenPurpose
+	lockedUsers  []uuid.UUID
+	ops          []string
 	divergedUser uuid.UUID
 	divergedHash string
 }
@@ -245,6 +248,7 @@ func (db *credentialDB) InCredentialTx(ctx context.Context, fn func(context.Cont
 		users:      maps.Clone(db.users),
 		tokens:     maps.Clone(db.tokens),
 		refresh:    maps.Clone(db.refresh),
+		failLock:   db.failLock,
 		failClaim:  db.failClaim,
 		failSave:   db.failSave,
 		failRetire: db.failRetire,
@@ -261,7 +265,7 @@ func (db *credentialDB) InCredentialTx(ctx context.Context, fn func(context.Cont
 		Tokens:         snap,
 		Users:          snap,
 		RefreshTokens:  snap,
-		PasswordResets: snap,
+		PasswordTokens: snap,
 	})
 	if err != nil {
 		return fmt.Errorf("credential transaction: %w", err)
@@ -309,13 +313,33 @@ type credentialSnap struct {
 	users      map[uuid.UUID]domain.User
 	tokens     map[uuid.UUID]domain.UserToken
 	refresh    map[uuid.UUID]domain.RefreshToken
+	failLock   error
 	failClaim  error
 	failSave   error
 	failRetire error
 	failRevoke error
 }
 
+func (s *credentialSnap) LockPasswordTokensByHash(_ context.Context, tokenHash string) error {
+	s.db.ops = append(s.db.ops, "lock")
+	if s.failLock != nil {
+		return s.failLock
+	}
+	for _, tok := range s.tokens {
+		if tok.TokenHash != tokenHash {
+			continue
+		}
+		if tok.Purpose != domain.UserTokenPasswordReset && tok.Purpose != domain.UserTokenPasswordSetup {
+			continue
+		}
+		s.db.lockedUsers = append(s.db.lockedUsers, tok.UserID)
+		return nil
+	}
+	return application.ErrPasswordTokenInvalid
+}
+
 func (s *credentialSnap) Claim(_ context.Context, tx application.Tx, purpose domain.UserTokenPurpose, tokenHash string, now time.Time) (domain.UserToken, error) {
+	s.db.ops = append(s.db.ops, "claim")
 	s.db.claims = append(s.db.claims, purpose)
 	if tx != s.db {
 		return domain.UserToken{}, application.ErrCredentialTxRequired
@@ -339,6 +363,7 @@ func (s *credentialSnap) Claim(_ context.Context, tx application.Tx, purpose dom
 }
 
 func (s *credentialSnap) ReplacePassword(_ context.Context, tx application.Tx, userID uuid.UUID, currentHash, newHash string, changedAt time.Time) error {
+	s.db.ops = append(s.db.ops, "save")
 	if tx != s.db {
 		return application.ErrCredentialTxRequired
 	}
@@ -356,15 +381,22 @@ func (s *credentialSnap) ReplacePassword(_ context.Context, tx application.Tx, u
 	return nil
 }
 
-func (s *credentialSnap) RetireUnusedPasswordResets(_ context.Context, userID uuid.UUID, now time.Time) error {
+func (s *credentialSnap) RetireUnusedPasswordTokens(_ context.Context, userID uuid.UUID, now time.Time) error {
+	s.db.ops = append(s.db.ops, "retire")
 	if s.failRetire != nil {
 		return s.failRetire
 	}
 	if now.IsZero() {
 		return fmt.Errorf("%w: now required", domain.ErrValidation)
 	}
+	if userID == uuid.Nil {
+		return fmt.Errorf("%w: user_id required", domain.ErrValidation)
+	}
 	for id, tok := range s.tokens {
-		if tok.UserID != userID || tok.Purpose != domain.UserTokenPasswordReset || tok.UsedAt != nil {
+		if tok.UserID != userID || tok.UsedAt != nil {
+			continue
+		}
+		if tok.Purpose != domain.UserTokenPasswordReset && tok.Purpose != domain.UserTokenPasswordSetup {
 			continue
 		}
 		used := now
@@ -375,6 +407,7 @@ func (s *credentialSnap) RetireUnusedPasswordResets(_ context.Context, userID uu
 }
 
 func (s *credentialSnap) SavePassword(_ context.Context, tx application.Tx, userID uuid.UUID, passwordHash string, changedAt time.Time) error {
+	s.db.ops = append(s.db.ops, "save")
 	if tx != s.db {
 		return application.ErrCredentialTxRequired
 	}
@@ -397,6 +430,7 @@ func (s *credentialSnap) MarkEmailVerified(context.Context, application.Tx, uuid
 }
 
 func (s *credentialSnap) RevokeAllByUser(_ context.Context, userID uuid.UUID, at time.Time) error {
+	s.db.ops = append(s.db.ops, "revoke")
 	if s.failRevoke != nil {
 		return s.failRevoke
 	}
@@ -517,7 +551,7 @@ var (
 	_ application.UserCredentialStore       = (*credentialSnap)(nil)
 	_ application.RefreshTokenFamilyRevoker = (*credentialSnap)(nil)
 	_ application.UserByID                  = (*credentialDB)(nil)
-	_ application.PasswordResetRetirer      = (*credentialSnap)(nil)
+	_ application.PasswordTokenRetirer      = (*credentialSnap)(nil)
 )
 
 // safeLog is a writer the reset mail goroutine and the test can share.
