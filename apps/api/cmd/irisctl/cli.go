@@ -14,6 +14,7 @@ import (
 
 	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
+	"github.com/iris-gate/iris-gate/libs/shared/actor"
 )
 
 // Exit codes of irisctl.
@@ -68,7 +69,7 @@ type (
 		Execute(ctx context.Context, in identityapp.IssueAPIKeyInput) (identityapp.IssueAPIKeyOutput, error)
 	}
 	apiKeyRevoker interface {
-		Execute(ctx context.Context, merchantID, id uuid.UUID) (domain.APIKey, error)
+		Execute(ctx context.Context, in identityapp.RevokeAPIKeyInput) (domain.APIKey, error)
 	}
 	adminBootstrapper interface {
 		Execute(ctx context.Context, in identityapp.BootstrapAdminInput) (identityapp.BootstrapAdminOutput, error)
@@ -255,6 +256,9 @@ func resolveIssueKeyKind(rawKind string, scopes []string) (domain.APIKeyKind, er
 	}
 }
 
+// revokeAPIKeyActorID is the system actor recorded for an operator revoke.
+const revokeAPIKeyActorID = "irisctl"
+
 type revokedKeyOutput struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
@@ -276,7 +280,11 @@ func (c cli) runRevokeAPIKey(ctx context.Context, args []string) (any, error) {
 		return nil, err
 	}
 
-	k, err := c.revokeAPIKey.Execute(ctx, merchantID, id)
+	k, err := c.revokeAPIKey.Execute(ctx, identityapp.RevokeAPIKeyInput{
+		MerchantID: merchantID,
+		KeyID:      id,
+		Actor:      actor.Actor{Type: actor.TypeSystem, ID: revokeAPIKeyActorID},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("revoke api key: %w", err)
 	}

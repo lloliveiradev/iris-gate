@@ -64,7 +64,12 @@ func realMain() int {
 		createMerchant: identityapp.NewCreateMerchantUseCase(merchants, clock, ids),
 		issueAPIKey: identityapp.NewIssueAPIKeyUseCase(
 			merchants, keys, identityhasher.NewDefault(), identityhasher.SecretGenerator{}, clock, ids),
-		revokeAPIKey:   identityapp.NewRevokeAPIKeyUseCase(keys, clock),
+		revokeAPIKey: identityapp.NewRevokeAPIKeyUseCase(identityapp.RevokeAPIKeyDeps{
+			Transactor: identitypg.NewAPIKeyLifecycleTransactor(pool),
+			Audit:      identitypg.NewAuditEventsRepo(pool),
+			IDs:        ids,
+			Clock:      clock,
+		}),
 		bootstrapAdmin: bootstrapAdmin,
 		stdout:         os.Stdout,
 		stderr:         os.Stderr,
