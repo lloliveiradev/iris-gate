@@ -66,6 +66,24 @@ func (r *UsersRepo) GetByEmail(ctx context.Context, email string) (domain.User, 
 	return scanUser(r.db.QueryRow(ctx, q, email))
 }
 
+// errUserLockNeedsTx answers a user lock asked outside a transaction. On a
+// pool the lock would end with the statement.
+var errUserLockNeedsTx = errors.New("user lock needs a transaction")
+
+// GetByEmailForUpdate loads a user by email, as GetByEmail does, and locks the
+// row until the caller's transaction ends. FOR NO KEY UPDATE waits for, and
+// then blocks, a change of status or password_hash; it does not block the
+// foreign key checks of rows that reference the user. A missing user answers
+// domain.ErrUserNotFound and locks nothing. It must run on a pgx.Tx; any other
+// db answers errUserLockNeedsTx.
+func (r *UsersRepo) GetByEmailForUpdate(ctx context.Context, email string) (domain.User, error) {
+	if _, ok := r.db.(pgx.Tx); !ok {
+		return domain.User{}, errUserLockNeedsTx
+	}
+	const q = `SELECT ` + userColumns + ` FROM users WHERE email = $1 FOR NO KEY UPDATE`
+	return scanUser(r.db.QueryRow(ctx, q, email))
+}
+
 // SavePassword writes password_hash and password_changed_at inside tx, which
 // must be the transaction this repo was built on. changedAt is truncated to
 // microseconds. A hash that is not an Argon2id PHC string with a non-blank

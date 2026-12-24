@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -110,10 +111,25 @@ func dashboardSession(userID uuid.UUID, email string) *application.AcceptInvitat
 	return &application.AcceptInvitationSession{
 		Principal: domain.Principal{
 			Type: domain.PrincipalUser, ID: userID, MerchantID: fakeOtherMerchantID,
-			Audience: domain.AudienceDashboard, AuthTime: fixtureSessionAuthTime,
+			Audience: domain.AudienceDashboard, AuthTime: fixtureSessionAuthTime, SessionID: fakeSessionID,
 		},
 		Email: email,
 	}
+}
+
+// sessionProvedAt is a dashboardSession of the invited email whose password
+// was proved at authTime.
+func sessionProvedAt(userID uuid.UUID, authTime time.Time) *application.AcceptInvitationSession {
+	s := dashboardSession(userID, fixtureLoginEmail)
+	s.Principal.AuthTime = authTime
+	return s
+}
+
+// inviteAs replaces the pending invitation of h with one for role.
+func (h *acceptHarness) inviteAs(t *testing.T, role domain.Role) {
+	t.Helper()
+	h.inv = acceptInvitation(t, fixtureAcceptToken, func(inv *domain.Invitation) { inv.Role = role })
+	h.db.invitations = []domain.Invitation{h.inv}
 }
 
 // requireNotConsumed fails when the invitation was claimed or when anything
@@ -131,8 +147,8 @@ func (h *acceptHarness) requireNotConsumed(t *testing.T, wantUsers, wantMembersh
 	}
 }
 
-// requireJoined checks the invitation, the active developer membership, the
-// one member.joined event and the one dashboard session of userID.
+// requireJoined checks the invitation, the active membership with the invited
+// role, the one member.joined event and the one dashboard session of userID.
 func (h *acceptHarness) requireJoined(t *testing.T, got application.SessionTokens, userID uuid.UUID, authTime time.Time) {
 	t.Helper()
 	stored, _ := h.db.invitation(h.inv.ID)
@@ -140,8 +156,8 @@ func (h *acceptHarness) requireJoined(t *testing.T, got application.SessionToken
 		t.Fatalf("accepted_at = %v, want %v", stored.AcceptedAt, sessionNow)
 	}
 	m, ok := h.db.membership(fakeMerchantID, userID)
-	if !ok || m.Status != domain.MembershipActive || m.Role != domain.RoleDeveloper {
-		t.Fatalf("membership = %+v (found %v), want active developer", m, ok)
+	if !ok || m.Status != domain.MembershipActive || m.Role != h.inv.Role {
+		t.Fatalf("membership = %+v (found %v), want active %s", m, ok, h.inv.Role)
 	}
 	events := h.db.auditEvents()
 	if len(events) != 1 {
@@ -153,7 +169,7 @@ func (h *acceptHarness) requireJoined(t *testing.T, got application.SessionToken
 		t.Fatalf("audit event = %+v", e)
 	}
 	wantActor := actor.Actor{Type: actor.TypeUser, ID: userID.String(), RequestID: fixtureAcceptRequestID}
-	if e.Actor != wantActor || e.Data["role"] != string(domain.RoleDeveloper) {
+	if e.Actor != wantActor || e.Data["role"] != string(h.inv.Role) {
 		t.Fatalf("audit actor = %+v data = %v", e.Actor, e.Data)
 	}
 	requests := h.issuer.issued()
@@ -162,7 +178,7 @@ func (h *acceptHarness) requireJoined(t *testing.T, got application.SessionToken
 	}
 	req := requests[0]
 	if req.UserID != userID || req.Audience != domain.AudienceDashboard || req.MerchantID != fakeMerchantID ||
-		req.Role != string(domain.RoleDeveloper) || !req.AuthTime.Equal(authTime) || req.SessionID != got.SessionID {
+		req.Role != string(h.inv.Role) || !req.AuthTime.Equal(authTime) || req.SessionID != got.SessionID {
 		t.Fatalf("access token request = %+v", req)
 	}
 	if got.AccessToken == "" || got.RefreshToken == "" || !got.AuthTime.Equal(authTime) ||
@@ -313,6 +329,63 @@ func TestAcceptInvitation_ExistingUserProof(t *testing.T) {
 				return s
 			},
 			wantErr: application.ErrAuthenticationRequired,
+		},
+		{
+			name: "API key of the merchant",
+			session: func(u domain.User) *application.AcceptInvitationSession {
+				s := dashboardSession(u.ID, fixtureLoginEmail)
+				s.Principal.Type = domain.PrincipalAPIKey
+				return s
+			},
+			wantErr: application.ErrAuthenticationRequired,
+		},
+		{
+			name: "session without a session id",
+			session: func(u domain.User) *application.AcceptInvitationSession {
+				s := dashboardSession(u.ID, fixtureLoginEmail)
+				s.Principal.SessionID = ""
+				return s
+			},
+			wantErr: application.ErrAuthenticationRequired,
+		},
+		{
+			name: "session without a merchant",
+			session: func(u domain.User) *application.AcceptInvitationSession {
+				s := dashboardSession(u.ID, fixtureLoginEmail)
+				s.Principal.MerchantID = uuid.Nil
+				return s
+			},
+			wantErr: application.ErrAuthenticationRequired,
+		},
+		{
+			name: "session with auth_time at the epoch",
+			session: func(u domain.User) *application.AcceptInvitationSession {
+				return sessionProvedAt(u.ID, time.Unix(0, 0))
+			},
+			wantErr: application.ErrAuthenticationRequired,
+		},
+		{
+			name: "auth_time ahead within the leeway is stored as now",
+			session: func(u domain.User) *application.AcceptInvitationSession {
+				return sessionProvedAt(u.ID, sessionNow.Add(fixtureAuthTimeLeeway))
+			},
+			wantAuthTime: sessionNow,
+		},
+		{
+			name: "auth_time ahead beyond the leeway",
+			session: func(u domain.User) *application.AcceptInvitationSession {
+				return sessionProvedAt(u.ID, sessionNow.Add(fixtureAuthTimeLeeway+time.Second))
+			},
+			wantErr: application.ErrAuthenticationRequired,
+		},
+		{
+			name: "refused session falls back to the password",
+			session: func(u domain.User) *application.AcceptInvitationSession {
+				return sessionProvedAt(u.ID, sessionNow.Add(fixtureAuthTimeLeeway+time.Second))
+			},
+			password:     fakePassword,
+			wantAuthTime: sessionNow,
+			wantVerifies: 1,
 		},
 		{name: "wrong password", password: fakeWrongPassword, wantErr: domain.ErrInvalidCredentials, wantVerifies: 1},
 	} {
@@ -470,6 +543,81 @@ func TestAcceptInvitation_Membership(t *testing.T) {
 		}
 		h.requireNotConsumed(t, 1, 1)
 		if m, _ := h.db.membership(fakeMerchantID, u.ID); m != active {
+			t.Fatalf("membership changed: %+v", m)
+		}
+	})
+}
+
+// TestAcceptInvitation_ConcurrentReactivation reactivates the removed
+// membership between the read and the write of the accept: the invitee is a
+// member by then, and the answer says so.
+func TestAcceptInvitation_ConcurrentReactivation(t *testing.T) {
+	h := newAcceptHarness(t)
+	u := h.addInvitee(t, domain.UserActive, true)
+	removed := mustMembership(t, fakeMerchantID, u.ID, domain.MembershipRemoved)
+	h.db.addMembership(removed)
+	h.db.afterMembershipRead = func(s *invitationSnapshot) {
+		reactivated := removed
+		if err := reactivated.Reactivate(domain.RoleViewer, sessionNow); err != nil {
+			t.Fatalf("Reactivate: %v", err)
+		}
+		s.memberships[membershipKey{merchantID: fakeMerchantID, userID: u.ID}] = reactivated
+	}
+
+	_, err := h.accept(application.AcceptInvitationInput{Password: fakePassword})
+
+	if !errors.Is(err, domain.ErrMembershipExists) || errors.Is(err, domain.ErrInvalidStatusTransition) {
+		t.Fatalf("err = %v, want only ErrMembershipExists", err)
+	}
+	requireNoLeak(t, err)
+	h.requireNotConsumed(t, 1, 1)
+}
+
+func TestAcceptInvitation_OwnerRole(t *testing.T) {
+	t.Run("first owner is created", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		h.inviteAs(t, domain.RoleOwner)
+
+		got, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
+		if err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+		u, ok := h.db.user(fixtureLoginEmail)
+		if !ok {
+			t.Fatal("user was not created")
+		}
+		h.requireJoined(t, got, u.ID, sessionNow)
+	})
+	t.Run("second active owner is rejected", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		h.inviteAs(t, domain.RoleOwner)
+		owner := mustMembership(t, fakeMerchantID, fixtureOtherUserID, domain.MembershipActive)
+		owner.Role = domain.RoleOwner
+		h.db.addMembership(owner)
+
+		_, err := h.accept(application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword})
+
+		if !errors.Is(err, domain.ErrMerchantOwnerExists) {
+			t.Fatalf("err = %v, want ErrMerchantOwnerExists", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 0, 1)
+	})
+	t.Run("removed member is not reactivated as owner", func(t *testing.T) {
+		h := newAcceptHarness(t)
+		h.inviteAs(t, domain.RoleOwner)
+		u := h.addInvitee(t, domain.UserActive, true)
+		removed := mustMembership(t, fakeMerchantID, u.ID, domain.MembershipRemoved)
+		h.db.addMembership(removed)
+
+		_, err := h.accept(application.AcceptInvitationInput{Password: fakePassword})
+
+		if !errors.Is(err, domain.ErrCannotAssignOwner) {
+			t.Fatalf("err = %v, want ErrCannotAssignOwner", err)
+		}
+		requireNoLeak(t, err)
+		h.requireNotConsumed(t, 1, 1)
+		if m, _ := h.db.membership(fakeMerchantID, u.ID); m != removed {
 			t.Fatalf("membership changed: %+v", m)
 		}
 	})
@@ -866,6 +1014,67 @@ func TestAcceptInvitation_RaceBetweenPreflightAndClaim(t *testing.T) {
 			t.Fatalf("verifies=%d verifyInTx=%d, want 1/0", h.hasher.verifies.Load(), h.hasher.verifyInTx.Load())
 		}
 	})
+}
+
+// TestAcceptInvitation_LocksTheUserAfterTheClaim checks the documented lock
+// order: invitation, user, membership, audit.
+func TestAcceptInvitation_LocksTheUserAfterTheClaim(t *testing.T) {
+	want := []string{stepClaim, stepLockUser, stepMembership, stepAudit}
+	for _, existing := range []bool{true, false} {
+		h := newAcceptHarness(t)
+		in := application.AcceptInvitationInput{Name: fixtureSignupName, Password: fixtureSignupPassword}
+		if existing {
+			h.addInvitee(t, domain.UserActive, true)
+			in = application.AcceptInvitationInput{Password: fakePassword}
+		}
+
+		if _, err := h.accept(in); err != nil {
+			t.Fatalf("existing=%v: accept: %v", existing, err)
+		}
+		if !slices.Equal(h.db.acceptSteps, want) {
+			t.Fatalf("existing=%v: steps = %v, want %v", existing, h.db.acceptSteps, want)
+		}
+	}
+}
+
+// TestAcceptInvitation_UserChangedAfterTheClaim changes the invitee once the
+// transaction already claimed the token: the accept answers like a wrong
+// password and rolls the claim back.
+func TestAcceptInvitation_UserChangedAfterTheClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withSession bool
+		change      func(*domain.User)
+	}{
+		{name: "disabled, proved by password", change: func(u *domain.User) { u.Status = domain.UserDisabled }},
+		{name: "disabled, proved by session", withSession: true, change: func(u *domain.User) { u.Status = domain.UserDisabled }},
+		{name: "password changed", change: func(u *domain.User) { u.PasswordHash = fixtureDivergedPasswordHash }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAcceptHarness(t)
+			before := h.addInvitee(t, domain.UserActive, false)
+			h.db.afterClaim = func(s *invitationSnapshot) {
+				changed := before
+				tc.change(&changed)
+				s.users[fixtureLoginEmail] = changed
+			}
+			in := application.AcceptInvitationInput{Password: fakePassword}
+			if tc.withSession {
+				in = application.AcceptInvitationInput{Session: dashboardSession(before.ID, fixtureLoginEmail)}
+			}
+
+			_, err := h.accept(in)
+
+			if !errors.Is(err, domain.ErrInvalidCredentials) {
+				t.Fatalf("err = %v, want ErrInvalidCredentials", err)
+			}
+			requireNoLeak(t, err)
+			h.requireNotConsumed(t, 1, 0)
+			if n := h.hasher.verifyInTx.Load(); n != 0 {
+				t.Fatalf("verifyInTx = %d, want 0", n)
+			}
+		})
+	}
 }
 
 // TestAcceptInvitation_AuditRunsInTheTransaction proves member.joined is

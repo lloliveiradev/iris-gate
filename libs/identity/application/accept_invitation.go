@@ -24,10 +24,22 @@ const ActionMemberJoined = "member.joined"
 // claimable.
 var ErrAuthenticationRequired = errors.New("authentication required")
 
+// sessionAuthTimeLeeway is how far ahead of this process's clock the auth_time
+// of a proving session may be. It equals issuedAtLeeway of infra/tokens, the
+// bound the access token verifier already applied, which this layer cannot
+// import.
+const sessionAuthTimeLeeway = 30 * time.Second
+
 // AcceptInvitationSession is proof of an existing account by a signed-in
-// dashboard session. Principal is the one the access middleware built from a
-// verified dashboard access token; Email is the address of that principal's
-// user as the caller loaded it.
+// dashboard session. Email is the address of the principal's user as the
+// caller loaded it.
+//
+// The accept route is ScopePublic, so no access middleware runs before its
+// handler. The handler must fill Principal only with the output of
+// AuthenticateAccessTokenUseCase for the bearer token of the request, and
+// leave Session nil when there is no token or it is refused. A principal built
+// from anything else, such as a request field or an unverified claim, would
+// let a caller join as another user.
 type AcceptInvitationSession struct {
 	Principal domain.Principal
 	Email     string
@@ -185,9 +197,15 @@ type preparedAccept struct {
 //   - an existing user without a session of that account or a password:
 //     ErrAuthenticationRequired;
 //   - a wrong password, a disabled user with any proof, or an existing user
-//     whose state changed before the transaction: domain.ErrInvalidCredentials,
-//     after one password verification as login;
-//   - an invitee who is already an active member: domain.ErrMembershipExists.
+//     who was disabled or whose password changed before the transaction locked
+//     the row: domain.ErrInvalidCredentials. When a password is supplied and no
+//     session proves the account, the disabled-user check happens after one
+//     password verification, as login; a session costs no verification;
+//   - an invitee who is already an active member, including one a concurrent
+//     transaction reactivated: domain.ErrMembershipExists;
+//   - an owner invitation while the merchant has an active owner:
+//     domain.ErrMerchantOwnerExists; one for a removed member:
+//     domain.ErrCannotAssignOwner.
 func (uc *AcceptInvitationUseCase) Execute(ctx context.Context, in AcceptInvitationInput) (SessionTokens, error) {
 	if in.Token == "" || hasControlChar(in.Token) {
 		return SessionTokens{}, domain.ErrInvitationUnavailable
@@ -266,7 +284,7 @@ func (uc *AcceptInvitationUseCase) preflight(
 	if err != nil {
 		return preparedAccept{}, fmt.Errorf("load invitee: %w", err)
 	}
-	sessionAuthTime, err := uc.proveAccount(user, in)
+	sessionAuthTime, err := uc.proveAccount(user, in, now)
 	if err != nil {
 		return preparedAccept{}, err
 	}
@@ -320,10 +338,13 @@ func requireAcceptMerchant(ctx context.Context, merchants SessionMerchantReader,
 	return err
 }
 
-// resolveInvitee re-checks the invitee inside the accept transaction against
-// what preflight observed and proved, without running Argon2id. A new user is
-// stored with the hash prepared outside; an existing user must keep the same
-// id, active status and password hash, and gets their email marked verified.
+// resolveInvitee locks the invitee's row inside the accept transaction and
+// re-checks it against what preflight observed and proved, without running
+// Argon2id. The lock holds until commit, so a disable or a password change
+// either is seen here or waits for this transaction. A new user is stored with
+// the hash prepared outside; an existing user must keep the same id, active
+// status and password hash, whichever proof was given, and gets their email
+// marked verified. The returned auth_time is never after now.
 func resolveInvitee(
 	ctx context.Context,
 	tx InvitationAcceptTx,
@@ -331,7 +352,7 @@ func resolveInvitee(
 	email string,
 	now time.Time,
 ) (domain.User, time.Time, error) {
-	current, err := tx.Users.GetByEmail(ctx, email)
+	current, err := tx.Users.GetByEmailForUpdate(ctx, email)
 	if !prepared.existing {
 		if err == nil {
 			return domain.User{}, time.Time{}, domain.ErrInvitationUnavailable
@@ -358,7 +379,7 @@ func resolveInvitee(
 		return domain.User{}, time.Time{}, err
 	}
 	authTime := now
-	if !prepared.sessionAuthTime.IsZero() {
+	if !prepared.sessionAuthTime.IsZero() && prepared.sessionAuthTime.Before(now) {
 		authTime = prepared.sessionAuthTime
 	}
 	return current, authTime, nil
@@ -398,8 +419,8 @@ func createPreparedInvitee(
 // opened in the transaction gets auth_time = now). A disabled user, or a
 // status this process does not know, is refused like a wrong password and
 // never named.
-func (uc *AcceptInvitationUseCase) proveAccount(user domain.User, in AcceptInvitationInput) (time.Time, error) {
-	if authTime, ok := sessionProves(user, in.Session); ok {
+func (uc *AcceptInvitationUseCase) proveAccount(user domain.User, in AcceptInvitationInput, now time.Time) (time.Time, error) {
+	if authTime, ok := sessionProves(user, in.Session, now); ok {
 		if user.Status != domain.UserActive {
 			return time.Time{}, rejectCredentials(reasonEmailOrPassword)
 		}
@@ -433,17 +454,22 @@ func (uc *AcceptInvitationUseCase) verifyPassword(user domain.User, password str
 	return nil
 }
 
-// sessionProves reports whether s is a dashboard session of user: the same
-// user id and the same email, compared case-insensitively after the
-// canonicalization signup applies, as the citext column compares it. It
-// returns the session's auth_time; a zero auth_time proves nothing.
-func sessionProves(user domain.User, s *AcceptInvitationSession) (time.Time, bool) {
+// sessionProves reports whether s is a dashboard session of user: a session id
+// and a merchant, the same user id, and the same email, compared
+// case-insensitively after the canonicalization signup applies, as the citext
+// column compares it. It returns the session's auth_time. An auth_time that is
+// not after the Unix epoch, or is more than sessionAuthTimeLeeway after now,
+// proves nothing; one inside the leeway may still be after now.
+func sessionProves(user domain.User, s *AcceptInvitationSession, now time.Time) (time.Time, bool) {
 	if s == nil {
 		return time.Time{}, false
 	}
 	p := s.Principal
 	if p.Type != domain.PrincipalUser || p.Audience != domain.AudienceDashboard ||
-		p.ID != user.ID || p.AuthTime.IsZero() {
+		p.ID != user.ID || p.SessionID == "" || p.MerchantID == uuid.Nil {
+		return time.Time{}, false
+	}
+	if p.AuthTime.Unix() <= 0 || p.AuthTime.After(now.Add(sessionAuthTimeLeeway)) {
 		return time.Time{}, false
 	}
 	email, err := domain.CanonicalEmail(s.Email)
@@ -469,8 +495,9 @@ func verifyInviteeEmail(ctx context.Context, tx InvitationAcceptTx, user *domain
 }
 
 // joinMerchant inserts the invited membership, or reactivates a removed one
-// with the invited role. An active membership, or a status this process does
-// not know, fails closed with domain.ErrMembershipExists.
+// with the invited role. An active membership, one that a concurrent
+// transaction reactivated after the read, or a status this process does not
+// know, fails closed with domain.ErrMembershipExists.
 func joinMerchant(ctx context.Context, store MembershipJoinStore, inv domain.Invitation, userID uuid.UUID, now time.Time) error {
 	current, err := store.Get(ctx, inv.MerchantID, userID)
 	switch {
@@ -489,13 +516,21 @@ func joinMerchant(ctx context.Context, store MembershipJoinStore, inv domain.Inv
 		if err := current.Reactivate(inv.Role, now); err != nil {
 			return err
 		}
-		if err := store.SaveReactivated(ctx, current); err != nil {
+		err := store.SaveReactivated(ctx, current)
+		if errors.Is(err, domain.ErrInvalidStatusTransition) {
+			return errAlreadyMember()
+		}
+		if err != nil {
 			return fmt.Errorf("reactivate membership: %w", err)
 		}
 		return nil
 	default:
-		return fmt.Errorf("%w: invitee is already a member", domain.ErrMembershipExists)
+		return errAlreadyMember()
 	}
+}
+
+func errAlreadyMember() error {
+	return fmt.Errorf("%w: invitee is already a member", domain.ErrMembershipExists)
 }
 
 // appendJoined records member.joined, acted by the user who joined. It runs
