@@ -218,11 +218,15 @@ func problem(w http.ResponseWriter, r *http.Request, status int, title, detail s
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(p)
+	var routePattern string
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		routePattern = rctx.RoutePattern()
+	}
 	slog.LogAttrs(r.Context(), slog.LevelInfo, "http.problem",
 		slog.Int("status", status),
 		slog.String("title", title),
 		slog.String("detail", detail),
-		slog.String("path", r.URL.Path),
+		slog.String("path", routePattern),
 	)
 }
 

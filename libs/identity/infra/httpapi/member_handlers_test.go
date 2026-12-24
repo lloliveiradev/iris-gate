@@ -77,6 +77,7 @@ type memberRouteStore struct {
 
 	listErr          error
 	txErr            error
+	beforeTx         func(*memberRouteStore)
 	leakedRows       []domain.Membership
 	overrideOwnerErr bool
 }
@@ -231,6 +232,9 @@ func (s *memberRouteStore) InMembershipTx(ctx context.Context, merchantID uuid.U
 	defer s.mu.Unlock()
 	if s.txErr != nil {
 		return s.txErr
+	}
+	if s.beforeTx != nil {
+		s.beforeTx(s)
 	}
 	var rows []domain.Membership
 	for _, m := range s.memberships {
@@ -474,13 +478,11 @@ func memberRouteAssertProblem(t *testing.T, rec *httptest.ResponseRecorder, want
 	}
 }
 
-func memberRouteDemoteInStore(w *memberRouteWorld, userID uuid.UUID) {
-	w.store.mu.Lock()
-	defer w.store.mu.Unlock()
-	k := memberRouteKey{w.merchantA, userID}
-	m := w.store.memberships[k]
+func memberRouteDemoteUnderLock(s *memberRouteStore, merchantID, userID uuid.UUID) {
+	k := memberRouteKey{merchantID, userID}
+	m := s.memberships[k]
 	m.Role = domain.RoleViewer
-	w.store.memberships[k] = m
+	s.memberships[k] = m
 }
 
 // ---------- declaration tests ----------
@@ -675,7 +677,7 @@ func TestChangeMemberRole_AccessAndErrorResponses(t *testing.T) {
 		{"unknown role", devPath, w.tokens["owner"], `{"role":"superadmin"}`, http.StatusBadRequest, memberRouteCodeValidationError},
 		{"unknown field", devPath, w.tokens["owner"], `{"role":"viewer","extra":true}`, http.StatusBadRequest, memberRouteCodeValidationError},
 		{"trailing json", devPath, w.tokens["owner"], `{"role":"viewer"} {}`, http.StatusBadRequest, memberRouteCodeValidationError},
-		{"oversized body", devPath, w.tokens["owner"], `{"role":"` + strings.Repeat("a", memberRouteMaxBodyBytes) + `"}`, http.StatusBadRequest, memberRouteCodeValidationError},
+		{"oversized body", devPath, w.tokens["owner"], strings.Repeat(" ", memberRouteMaxBodyBytes) + `{"role":"viewer"}`, http.StatusBadRequest, memberRouteCodeValidationError},
 		{"unknown member", "/v1/members/" + uuid.NewString(), w.tokens["owner"], `{"role":"viewer"}`, http.StatusNotFound, memberRouteCodeNotFound},
 		{"removed member", "/v1/members/" + w.removedID.String(), w.tokens["owner"], `{"role":"viewer"}`, http.StatusNotFound, memberRouteCodeNotFound},
 		{"foreign member", "/v1/members/" + w.foreignID.String(), w.tokens["owner"], `{"role":"viewer"}`, http.StatusNotFound, memberRouteCodeNotFound},
@@ -698,15 +700,20 @@ func TestChangeMemberRole_AccessAndErrorResponses(t *testing.T) {
 	t.Run("caller demoted under lock", func(t *testing.T) {
 		t.Parallel()
 		wDem := memberRouteNewWorld(t)
-		// Run through the use case via HTTP handler after changing the locked
-		// state directly; authenticate middleware already checks DB role, so
-		// this verifies the handler's ErrInsufficientRole mapping too.
-		rec := wDem.do(http.MethodPatch, "/v1/members/"+wDem.devID.String(), wDem.tokens["admin"], `{"role":"viewer"}`)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("setup status = %d; body=%s", rec.Code, rec.Body)
+		// Demote the caller on entry to InMembershipTx, after authentication
+		// succeeds, so the handler's ErrInsufficientRole mapping is exercised.
+		hookRan := false
+		wDem.store.beforeTx = func(s *memberRouteStore) {
+			hookRan = true
+			memberRouteDemoteUnderLock(s, wDem.merchantA, wDem.adminID)
 		}
-		memberRouteDemoteInStore(wDem, wDem.adminID)
-		memberRouteAssertProblem(t, wDem.do(http.MethodPatch, "/v1/members/"+wDem.devID.String(), wDem.tokens["admin"], `{"role":"admin"}`), http.StatusForbidden, memberRouteCodeInsufficientScope)
+		memberRouteAssertProblem(t, wDem.do(http.MethodPatch, "/v1/members/"+wDem.devID.String(), wDem.tokens["admin"], `{"role":"viewer"}`), http.StatusForbidden, memberRouteCodeInsufficientScope)
+		if !hookRan {
+			t.Fatal("beforeTx hook did not run; request did not reach the handler")
+		}
+		if len(wDem.store.audits) != 0 {
+			t.Fatalf("audits = %d, want 0", len(wDem.store.audits))
+		}
 	})
 }
 
@@ -771,6 +778,25 @@ func TestRemoveMember_AccessAndErrorResponses(t *testing.T) {
 		wErr.store.txErr = errMemberRouteStoreDown
 		memberRouteAssertProblem(t, wErr.do(http.MethodDelete, "/v1/members/"+wErr.devID.String(), wErr.tokens["owner"], ""), http.StatusInternalServerError, memberRouteCodeInternal)
 	})
+
+	t.Run("caller demoted under lock", func(t *testing.T) {
+		t.Parallel()
+		wDem := memberRouteNewWorld(t)
+		// Demote the caller on entry to InMembershipTx, after authentication
+		// succeeds, so the handler's ErrInsufficientRole mapping is exercised.
+		hookRan := false
+		wDem.store.beforeTx = func(s *memberRouteStore) {
+			hookRan = true
+			memberRouteDemoteUnderLock(s, wDem.merchantA, wDem.adminID)
+		}
+		memberRouteAssertProblem(t, wDem.do(http.MethodDelete, "/v1/members/"+wDem.devID.String(), wDem.tokens["admin"], ""), http.StatusForbidden, memberRouteCodeInsufficientScope)
+		if !hookRan {
+			t.Fatal("beforeTx hook did not run; request did not reach the handler")
+		}
+		if len(wDem.store.audits) != 0 {
+			t.Fatalf("audits = %d, want 0", len(wDem.store.audits))
+		}
+	})
 }
 
 // ---------- POST /v1/members/transfer-ownership ----------
@@ -814,7 +840,6 @@ func TestTransferOwnership_AccessAndErrorResponses(t *testing.T) {
 		wantCode   string
 	}{
 		{"anonymous", "", devBody, http.StatusUnauthorized, memberRouteCodeMissingCreds},
-		{"admin denied decision 14", w.tokens["admin"], devBody, http.StatusForbidden, memberRouteCodeInsufficientScope},
 		{"admin stale step-up", w.tokens["admin_stale"], devBody, http.StatusForbidden, memberRouteCodeReauthRequired},
 		{"owner stale step-up", w.tokens["owner_stale"], devBody, http.StatusForbidden, memberRouteCodeReauthRequired},
 		{"owner missing auth_time", w.tokens["owner_no_auth_time"], devBody, http.StatusForbidden, memberRouteCodeReauthRequired},
@@ -829,7 +854,7 @@ func TestTransferOwnership_AccessAndErrorResponses(t *testing.T) {
 		{"invalid target_user_id", w.tokens["owner"], `{"target_user_id":"not-a-uuid"}`, http.StatusBadRequest, memberRouteCodeValidationError},
 		{"unknown field", w.tokens["owner"], `{"target_user_id":"` + w.devID.String() + `","extra":1}`, http.StatusBadRequest, memberRouteCodeValidationError},
 		{"trailing json", w.tokens["owner"], devBody + ` {}`, http.StatusBadRequest, memberRouteCodeValidationError},
-		{"oversized body", w.tokens["owner"], `{"target_user_id":"` + strings.Repeat("a", memberRouteMaxBodyBytes) + `"}`, http.StatusBadRequest, memberRouteCodeValidationError},
+		{"oversized body", w.tokens["owner"], strings.Repeat(" ", memberRouteMaxBodyBytes) + devBody, http.StatusBadRequest, memberRouteCodeValidationError},
 		{"unknown member", w.tokens["owner"], `{"target_user_id":"` + uuid.NewString() + `"}`, http.StatusNotFound, memberRouteCodeNotFound},
 		{"removed member", w.tokens["owner"], `{"target_user_id":"` + w.removedID.String() + `"}`, http.StatusNotFound, memberRouteCodeNotFound},
 		{"disabled target user", w.tokens["owner"], `{"target_user_id":"` + w.disabledID.String() + `"}`, http.StatusNotFound, memberRouteCodeNotFound},
@@ -841,6 +866,20 @@ func TestTransferOwnership_AccessAndErrorResponses(t *testing.T) {
 			memberRouteAssertProblem(t, w.do(http.MethodPost, "/v1/members/transfer-ownership", tc.bearer, tc.body), tc.wantStatus, tc.wantCode)
 		})
 	}
+
+	t.Run("admin denied decision 14", func(t *testing.T) {
+		t.Parallel()
+		wAdm := memberRouteNewWorld(t)
+		beforeMembers := maps.Clone(wAdm.store.memberships)
+		beforeAudits := len(wAdm.store.audits)
+		memberRouteAssertProblem(t, wAdm.do(http.MethodPost, "/v1/members/transfer-ownership", wAdm.tokens["admin"], `{"target_user_id":"`+wAdm.devID.String()+`"}`), http.StatusForbidden, memberRouteCodeInsufficientScope)
+		if !maps.Equal(wAdm.store.memberships, beforeMembers) {
+			t.Fatalf("memberships changed after denied transfer: got %+v, want %+v", wAdm.store.memberships, beforeMembers)
+		}
+		if len(wAdm.store.audits) != beforeAudits {
+			t.Fatalf("audits = %d, want %d", len(wAdm.store.audits), beforeAudits)
+		}
+	})
 
 	t.Run("owner mismatch maps to 409", func(t *testing.T) {
 		t.Parallel()

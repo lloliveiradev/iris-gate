@@ -612,7 +612,10 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 		}
 	}
 	addMember("pending_owner", w.pendingID, identitydomain.RoleOwner)
-	addMemberWithAuthTime("owner_stale", w.merchantB, identitydomain.RoleOwner, "owner.stale@example.test", now.Add(-10*time.Minute))
+	verifier[identitydomain.AudienceDashboard]["jwt-owner_stale"] = identityapp.AccessTokenClaims{
+		UserID: w.ownerBID, MerchantID: w.merchantB, SessionID: "sid-owner_stale", AuthTime: now.Add(-10 * time.Minute),
+	}
+	w.userTokens["owner_stale"] = "jwt-owner_stale"
 
 	staffID := uuid.New()
 	users.byID[staffID] = identitydomain.User{ID: staffID, Status: identitydomain.UserActive}
@@ -1020,7 +1023,6 @@ func TestCrossTenant_MemberRoutesPermissions(t *testing.T) {
 		{"list secret key denied", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.tokenB, http.StatusForbidden, insufficientScopeCode},
 		{"list publishable key denied", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
 		{"list platform denied", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
-		{"transfer admin denied", http.MethodPost, identityhttp.RouteTransferOwnership.Pattern, `{"target_user_id":"` + uuid.NewString() + `"}`, w.userTokens["admin"], http.StatusForbidden, insufficientScopeCode},
 		{"transfer stale step-up", http.MethodPost, identityhttp.RouteTransferOwnership.Pattern, `{"target_user_id":"` + uuid.NewString() + `"}`, w.userTokens["owner_stale"], http.StatusForbidden, "reauthentication_required"},
 		{"patch stale step-up", http.MethodPatch, strings.ReplaceAll(identityhttp.RouteChangeMemberRole.Pattern, userIDParam, uuid.NewString()), changeMemberRoleBody, w.userTokens["owner_stale"], http.StatusForbidden, "reauthentication_required"},
 		{"delete without step-up reaches lookup", http.MethodDelete, strings.ReplaceAll(identityhttp.RouteRemoveMember.Pattern, userIDParam, uuid.NewString()), "", w.userTokens["owner_stale"], http.StatusNotFound, memberNotFoundCode},
@@ -1037,6 +1039,32 @@ func TestCrossTenant_MemberRoutesPermissions(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("transfer admin denied leaves memberships and audit unchanged", func(t *testing.T) {
+		t.Parallel()
+		wAdm := newTenantWorld(t)
+		beforeMembers := wAdm.members.snapshot()
+		wAdm.audit.mu.Lock()
+		beforeAudits := slices.Clone(wAdm.audit.events)
+		wAdm.audit.mu.Unlock()
+
+		rec := wAdm.do(http.MethodPost, identityhttp.RouteTransferOwnership.Pattern, wAdm.userTokens["admin"], "", `{"target_user_id":"`+uuid.NewString()+`"}`)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403; body=%s", rec.Code, rec.Body)
+		}
+		if got := problemTitle(t, rec); got != insufficientScopeCode {
+			t.Fatalf("problem title = %q, want %q; body=%s", got, insufficientScopeCode, rec.Body)
+		}
+		if afterMembers := wAdm.members.snapshot(); !maps.Equal(afterMembers, beforeMembers) {
+			t.Fatalf("memberships changed after denied transfer: got %+v, want %+v", afterMembers, beforeMembers)
+		}
+		wAdm.audit.mu.Lock()
+		afterAudits := slices.Clone(wAdm.audit.events)
+		wAdm.audit.mu.Unlock()
+		if !reflect.DeepEqual(afterAudits, beforeAudits) {
+			t.Fatalf("audit events changed after denied transfer: got %d, want %d", len(afterAudits), len(beforeAudits))
+		}
+	})
 }
 
 // REG1 + REG2: GET /v1/audit-events requires logs.read, stays open to pending
