@@ -391,11 +391,11 @@ func loadPublicWebURL() (string, bool, error) {
 
 func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(host, "."))
-	if h == "localhost" || (strings.HasSuffix(h, ".localhost") && !strings.HasPrefix(h, ".")) {
+	if h == "localhost" || (strings.HasSuffix(h, ".localhost") && !strings.HasPrefix(h, ".") && !strings.Contains(h, "..")) {
 		return true
 	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		return addr.IsLoopback()
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == "" && addr.IsLoopback()
 	}
 	return false
 }

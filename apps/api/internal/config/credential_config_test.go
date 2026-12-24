@@ -58,6 +58,16 @@ func TestLoad_PublicWebURL(t *testing.T) {
 			want: "http://localhost:3000",
 		},
 		{
+			name: "http trailing-dot localhost accepted as fqdn loopback",
+			env:  map[string]string{config.EnvPublicWebURL: "http://localhost.:3000"},
+			want: "http://localhost.:3000",
+		},
+		{
+			name: "http uppercase LOCALHOST accepted case-insensitively",
+			env:  map[string]string{config.EnvPublicWebURL: "http://LOCALHOST:3000"},
+			want: "http://LOCALHOST:3000",
+		},
+		{
 			name: "http subdomain of localhost accepted",
 			env:  map[string]string{config.EnvPublicWebURL: "http://app.localhost:3000"},
 			want: "http://app.localhost:3000",
@@ -83,6 +93,31 @@ func TestLoad_PublicWebURL(t *testing.T) {
 			want: "http://[::1]:3000",
 		},
 		{
+			name: "http ipv4-mapped ipv6 loopback accepted because netip unmaps 4-in-6",
+			env:  map[string]string{config.EnvPublicWebURL: "http://[::ffff:127.0.0.1]:3000"},
+			want: "http://[::ffff:127.0.0.1]:3000",
+		},
+		{
+			name:    "http zoned ipv6 loopback refused",
+			env:     map[string]string{config.EnvPublicWebURL: "http://[::1%25eth0]:3000"},
+			wantErr: config.ErrInvalidPublicWebURL,
+		},
+		{
+			name:    "http unspecified 0.0.0.0 refused",
+			env:     map[string]string{config.EnvPublicWebURL: "http://0.0.0.0:3000"},
+			wantErr: config.ErrInvalidPublicWebURL,
+		},
+		{
+			name:    "http decimal integer loopback 2130706433 refused",
+			env:     map[string]string{config.EnvPublicWebURL: "http://2130706433:3000"},
+			wantErr: config.ErrInvalidPublicWebURL,
+		},
+		{
+			name:    "http hex integer loopback 0x7f000001 refused",
+			env:     map[string]string{config.EnvPublicWebURL: "http://0x7f000001:3000"},
+			wantErr: config.ErrInvalidPublicWebURL,
+		},
+		{
 			name:    "http on public host refused",
 			env:     map[string]string{config.EnvPublicWebURL: credentialPublicHTTPWebURL},
 			wantErr: config.ErrInvalidPublicWebURL,
@@ -100,6 +135,11 @@ func TestLoad_PublicWebURL(t *testing.T) {
 		{
 			name:    "http bare dot localhost refused",
 			env:     map[string]string{config.EnvPublicWebURL: "http://.localhost:3000"},
+			wantErr: config.ErrInvalidPublicWebURL,
+		},
+		{
+			name:    "http empty label subdomain a..localhost refused",
+			env:     map[string]string{config.EnvPublicWebURL: "http://a..localhost:3000"},
 			wantErr: config.ErrInvalidPublicWebURL,
 		},
 		{
