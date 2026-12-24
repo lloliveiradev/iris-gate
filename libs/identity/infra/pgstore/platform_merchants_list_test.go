@@ -37,6 +37,16 @@ func (s *platformMerchantListQueryStub) Query(_ context.Context, sql string, arg
 	return nil, s.err
 }
 
+func platformMerchantListAssertReadOnlySQL(t *testing.T, sql string) {
+	t.Helper()
+	upperSQL := strings.ToUpper(sql)
+	for _, forbidden := range []string{"FOR UPDATE", "FOR SHARE", "INSERT ", "UPDATE ", "DELETE ", "CREATE TEMP"} {
+		if strings.Contains(upperSQL, forbidden) {
+			t.Errorf("unexpected %q in SQL: %s", forbidden, sql)
+		}
+	}
+}
+
 func TestPlatformMerchantsLister_QueryShapeAndEscaping(t *testing.T) {
 	t.Parallel()
 
@@ -52,12 +62,7 @@ func TestPlatformMerchantsLister_QueryShapeAndEscaping(t *testing.T) {
 		if !errors.Is(err, stopErr) {
 			t.Fatalf("err = %v, want stopErr", err)
 		}
-		upperSQL := strings.ToUpper(stub.sql)
-		for _, forbidden := range []string{"FOR UPDATE", "FOR SHARE", "INSERT ", "UPDATE ", "DELETE ", "CREATE TEMP"} {
-			if strings.Contains(upperSQL, forbidden) {
-				t.Errorf("unexpected %q in SQL: %s", forbidden, stub.sql)
-			}
-		}
+		platformMerchantListAssertReadOnlySQL(t, stub.sql)
 		if strings.Contains(stub.sql, "(created_at, id) <") {
 			t.Errorf("unexpected cursor predicate in SQL: %s", stub.sql)
 		}
@@ -107,6 +112,7 @@ func TestPlatformMerchantsLister_QueryShapeAndEscaping(t *testing.T) {
 		if !errors.Is(err, stopErr) {
 			t.Fatalf("err = %v, want stopErr", err)
 		}
+		platformMerchantListAssertReadOnlySQL(t, stub.sql)
 		if !strings.Contains(stub.sql, "(created_at, id) < ($3, $4)") {
 			t.Errorf("missing cursor predicate in SQL: %s", stub.sql)
 		}

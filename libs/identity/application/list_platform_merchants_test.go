@@ -467,3 +467,20 @@ func TestListPlatformMerchants_PropagatesErrorsWithoutMaskingCursorSentinel(t *t
 		}
 	})
 }
+
+func TestListPlatformMerchants_ContractLimits(t *testing.T) {
+	t.Parallel()
+
+	if application.DefaultPlatformMerchantListLimit != 25 {
+		t.Errorf("DefaultPlatformMerchantListLimit = %d, want 25", application.DefaultPlatformMerchantListLimit)
+	}
+	if application.MaxPlatformMerchantListLimit != 100 {
+		t.Errorf("MaxPlatformMerchantListLimit = %d, want 100", application.MaxPlatformMerchantListLimit)
+	}
+	if application.MaxPlatformMerchantQueryLength != 120 {
+		t.Errorf("MaxPlatformMerchantQueryLength = %d, want 120", application.MaxPlatformMerchantQueryLength)
+	}
+	if application.MaxPlatformMerchantCursorLength != 512 {
+		t.Errorf("MaxPlatformMerchantCursorLength = %d, want 512", application.MaxPlatformMerchantCursorLength)
+	}
+}
