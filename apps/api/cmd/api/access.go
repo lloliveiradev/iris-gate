@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -12,8 +13,16 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/infra/gracecache"
 	identityhasher "github.com/iris-gate/iris-gate/libs/identity/infra/hasher"
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/mailer"
 	identitypg "github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/tokens"
+)
+
+// Default locale-prefixed dashboard paths appended to cfg.PublicWebURL for
+// outbound verification and password-reset emails.
+const (
+	verifyEmailLinkPath   = "/en/verify-email"
+	passwordResetLinkPath = "/en/password-reset"
 )
 
 // newIdentityDeps wires the access middleware every protected route runs
@@ -80,6 +89,77 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	}
 	logout := identityapp.NewLogoutUseCase(refreshTokens, clock)
 
+	smtpMailer, err := mailer.NewSMTP(mailer.Config{
+		Host:     cfg.Mailer.Host,
+		Port:     cfg.Mailer.Port,
+		From:     cfg.Mailer.From,
+		Username: cfg.Mailer.Username,
+		Password: string(cfg.Mailer.Password),
+		TLSMode:  mailer.TLSMode(cfg.Mailer.TLSMode),
+		Logger:   slog.Default(),
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("smtp mailer: %w", err)
+	}
+	verifyURLBase, resetURLBase := credentialMailURLs(cfg.PublicWebURL)
+	signupTx := identitypg.NewSignupTransactor(pool)
+	credentialTx := identitypg.NewCredentialTransactor(pool)
+	passwordResetTx := identitypg.NewPasswordResetTransactor(pool)
+
+	signUp, err := identityapp.NewSignUpUseCase(identityapp.SignUpDeps{
+		Transactor:    signupTx,
+		Hasher:        hasher,
+		Mail:          smtpMailer,
+		Tokens:        opaqueTokens,
+		IDs:           ids,
+		Clock:         clock,
+		Render:        mailer.VerificationMessage,
+		VerifyURLBase: verifyURLBase,
+		Logger:        slog.Default(),
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("signup use case: %w", err)
+	}
+	verifyEmail, err := identityapp.NewVerifyEmailUseCase(identityapp.VerifyEmailDeps{
+		Transactor: credentialTx,
+		Clock:      clock,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("verify email use case: %w", err)
+	}
+	requestPasswordReset, err := identityapp.NewRequestPasswordResetUseCase(identityapp.RequestPasswordResetDeps{
+		Users:        users,
+		Tx:           passwordResetTx,
+		Hasher:       hasher,
+		Mail:         smtpMailer,
+		Tokens:       opaqueTokens,
+		IDs:          ids,
+		Clock:        clock,
+		Render:       mailer.PasswordResetMessage,
+		ResetURLBase: resetURLBase,
+		Logger:       slog.Default(),
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("request password reset use case: %w", err)
+	}
+	confirmPasswordReset, err := identityapp.NewConfirmPasswordResetUseCase(identityapp.ConfirmPasswordResetDeps{
+		Transactor: credentialTx,
+		Hasher:     hasher,
+		Clock:      clock,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("confirm password reset use case: %w", err)
+	}
+	changePassword, err := identityapp.NewChangePasswordUseCase(identityapp.ChangePasswordDeps{
+		Users:      users,
+		Transactor: credentialTx,
+		Hasher:     hasher,
+		Clock:      clock,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("change password use case: %w", err)
+	}
+
 	var accessTokens *identityapp.AuthenticateAccessTokenUseCase
 	if keySet != nil {
 		accessTokens = identityapp.NewAuthenticateAccessTokenUseCase(
@@ -93,15 +173,31 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	auth := identityhttp.NewAuthenticator(apiKeys, accessTokens, clock)
 	listAuditEvents := identityapp.NewListAuditEventsUseCase(identitypg.NewAuditEventsRepo(pool))
 	return identityhttp.Deps{
-		RequireAccess:   auth.RequireAccess,
-		JWKS:            jwksPublisher(keySet),
-		Login:           login,
-		RefreshSession:  refreshSession,
-		Logout:          logout,
-		Reauthenticate:  reauthenticate,
-		ListAuditEvents: listAuditEvents,
-		Clock:           clock,
+		RequireAccess:        auth.RequireAccess,
+		JWKS:                 jwksPublisher(keySet),
+		SignUp:               signUp,
+		VerifyEmail:          verifyEmail,
+		Login:                login,
+		RefreshSession:       refreshSession,
+		Logout:               logout,
+		RequestPasswordReset: requestPasswordReset,
+		ConfirmPasswordReset: confirmPasswordReset,
+		ChangePassword:       changePassword,
+		Reauthenticate:       reauthenticate,
+		ListAuditEvents:      listAuditEvents,
+		Clock:                clock,
 	}, nil
+}
+
+// credentialMailURLs builds the verification and password-reset URL bases from
+// the configured public web origin. An empty origin stays empty so the use
+// case constructors fail closed instead of fabricating a link.
+func credentialMailURLs(publicWebURL string) (verifyBase, resetBase string) {
+	base := strings.TrimRight(strings.TrimSpace(publicWebURL), "/")
+	if base == "" {
+		return "", ""
+	}
+	return base + verifyEmailLinkPath, base + passwordResetLinkPath
 }
 
 // loadKeySet parses the signing keys, or returns nil when neither

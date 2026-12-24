@@ -449,17 +449,22 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	)
 	paymentsClock, paymentsIDs := paymentsapp.SystemClock{}, paymentsapp.UUIDGen{}
 	w.router = mustRouter(t, httpapi.Mounters{
-		// The JWKS, login, refresh, logout and re-authentication routes are
-		// not tenant-scoped; they are wired only because the router refuses a
-		// declared route that is not mounted.
+		// The JWKS, credential, login, refresh, logout and re-authentication
+		// routes are not tenant-scoped; they are wired only because the router
+		// refuses a declared route that is not mounted.
 		Identity: identityhttp.Deps{
-			RequireAccess:   auth.RequireAccess,
-			JWKS:            &tokens.KeySet{},
-			Login:           &identityapp.LoginUseCase{},
-			RefreshSession:  &identityapp.RefreshSessionUseCase{},
-			Logout:          &identityapp.LogoutUseCase{},
-			Reauthenticate:  &identityapp.ReauthenticateUseCase{},
-			ListAuditEvents: identityapp.NewListAuditEventsUseCase(w.audit),
+			RequireAccess:        auth.RequireAccess,
+			JWKS:                 &tokens.KeySet{},
+			SignUp:               &identityapp.SignUpUseCase{},
+			VerifyEmail:          &identityapp.VerifyEmailUseCase{},
+			Login:                &identityapp.LoginUseCase{},
+			RefreshSession:       &identityapp.RefreshSessionUseCase{},
+			Logout:               &identityapp.LogoutUseCase{},
+			RequestPasswordReset: &identityapp.RequestPasswordResetUseCase{},
+			ConfirmPasswordReset: &identityapp.ConfirmPasswordResetUseCase{},
+			ChangePassword:       &identityapp.ChangePasswordUseCase{},
+			Reauthenticate:       &identityapp.ReauthenticateUseCase{},
+			ListAuditEvents:      identityapp.NewListAuditEventsUseCase(w.audit),
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: paymentsapp.NewCreatePaymentIntentUseCase(w.intents, paymentsClock, paymentsIDs),

@@ -85,3 +85,78 @@ func TestLoadKeySet_PartialOrMalformedConfigFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+const (
+	credentialTestPublicWebURL = "https://app.example.test"
+	credentialTestMailerHost   = "localhost"
+	credentialTestMailerPort   = 11025
+	credentialTestMailerFrom   = "no-reply@iris-gate.local"
+)
+
+func credentialValidConfig() config.Config {
+	return config.Config{
+		Mailer: config.MailerConfig{
+			Host:    credentialTestMailerHost,
+			Port:    credentialTestMailerPort,
+			From:    credentialTestMailerFrom,
+			TLSMode: config.MailerTLSNone,
+		},
+		PublicWebURL:       credentialTestPublicWebURL,
+		RefreshTokenTTL:    7 * 24 * time.Hour,
+		RefreshGraceWindow: 10 * time.Second,
+	}
+}
+
+func TestCredentialMailURLs(t *testing.T) {
+	t.Parallel()
+
+	verify, reset := credentialMailURLs(credentialTestPublicWebURL + "/")
+	if verify != credentialTestPublicWebURL+verifyEmailLinkPath {
+		t.Errorf("verify = %q, want %q", verify, credentialTestPublicWebURL+verifyEmailLinkPath)
+	}
+	if reset != credentialTestPublicWebURL+passwordResetLinkPath {
+		t.Errorf("reset = %q, want %q", reset, credentialTestPublicWebURL+passwordResetLinkPath)
+	}
+
+	emptyVerify, emptyReset := credentialMailURLs("   ")
+	if emptyVerify != "" || emptyReset != "" {
+		t.Errorf("empty origin returned (%q, %q), want empty", emptyVerify, emptyReset)
+	}
+}
+
+func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
+	t.Parallel()
+
+	deps, err := newIdentityDeps(credentialValidConfig(), nil)
+	if err != nil {
+		t.Fatalf("newIdentityDeps: %v", err)
+	}
+	if deps.SignUp == nil || deps.VerifyEmail == nil || deps.RequestPasswordReset == nil ||
+		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil {
+		t.Fatalf("credential use cases not all wired: %+v", deps)
+	}
+}
+
+func TestNewIdentityDeps_RejectsInvalidMailerOrPublicWebURL(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(*config.Config){
+		"empty mailer host": func(c *config.Config) { c.Mailer.Host = "" },
+		"empty public web url": func(c *config.Config) {
+			c.PublicWebURL = ""
+		},
+		"public web url with query": func(c *config.Config) {
+			c.PublicWebURL = credentialTestPublicWebURL + "?next=1"
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := credentialValidConfig()
+			mutate(&cfg)
+			if _, err := newIdentityDeps(cfg, nil); err == nil {
+				t.Fatalf("newIdentityDeps succeeded for %s, want error", name)
+			}
+		})
+	}
+}

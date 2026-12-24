@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/mail"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -52,6 +53,10 @@ const (
 	EnvRefreshGraceWindow = "REFRESH_GRACE_WINDOW"
 )
 
+// Environment variable name of the public web origin used to build links in
+// outbound emails (verification and password reset).
+const EnvPublicWebURL = "PUBLIC_WEB_URL"
+
 // redactedValue replaces a secret wherever a Config is formatted.
 const redactedValue = "[REDACTED]"
 
@@ -73,6 +78,7 @@ const (
 
 	defaultRefreshTokenTTL    = 7 * 24 * time.Hour
 	defaultRefreshGraceWindow = 10 * time.Second
+	defaultPublicWebURL       = "http://localhost:3000"
 )
 
 // MailerTLSMode controls how the SMTP mailer negotiates transport encryption.
@@ -101,6 +107,8 @@ var (
 	ErrInvalidMailerTLSMode = errors.New("mailer TLS mode must be none or starttls")
 	// ErrInvalidMailerAuth is returned when MAILER_PASSWORD is set without MAILER_USERNAME or credentials contain control characters.
 	ErrInvalidMailerAuth = errors.New("mailer authentication settings are invalid")
+	// ErrInvalidPublicWebURL is returned when PUBLIC_WEB_URL is not an absolute http(s) URL without userinfo, query or fragment.
+	ErrInvalidPublicWebURL = errors.New("public web URL is invalid")
 )
 
 // ErrInvalidJWTKeys is returned when the access-token signing key settings are
@@ -197,6 +205,10 @@ type Config struct {
 	// Mailer holds outbound SMTP settings (defaults target local Mailpit).
 	Mailer MailerConfig
 
+	// PublicWebURL is the absolute http(s) origin of the web dashboard used to
+	// build email-verification and password-reset links (default http://localhost:3000).
+	PublicWebURL string
+
 	// JWTSigningKeys is the JSON array of Ed25519 private keys and JWTActiveKID
 	// the kid that signs new tokens (ADR-0006). Both empty means auth is not
 	// enabled; either one set means both are validated at load.
@@ -220,6 +232,10 @@ type MigratorConfig struct {
 // Load reads the API process configuration.
 func Load() (Config, error) {
 	mailerCfg, err := loadMailer()
+	if err != nil {
+		return Config{}, err
+	}
+	publicWebURL, err := loadPublicWebURL()
 	if err != nil {
 		return Config{}, err
 	}
@@ -247,6 +263,7 @@ func Load() (Config, error) {
 		AcquirerToken:      SecretString(env(EnvAcquirerToken, "")),
 		RelayEnabled:       env("RELAY_ENABLED", "true") == "true",
 		Mailer:             mailerCfg,
+		PublicWebURL:       publicWebURL,
 		JWTSigningKeys:     SecretString(env(EnvJWTSigningKeys, "")),
 		JWTActiveKID:       env(EnvJWTActiveKID, ""),
 		RefreshTokenTTL:    refreshTTL,
@@ -343,6 +360,20 @@ func hasControlChar(s string) bool {
 		}
 	}
 	return false
+}
+
+func loadPublicWebURL() (string, error) {
+	raw := env(EnvPublicWebURL, defaultPublicWebURL)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || hasControlChar(raw) {
+		return "", fmt.Errorf("%s: %w", EnvPublicWebURL, ErrInvalidPublicWebURL)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%s: %w", EnvPublicWebURL, ErrInvalidPublicWebURL)
+	}
+	return strings.TrimRight(trimmed, "/"), nil
 }
 
 func loadPositiveDuration(name string, def time.Duration, errInvalid error) (time.Duration, error) {
