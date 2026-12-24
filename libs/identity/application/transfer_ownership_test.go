@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -36,6 +37,9 @@ func TestTransferOwnership_MovesOwnershipAndAuditsInTheSameTransaction(t *testin
 		t.Errorf("new owner role = %s, want owner", row.Role)
 	}
 	requireSingleOwner(t, store, fakeViewerID)
+	if store.userReads != 1 {
+		t.Errorf("user reads on the transaction = %d, want 1", store.userReads)
+	}
 	_, events := store.snapshot()
 	e := requireOneEvent(t, events, application.ActionOwnershipTransferred, application.MerchantEntityType,
 		fakeMerchantID.String(), fakeOwnerID)
@@ -52,6 +56,8 @@ func TestTransferOwnership_RefusalsWriteNothing(t *testing.T) {
 		setup     func(*memberStore)
 		target    uuid.UUID
 		want      error
+		wantMsg   string
+		userReads int
 	}{
 		// Owner decision 14: members.manage is not enough.
 		"admin": {
@@ -71,6 +77,25 @@ func TestTransferOwnership_RefusalsWriteNothing(t *testing.T) {
 		"removed target": {
 			principal: asMember(fakeOwnerID, domain.RoleOwner), target: fakeRemovedMemberID, want: domain.ErrMembershipNotFound,
 		},
+		"disabled target user": {
+			principal: asMember(fakeOwnerID, domain.RoleOwner),
+			setup: func(s *memberStore) {
+				u := s.users.byID[fakeViewerID]
+				u.Status = domain.UserDisabled
+				s.users.byID[fakeViewerID] = u
+			},
+			target: fakeViewerID, want: domain.ErrMembershipNotFound, userReads: 1,
+		},
+		"target without a user record": {
+			principal: asMember(fakeOwnerID, domain.RoleOwner),
+			setup:     func(s *memberStore) { delete(s.users.byID, fakeViewerID) },
+			target:    fakeViewerID, want: domain.ErrMembershipNotFound, userReads: 1,
+		},
+		"target user lookup fails": {
+			principal: asMember(fakeOwnerID, domain.RoleOwner),
+			setup:     func(s *memberStore) { s.users.err = errRepoDown },
+			target:    fakeViewerID, want: errRepoDown, wantMsg: "load member user", userReads: 1,
+		},
 		"member of another merchant": {
 			principal: asMember(fakeOwnerID, domain.RoleOwner), target: fakeOutsiderID, want: domain.ErrMembershipNotFound,
 		},
@@ -88,11 +113,22 @@ func TestTransferOwnership_RefusalsWriteNothing(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(store)
 			}
+			var gotErr error
 			store.requireRefused(t, tc.want, func() error {
-				return transferUseCase(store).Execute(context.Background(), application.TransferOwnershipInput{
+				gotErr = transferUseCase(store).Execute(context.Background(), application.TransferOwnershipInput{
 					Principal: tc.principal(t), TargetUserID: tc.target,
 				})
+				return gotErr
 			})
+			if tc.wantMsg != "" && !strings.Contains(gotErr.Error(), tc.wantMsg) {
+				t.Errorf("err = %v, want substring %q", gotErr, tc.wantMsg)
+			}
+			if store.userReads != tc.userReads {
+				t.Errorf("user reads on the transaction = %d, want %d", store.userReads, tc.userReads)
+			}
+			if store.commits != 0 {
+				t.Errorf("commits = %d, want 0", store.commits)
+			}
 		})
 	}
 }
@@ -109,6 +145,9 @@ func TestTransferOwnership_ToItselfChangesNothing(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	store.requireUnchanged(t, rowsBefore, auditBefore)
+	if store.userReads != 0 {
+		t.Errorf("user reads on the transaction = %d, want 0", store.userReads)
+	}
 }
 
 func TestTransferOwnership_FailedAuditRollsBackTheTransfer(t *testing.T) {
