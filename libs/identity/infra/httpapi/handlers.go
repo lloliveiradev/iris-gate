@@ -43,6 +43,10 @@ func Routes() []httproute.RouteSpec {
 		RouteConfirmPasswordReset,
 		RouteChangePassword,
 		RouteReauthenticate,
+		RouteListMembers,
+		RouteChangeMemberRole,
+		RouteRemoveMember,
+		RouteTransferOwnership,
 		RouteListAuditEvents,
 	}
 }
@@ -80,6 +84,17 @@ type Deps struct {
 	// Reauthenticate serves step-up. Without it POST /v1/auth/reauthenticate
 	// is not mounted.
 	Reauthenticate *application.ReauthenticateUseCase
+	// ListMembers serves GET /v1/members. Without it the route is not mounted.
+	ListMembers *application.ListMembersUseCase
+	// ChangeMemberRole serves PATCH /v1/members/{user_id}. Without it the
+	// route is not mounted.
+	ChangeMemberRole *application.ChangeMemberRoleUseCase
+	// RemoveMember serves DELETE /v1/members/{user_id}. Without it the route
+	// is not mounted.
+	RemoveMember *application.RemoveMemberUseCase
+	// TransferOwnership serves POST /v1/members/transfer-ownership. Without it
+	// the route is not mounted.
+	TransferOwnership *application.TransferOwnershipUseCase
 	// ListAuditEvents serves GET /v1/audit-events. Without it the route is not
 	// mounted.
 	ListAuditEvents *application.ListAuditEventsUseCase
@@ -137,6 +152,22 @@ func Mount(r chi.Router, d Deps) {
 	if d.Reauthenticate != nil {
 		r.With(d.RequireAccess(RouteReauthenticate)).
 			Method(RouteReauthenticate.Method, RouteReauthenticate.Pattern, handleReauthenticate(d.Reauthenticate))
+	}
+	if d.ListMembers != nil {
+		r.With(d.RequireAccess(RouteListMembers)).
+			Method(RouteListMembers.Method, RouteListMembers.Pattern, handleListMembers(d.ListMembers))
+	}
+	if d.ChangeMemberRole != nil {
+		r.With(d.RequireAccess(RouteChangeMemberRole)).
+			Method(RouteChangeMemberRole.Method, RouteChangeMemberRole.Pattern, handleChangeMemberRole(d.ChangeMemberRole))
+	}
+	if d.RemoveMember != nil {
+		r.With(d.RequireAccess(RouteRemoveMember)).
+			Method(RouteRemoveMember.Method, RouteRemoveMember.Pattern, handleRemoveMember(d.RemoveMember))
+	}
+	if d.TransferOwnership != nil {
+		r.With(d.RequireAccess(RouteTransferOwnership)).
+			Method(RouteTransferOwnership.Method, RouteTransferOwnership.Pattern, handleTransferOwnership(d.TransferOwnership))
 	}
 	if d.ListAuditEvents != nil {
 		r.With(d.RequireAccess(RouteListAuditEvents)).

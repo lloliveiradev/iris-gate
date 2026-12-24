@@ -27,6 +27,7 @@ const (
 	guardAccessHeader = "X-Test-Route-Access"
 	guardScopeHeader  = "X-Test-Route-Scope"
 	idParam           = "{id}"
+	userIDParam       = "{user_id}"
 )
 
 type nopPaymentIntentRepo struct {
@@ -56,6 +57,10 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 			ConfirmPasswordReset: &identityapp.ConfirmPasswordResetUseCase{},
 			ChangePassword:       &identityapp.ChangePasswordUseCase{},
 			Reauthenticate:       &identityapp.ReauthenticateUseCase{},
+			ListMembers:          &identityapp.ListMembersUseCase{},
+			ChangeMemberRole:     &identityapp.ChangeMemberRoleUseCase{},
+			RemoveMember:         &identityapp.RemoveMemberUseCase{},
+			TransferOwnership:    &identityapp.TransferOwnershipUseCase{},
 			ListAuditEvents:      &identityapp.ListAuditEventsUseCase{},
 		},
 		Payments: paymentshttp.Deps{
@@ -105,6 +110,7 @@ func mustRouter(t *testing.T, m httpapi.Mounters) http.Handler {
 // requestFor builds a request that matches the route pattern.
 func requestFor(spec httproute.RouteSpec) *http.Request {
 	path := strings.ReplaceAll(spec.Pattern, idParam, uuid.NewString())
+	path = strings.ReplaceAll(path, userIDParam, uuid.NewString())
 	return httptest.NewRequest(spec.Method, path, nil)
 }
 
@@ -235,6 +241,10 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				"POST /v1/auth/password-reset/confirm",
 				"POST /v1/auth/password-change",
 				"POST /v1/auth/reauthenticate",
+				"GET /v1/members",
+				"PATCH /v1/members/{user_id}",
+				"DELETE /v1/members/{user_id}",
+				"POST /v1/members/transfer-ownership",
 				"GET /v1/audit-events",
 			},
 		},
@@ -317,6 +327,38 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/auth/reauthenticate"},
+		},
+		"list members not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ListMembers = nil
+				return m
+			}(),
+			missing: []string{"GET /v1/members"},
+		},
+		"change member role not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ChangeMemberRole = nil
+				return m
+			}(),
+			missing: []string{"PATCH /v1/members/{user_id}"},
+		},
+		"remove member not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.RemoveMember = nil
+				return m
+			}(),
+			missing: []string{"DELETE /v1/members/{user_id}"},
+		},
+		"transfer ownership not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.TransferOwnership = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/members/transfer-ownership"},
 		},
 		"list audit events not wired": {
 			mounters: func() httpapi.Mounters {
