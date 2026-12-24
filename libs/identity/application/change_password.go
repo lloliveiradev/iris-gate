@@ -79,7 +79,7 @@ func (uc *ChangePasswordUseCase) Execute(ctx context.Context, in ChangePasswordI
 	}
 	now := uc.clock.Now()
 	return uc.tx.InCredentialTx(ctx, func(ctx context.Context, tx CredentialTx) error {
-		// user_tokens first, then the users row, then the refresh-token locks.
+		// Password-reset advisory lock and user_tokens rows first, then the users row, then the refresh-token locks.
 		if err := tx.PasswordTokens.RetireUnusedPasswordTokens(ctx, in.UserID, now); err != nil {
 			return err
 		}

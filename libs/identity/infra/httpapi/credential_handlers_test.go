@@ -579,6 +579,18 @@ func (tx *credentialTxSnap) RevokeAllByUser(_ context.Context, userID uuid.UUID,
 	return nil
 }
 
+func (tx *credentialTxSnap) LockPasswordTokensByHash(_ context.Context, tokenHash string) error {
+	if tx.failConfirm != nil {
+		return tx.failConfirm
+	}
+	for _, purpose := range []domain.UserTokenPurpose{domain.UserTokenPasswordReset, domain.UserTokenPasswordSetup} {
+		if _, ok := tx.userTokens[credentialUserTokenKey(purpose, tokenHash)]; ok {
+			return nil
+		}
+	}
+	return application.ErrPasswordTokenInvalid
+}
+
 func (tx *credentialTxSnap) RetireUnusedPasswordTokens(_ context.Context, userID uuid.UUID, now time.Time) error {
 	for k, tok := range tx.userTokens {
 		if tok.UserID == userID && (tok.Purpose == domain.UserTokenPasswordReset || tok.Purpose == domain.UserTokenPasswordSetup) && tok.UsedAt == nil {

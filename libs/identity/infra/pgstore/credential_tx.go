@@ -29,17 +29,21 @@ func NewCredentialTransactor(db credentialBeginner) *CredentialTransactor {
 }
 
 // InCredentialTx commits when fn returns nil and rolls back otherwise. The
-// transaction is READ COMMITTED: a claim that waits on the row lock rechecks
-// used_at and expires_at and answers ErrInvalidCredentials, rather than
-// failing the transaction with a serialization error (40001). The stores and
-// Tx are that same transaction.
+// transaction is READ COMMITTED: a claim that waits on the advisory or row
+// lock rechecks used_at and expires_at and answers ErrInvalidCredentials,
+// rather than failing the transaction with a serialization error (40001). The
+// stores and Tx are that same transaction.
 //
-// Lock order inside fn, which callers keep so two credential transactions
-// cannot deadlock: user_tokens (Claim, or the password-reset advisory lock
-// and RetireUnusedPasswordTokens), then the users row (SavePassword,
-// ReplacePassword or MarkEmailVerified), then the refresh-token session locks.
-// RevokeAllByUser takes the user lock exclusively. RevokeFamily takes it
-// shared and then the family lock.
+// Lock order inside fn, which callers keep so credential and password-reset
+// transactions cannot deadlock:
+//  1. the user's password-reset advisory lock (LockPasswordTokensByHash before
+//     Claim in ConfirmPasswordResetUseCase, or RetireUnusedPasswordTokens in
+//     ChangePasswordUseCase; VerifyEmailUseCase touches only email_verification
+//     tokens and skips this lock),
+//  2. user_tokens row locks (Claim, RetireUnusedPasswordTokens),
+//  3. the users row (SavePassword, ReplacePassword or MarkEmailVerified),
+//  4. the refresh-token session locks (RevokeAllByUser takes the user lock
+//     exclusively; RevokeFamily takes it shared and then the family lock).
 func (c *CredentialTransactor) InCredentialTx(
 	ctx context.Context,
 	fn func(ctx context.Context, tx application.CredentialTx) error,

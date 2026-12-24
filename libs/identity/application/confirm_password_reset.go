@@ -26,7 +26,8 @@ type ConfirmPasswordResetDeps struct {
 
 // ConfirmPasswordResetUseCase sets a new password with a password_reset or
 // password_setup token. Either purpose spends the same way. In one transaction
-// it claims the token, retires the user's other unused password_reset and
+// it takes the user's password-reset advisory lock before locking any row,
+// claims the token, retires the user's other unused password_reset and
 // password_setup tokens, stores the new password hash and revokes every
 // refresh family of that user.
 type ConfirmPasswordResetUseCase struct {
@@ -48,12 +49,13 @@ func NewConfirmPasswordResetUseCase(deps ConfirmPasswordResetDeps) (*ConfirmPass
 	return &ConfirmPasswordResetUseCase{tx: deps.Transactor, hasher: deps.Hasher, clock: deps.Clock}, nil
 }
 
-// Execute checks the new password, then in one transaction claims a
-// password_reset or password_setup token, retires the user's other unused
-// password_reset and password_setup tokens, stores the hash and revokes every
-// refresh family of the user. A token that cannot be spent answers
-// ErrPasswordTokenInvalid, the same error for both purposes. The claim rolls
-// back with the retirement, the password write and the revocation.
+// Execute checks the new password, then in one transaction takes the token
+// owner's password-reset advisory lock, claims a password_reset or
+// password_setup token, retires the user's other unused password_reset and
+// password_setup tokens, stores the hash and revokes every refresh family of
+// the user. A token that cannot be spent answers ErrPasswordTokenInvalid, the
+// same error for both purposes. The claim rolls back with the retirement, the
+// password write and the revocation.
 func (uc *ConfirmPasswordResetUseCase) Execute(ctx context.Context, in ConfirmPasswordResetInput) error {
 	password, err := domain.NewPassword(in.NewPassword)
 	if err != nil {
@@ -66,6 +68,9 @@ func (uc *ConfirmPasswordResetUseCase) Execute(ctx context.Context, in ConfirmPa
 	now := uc.clock.Now()
 	tokenHash := HashUserToken(in.Token)
 	return uc.tx.InCredentialTx(ctx, func(ctx context.Context, tx CredentialTx) error {
+		if err := tx.PasswordTokens.LockPasswordTokensByHash(ctx, tokenHash); err != nil {
+			return err
+		}
 		claimed, err := claimPasswordToken(ctx, tx, tokenHash, now)
 		if err != nil {
 			return err

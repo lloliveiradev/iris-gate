@@ -37,9 +37,10 @@ type stubCall struct {
 // Tx panics if the method calls anything else.
 type stubTx struct {
 	pgx.Tx
-	calls []stubCall
-	row   pgx.Row
-	tag   string
+	calls   []stubCall
+	row     pgx.Row
+	tag     string
+	execErr error
 }
 
 func (s *stubTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
@@ -52,6 +53,9 @@ func (s *stubTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 
 func (s *stubTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	s.calls = append(s.calls, stubCall{sql: sql, args: append([]any(nil), args...)})
+	if s.execErr != nil {
+		return pgconn.CommandTag{}, s.execErr
+	}
 	tag := s.tag
 	if tag == "" {
 		tag = "UPDATE 1"

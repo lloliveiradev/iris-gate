@@ -2,6 +2,7 @@ package application_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,12 @@ func TestConfirmPasswordReset_PasswordResetToken(t *testing.T) {
 
 	if err := h.uc.Execute(t.Context(), h.input(fixtureUnknownResetToken)); err != nil {
 		t.Fatalf("Execute: %v", err)
+	}
+	if !slices.Equal(h.db.ops, []string{"lock", "claim", "retire", "save", "revoke"}) {
+		t.Fatalf("ops = %v, want lock before claim, retire, save, revoke", h.db.ops)
+	}
+	if !slices.Equal(h.db.lockedUsers, []uuid.UUID{fakeUserID}) {
+		t.Fatalf("lockedUsers = %v, want [%s]", h.db.lockedUsers, fakeUserID)
 	}
 	if len(h.db.claims) != 1 || h.db.claims[0] != domain.UserTokenPasswordReset {
 		t.Fatalf("claims = %v, want one password_reset claim", h.db.claims)
@@ -68,6 +75,12 @@ func TestConfirmPasswordReset_PasswordSetupToken(t *testing.T) {
 	if err := h.uc.Execute(t.Context(), h.input(fixtureSetupPlaintext)); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
+	if !slices.Equal(h.db.ops, []string{"lock", "claim", "claim", "retire", "save", "revoke"}) {
+		t.Fatalf("ops = %v, want lock before claim attempts, retire, save, revoke", h.db.ops)
+	}
+	if !slices.Equal(h.db.lockedUsers, []uuid.UUID{fakeUserID}) {
+		t.Fatalf("lockedUsers = %v, want [%s]", h.db.lockedUsers, fakeUserID)
+	}
 	if len(h.db.claims) != 2 || h.db.claims[0] != domain.UserTokenPasswordReset || h.db.claims[1] != domain.UserTokenPasswordSetup {
 		t.Fatalf("claims = %v, want password_reset then password_setup", h.db.claims)
 	}
@@ -93,17 +106,18 @@ func TestConfirmPasswordReset_InvalidTokensShareOneError(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name    string
-		purpose domain.UserTokenPurpose
-		token   string
-		expires time.Time
-		used    bool
+		name       string
+		purpose    domain.UserTokenPurpose
+		token      string
+		expires    time.Time
+		used       bool
+		wantLocked bool
 	}{
 		{name: "unknown", token: fixtureUnknownResetToken},
-		{name: "expired reset", purpose: domain.UserTokenPasswordReset, token: fixtureExpiredResetToken, expires: sessionNow},
-		{name: "expired setup", purpose: domain.UserTokenPasswordSetup, token: fixtureExpiredSetupToken, expires: sessionNow},
-		{name: "used reset", purpose: domain.UserTokenPasswordReset, token: fixtureUsedResetToken, expires: sessionNow.Add(time.Hour), used: true},
-		{name: "used setup", purpose: domain.UserTokenPasswordSetup, token: fixtureUsedSetupToken, expires: sessionNow.Add(time.Hour), used: true},
+		{name: "expired reset", purpose: domain.UserTokenPasswordReset, token: fixtureExpiredResetToken, expires: sessionNow, wantLocked: true},
+		{name: "expired setup", purpose: domain.UserTokenPasswordSetup, token: fixtureExpiredSetupToken, expires: sessionNow, wantLocked: true},
+		{name: "used reset", purpose: domain.UserTokenPasswordReset, token: fixtureUsedResetToken, expires: sessionNow.Add(time.Hour), used: true, wantLocked: true},
+		{name: "used setup", purpose: domain.UserTokenPasswordSetup, token: fixtureUsedSetupToken, expires: sessionNow.Add(time.Hour), used: true, wantLocked: true},
 		{name: "email verification", purpose: domain.UserTokenEmailVerification, token: fixtureVerifyPlaintext, expires: sessionNow.Add(time.Hour)},
 	}
 	ref := newConfirmHarness(t)
@@ -140,6 +154,13 @@ func TestConfirmPasswordReset_InvalidTokensShareOneError(t *testing.T) {
 			if h.db.commits.Load() != 0 {
 				t.Fatal("invalid token committed")
 			}
+			if tt.wantLocked {
+				if !slices.Equal(h.db.lockedUsers, []uuid.UUID{fakeUserID}) || len(h.db.claims) == 0 {
+					t.Fatalf("lockedUsers=%v claims=%v, want user lock then claim refusal", h.db.lockedUsers, h.db.claims)
+				}
+			} else if len(h.db.lockedUsers) != 0 || len(h.db.claims) != 0 {
+				t.Fatalf("lockedUsers=%v claims=%v, want no lock and no claim for non-password or unknown token", h.db.lockedUsers, h.db.claims)
+			}
 			h.assertPassword(t, fakePassword)
 			assertFamiliesOpen(t, h.db, fakeUserID)
 			if tt.purpose != "" {
@@ -172,8 +193,8 @@ func TestConfirmPasswordReset_ShortPasswordDoesNotSpendTheToken(t *testing.T) {
 		t.Fatalf("err = %v, want ErrValidation", err)
 	}
 	assertNoSecrets(t, err.Error(), []string{fixtureTooShortPassword, fixtureUnknownResetToken, fakePassword})
-	if h.db.commits.Load() != 0 || len(h.db.claims) != 0 {
-		t.Fatalf("commits=%d claims=%v", h.db.commits.Load(), h.db.claims)
+	if h.db.commits.Load() != 0 || len(h.db.claims) != 0 || len(h.db.lockedUsers) != 0 {
+		t.Fatalf("commits=%d claims=%v locked=%v", h.db.commits.Load(), h.db.claims, h.db.lockedUsers)
 	}
 	assertStillOpenToken(t, h.db, fixtureUnknownResetToken)
 	h.assertPassword(t, fakePassword)
@@ -237,6 +258,21 @@ func TestConfirmPasswordReset_RollsBackTogether(t *testing.T) {
 		assertStillOpenToken(t, h.db, fixtureSetupPlaintext)
 		h.assertPassword(t, fakePassword)
 		assertFamiliesOpen(t, h.db, fakeUserID)
+	})
+
+	t.Run("lock failure is not an invalid token", func(t *testing.T) {
+		t.Parallel()
+		h := newConfirmHarness(t)
+		h.seedReset(t, fixtureUnknownResetToken)
+		h.db.failLock = errStoreBroken
+		err := h.uc.Execute(t.Context(), h.input(fixtureUnknownResetToken))
+		if !errors.Is(err, errStoreBroken) || errors.Is(err, application.ErrPasswordTokenInvalid) {
+			t.Fatalf("err = %v, want the lock error", err)
+		}
+		if h.db.commits.Load() != 0 || len(h.db.claims) != 0 {
+			t.Fatalf("commits=%d claims=%v, want no commit and no claim after lock error", h.db.commits.Load(), h.db.claims)
+		}
+		assertStillOpenToken(t, h.db, fixtureUnknownResetToken)
 	})
 
 	t.Run("claim failure is not an invalid token", func(t *testing.T) {
