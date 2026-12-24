@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -41,6 +42,10 @@ const (
 	idempotencyKeyA       = "idem-key-merchant-a-0001"
 	createIntentBody      = `{"amount":{"amount_cents":1000,"currency":"BRL"},"card_token":"` + testfixtures.TokenApproved + `"}`
 	notFoundProblem       = "payment_intent_not_found"
+	memberNotFoundCode    = "not_found"
+	changeMemberRoleBody  = `{"role":"viewer"}`
+	memberOwnerAEmail     = "owner.a@example.test"
+	memberDevAEmail       = "dev.a@example.test"
 	insufficientScopeCode = "insufficient_scope"
 	wrongAudienceCode     = "wrong_audience"
 	auditActionMerchant   = "api_key.created"
@@ -66,6 +71,20 @@ const (
 	// merchant B's event without merchant A's or platform (merchant_id IS NULL)
 	// events.
 	probeAuditRead
+	// probeMembersRead calls GET /v1/members as merchant B's owner and expects
+	// merchant B's owner without any user id of merchant A.
+	probeMembersRead
+	// probeForeignMemberPatch calls PATCH /v1/members/{user_id} on merchant A's
+	// member as merchant B's owner and expects the same 404 as for a missing id.
+	probeForeignMemberPatch
+	// probeForeignMemberDelete calls DELETE /v1/members/{user_id} on merchant
+	// A's member as merchant B's owner and expects the same 404 as for a
+	// missing id.
+	probeForeignMemberDelete
+	// probeForeignTransfer calls POST /v1/members/transfer-ownership targeting
+	// merchant A's member as merchant B's owner and expects the same 404 as
+	// for a missing id.
+	probeForeignTransfer
 	// probeCreate creates a resource with merchant A's idempotency key and
 	// expects it to belong to merchant B.
 	probeCreate
@@ -76,6 +95,10 @@ const (
 // fails REG2, so a new route cannot skip the suite.
 var crossTenantProbes = map[string]crossTenantProbe{
 	identityhttp.RouteMe.Key():                     probeSelfRead,
+	identityhttp.RouteListMembers.Key():            probeMembersRead,
+	identityhttp.RouteChangeMemberRole.Key():       probeForeignMemberPatch,
+	identityhttp.RouteRemoveMember.Key():           probeForeignMemberDelete,
+	identityhttp.RouteTransferOwnership.Key():      probeForeignTransfer,
 	identityhttp.RouteListAuditEvents.Key():        probeAuditRead,
 	paymentshttp.RouteListPaymentIntents.Key():     probeTenantRead,
 	paymentshttp.RouteCreatePaymentIntent.Key():    probeCreate,
@@ -143,17 +166,158 @@ func (r stubUserRepo) GetByID(_ context.Context, id uuid.UUID) (identitydomain.U
 
 type stubMembershipKey struct{ merchantID, userID uuid.UUID }
 
-type stubMembershipRepo struct {
-	identityapp.MembershipRepo
+type tenantClock struct{ t time.Time }
+
+func (c tenantClock) Now() time.Time { return c.t }
+
+type memMemberships struct {
+	mu    sync.Mutex
 	byKey map[stubMembershipKey]identitydomain.Membership
+	users stubUserRepo
 }
 
-func (r stubMembershipRepo) Get(_ context.Context, merchantID, userID uuid.UUID) (identitydomain.Membership, error) {
+func (r *memMemberships) Create(_ context.Context, m identitydomain.Membership) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byKey[stubMembershipKey{m.MerchantID, m.UserID}] = m
+	return nil
+}
+
+func (r *memMemberships) Get(_ context.Context, merchantID, userID uuid.UUID) (identitydomain.Membership, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	m, ok := r.byKey[stubMembershipKey{merchantID, userID}]
 	if !ok {
 		return identitydomain.Membership{}, identitydomain.ErrMembershipNotFound
 	}
 	return m, nil
+}
+
+func (r *memMemberships) ListActiveByMerchant(_ context.Context, merchantID uuid.UUID) ([]identitydomain.Membership, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []identitydomain.Membership
+	for _, m := range r.byKey {
+		if m.MerchantID == merchantID && m.Status == identitydomain.MembershipActive {
+			out = append(out, m)
+		}
+	}
+	slices.SortFunc(out, func(a, b identitydomain.Membership) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.Before(b.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return bytes.Compare(a.UserID[:], b.UserID[:])
+	})
+	return out, nil
+}
+
+func (r *memMemberships) ListActiveByUser(_ context.Context, userID uuid.UUID) ([]identitydomain.Membership, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []identitydomain.Membership
+	for _, m := range r.byKey {
+		if m.UserID == userID && m.Status == identitydomain.MembershipActive {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (r *memMemberships) snapshot() map[stubMembershipKey]identitydomain.Membership {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.byKey)
+}
+
+func (r *memMemberships) InMembershipTx(
+	ctx context.Context,
+	merchantID uuid.UUID,
+	fn func(ctx context.Context, tx identityapp.MembershipTx) error,
+) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var rows []identitydomain.Membership
+	for _, m := range r.byKey {
+		if m.MerchantID == merchantID {
+			rows = append(rows, m)
+		}
+	}
+	tx := &memMembershipTx{rows: rows, users: r.users}
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	for _, m := range tx.rows {
+		r.byKey[stubMembershipKey{m.MerchantID, m.UserID}] = m
+	}
+	return nil
+}
+
+type memMembershipTx struct {
+	rows  []identitydomain.Membership
+	users stubUserRepo
+}
+
+func (t *memMembershipTx) Raw() identityapp.Tx { return nil }
+
+func (t *memMembershipTx) Membership(userID uuid.UUID) (identitydomain.Membership, error) {
+	for _, m := range t.rows {
+		if m.UserID == userID {
+			return m, nil
+		}
+	}
+	return identitydomain.Membership{}, identitydomain.ErrMembershipNotFound
+}
+
+func (t *memMembershipTx) User(ctx context.Context, userID uuid.UUID) (identitydomain.User, error) {
+	return t.users.GetByID(ctx, userID)
+}
+
+func (t *memMembershipTx) ChangeRole(_ context.Context, userID uuid.UUID, role identitydomain.Role, now time.Time) (identitydomain.Membership, error) {
+	return t.apply(userID, func(m *identitydomain.Membership) error { return m.ChangeRole(role, now) })
+}
+
+func (t *memMembershipTx) Remove(_ context.Context, userID uuid.UUID, now time.Time) (identitydomain.Membership, error) {
+	return t.apply(userID, func(m *identitydomain.Membership) error { return m.Remove(now) })
+}
+
+func (t *memMembershipTx) Reactivate(_ context.Context, userID uuid.UUID, role identitydomain.Role, now time.Time) (identitydomain.Membership, error) {
+	return t.apply(userID, func(m *identitydomain.Membership) error { return m.Reactivate(role, now) })
+}
+
+func (t *memMembershipTx) TransferOwnership(_ context.Context, expectedOwner, userID uuid.UUID, now time.Time) (identitydomain.Membership, identitydomain.Membership, error) {
+	demoted, promoted, err := identitydomain.TransferOwnership(t.rows, expectedOwner, userID, now)
+	if err != nil {
+		return identitydomain.Membership{}, identitydomain.Membership{}, err
+	}
+	t.store(demoted)
+	t.store(promoted)
+	return demoted, promoted, nil
+}
+
+func (t *memMembershipTx) apply(userID uuid.UUID, fn func(*identitydomain.Membership) error) (identitydomain.Membership, error) {
+	for i := range t.rows {
+		if t.rows[i].UserID == userID {
+			m := t.rows[i]
+			if err := fn(&m); err != nil {
+				return identitydomain.Membership{}, err
+			}
+			t.rows[i] = m
+			return m, nil
+		}
+	}
+	return identitydomain.Membership{}, identitydomain.ErrMembershipNotFound
+}
+
+func (t *memMembershipTx) store(m identitydomain.Membership) {
+	for i := range t.rows {
+		if t.rows[i].UserID == m.UserID {
+			t.rows[i] = m
+			return
+		}
+	}
 }
 
 type stubStaffRepo struct {
@@ -335,10 +499,14 @@ type tenantWorld struct {
 	router        http.Handler
 	intents       *memIntents
 	audit         *memAuditEvents
+	members       *memMemberships
 	acquirer      *countingAcquirer
 	merchantA     uuid.UUID
 	merchantB     uuid.UUID
 	pendingID     uuid.UUID
+	ownerAID      uuid.UUID
+	memberAID     uuid.UUID
+	ownerBID      uuid.UUID
 	tokenA        string
 	tokenB        string
 	pubTokenB     string
@@ -407,31 +575,47 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	}
 
 	users := stubUserRepo{byID: map[uuid.UUID]identitydomain.User{}}
-	members := stubMembershipRepo{byKey: map[stubMembershipKey]identitydomain.Membership{}}
+	members := &memMemberships{byKey: map[stubMembershipKey]identitydomain.Membership{}, users: users}
+	w.members = members
 	staff := stubStaffRepo{byUser: map[uuid.UUID]identitydomain.PlatformStaff{}}
 	verifier := stubTokenVerifier{
 		identitydomain.AudienceDashboard: {},
 		identitydomain.AudiencePlatform:  {},
 	}
-	addMember := func(name string, merchantID uuid.UUID, role identitydomain.Role) {
+	addMemberWithAuthTime := func(name string, merchantID uuid.UUID, role identitydomain.Role, email string, authTime time.Time) uuid.UUID {
 		uid := uuid.New()
 		tok := "jwt-" + name
-		users.byID[uid] = identitydomain.User{ID: uid, Status: identitydomain.UserActive}
+		users.byID[uid] = identitydomain.User{
+			ID: uid, Name: name, Email: email, Status: identitydomain.UserActive,
+		}
 		members.byKey[stubMembershipKey{merchantID, uid}] = identitydomain.Membership{
-			MerchantID: merchantID, UserID: uid, Role: role, Status: identitydomain.MembershipActive,
+			MerchantID: merchantID, UserID: uid, Role: role, Status: identitydomain.MembershipActive, CreatedAt: now,
 		}
 		verifier[identitydomain.AudienceDashboard][tok] = identityapp.AccessTokenClaims{
-			UserID: uid, MerchantID: merchantID, SessionID: "sid-" + name, AuthTime: now,
+			UserID: uid, MerchantID: merchantID, SessionID: "sid-" + name, AuthTime: authTime,
 		}
 		w.userTokens[name] = tok
+		return uid
 	}
+	addMember := func(name string, merchantID uuid.UUID, role identitydomain.Role) uuid.UUID {
+		return addMemberWithAuthTime(name, merchantID, role, name+"@example.test", now)
+	}
+	w.ownerAID = addMemberWithAuthTime("owner_a", w.merchantA, identitydomain.RoleOwner, memberOwnerAEmail, now)
+	w.memberAID = addMemberWithAuthTime("member_a", w.merchantA, identitydomain.RoleDeveloper, memberDevAEmail, now)
 	for _, role := range []identitydomain.Role{
 		identitydomain.RoleOwner, identitydomain.RoleAdmin, identitydomain.RoleDeveloper,
 		identitydomain.RoleOperations, identitydomain.RoleRiskAnalyst, identitydomain.RoleViewer,
 	} {
-		addMember(string(role), w.merchantB, role)
+		uid := addMember(string(role), w.merchantB, role)
+		if role == identitydomain.RoleOwner {
+			w.ownerBID = uid
+		}
 	}
 	addMember("pending_owner", w.pendingID, identitydomain.RoleOwner)
+	verifier[identitydomain.AudienceDashboard]["jwt-owner_stale"] = identityapp.AccessTokenClaims{
+		UserID: w.ownerBID, MerchantID: w.merchantB, SessionID: "sid-owner_stale", AuthTime: now.Add(-10 * time.Minute),
+	}
+	w.userTokens["owner_stale"] = "jwt-owner_stale"
 
 	staffID := uuid.New()
 	users.byID[staffID] = identitydomain.User{ID: staffID, Status: identitydomain.UserActive}
@@ -441,13 +625,14 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	}
 	w.userTokens["platform"] = "jwt-platform"
 
-	clock := identityapp.SystemClock{}
+	clock := tenantClock{t: now}
 	auth := identityhttp.NewAuthenticator(
 		identityapp.NewAuthenticateAPIKeyUseCase(keys, merchants, acceptAnySecret{}, clock),
 		identityapp.NewAuthenticateAccessTokenUseCase(verifier, users, members, staff, merchants),
 		clock,
 	)
 	paymentsClock, paymentsIDs := paymentsapp.SystemClock{}, paymentsapp.UUIDGen{}
+	ids := identityapp.UUIDGen{}
 	w.router = mustRouter(t, httpapi.Mounters{
 		// The JWKS, credential, login, refresh, logout and re-authentication
 		// routes are not tenant-scoped; they are wired only because the router
@@ -464,7 +649,17 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 			ConfirmPasswordReset: &identityapp.ConfirmPasswordResetUseCase{},
 			ChangePassword:       &identityapp.ChangePasswordUseCase{},
 			Reauthenticate:       &identityapp.ReauthenticateUseCase{},
-			ListAuditEvents:      identityapp.NewListAuditEventsUseCase(w.audit),
+			ListMembers:          identityapp.NewListMembersUseCase(members, users),
+			ChangeMemberRole: identityapp.NewChangeMemberRoleUseCase(identityapp.ChangeMemberRoleDeps{
+				Transactor: members, Audit: w.audit, IDs: ids, Clock: clock,
+			}),
+			RemoveMember: identityapp.NewRemoveMemberUseCase(identityapp.RemoveMemberDeps{
+				Transactor: members, Audit: w.audit, IDs: ids, Clock: clock,
+			}),
+			TransferOwnership: identityapp.NewTransferOwnershipUseCase(identityapp.TransferOwnershipDeps{
+				Transactor: members, Audit: w.audit, IDs: ids, Clock: clock,
+			}),
+			ListAuditEvents: identityapp.NewListAuditEventsUseCase(w.audit),
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: paymentsapp.NewCreatePaymentIntentUseCase(w.intents, paymentsClock, paymentsIDs),
@@ -539,6 +734,8 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 		t.Fatalf("merchant A's intent belongs to %s", intentA.MerchantID)
 	}
 	before, writesBefore := world.intents.snapshot()
+	membersBefore := world.members.snapshot()
+	auditBefore := len(world.audit.events)
 	createdByB := 0
 
 	probed := map[string]bool{}
@@ -564,6 +761,14 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 			}
 		case probeAuditRead:
 			world.probeAuditRead(t, spec, intentA)
+		case probeMembersRead:
+			world.probeMembersRead(t, spec)
+		case probeForeignMemberPatch:
+			world.probeForeignMember(t, spec, changeMemberRoleBody)
+		case probeForeignMemberDelete:
+			world.probeForeignMember(t, spec, "")
+		case probeForeignTransfer:
+			world.probeForeignTransfer(t, spec)
 		case probeCreate:
 			world.probeCreate(t, spec, intentA)
 			createdByB++
@@ -589,12 +794,28 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 		t.Errorf("merchant B's calls wrote %d intents and %d rows, want %d and %d",
 			len(after)-len(before), writesAfter-writesBefore, createdByB, createdByB)
 	}
+	if !reflect.DeepEqual(world.members.snapshot(), membersBefore) {
+		t.Errorf("cross-tenant probes modified memberships")
+	}
+	if len(world.audit.events) != auditBefore {
+		t.Errorf("cross-tenant probes appended %d audit events, want 0", len(world.audit.events)-auditBefore)
+	}
 	if world.acquirer.calls != 0 {
 		t.Errorf("the acquirer was called %d times on behalf of the wrong merchant", world.acquirer.calls)
 	}
 
-	// The probes above are meaningful: merchant A reaches its own intent and
-	// its own audit events, without seeing merchant B or platform rows.
+	// The probes above are meaningful: merchant A reaches its own intent, its
+	// own members and its own audit events, without seeing merchant B or
+	// platform rows.
+	ownMembers := world.do(http.MethodGet, identityhttp.RouteListMembers.Pattern, world.userTokens["owner_a"], "", "")
+	if ownMembers.Code != http.StatusOK ||
+		!strings.Contains(ownMembers.Body.String(), world.ownerAID.String()) ||
+		!strings.Contains(ownMembers.Body.String(), world.memberAID.String()) {
+		t.Errorf("merchant A reading its own members: status %d body=%s", ownMembers.Code, ownMembers.Body)
+	}
+	if strings.Contains(ownMembers.Body.String(), world.ownerBID.String()) {
+		t.Errorf("merchant A members listing leaked merchant B owner: %s", ownMembers.Body)
+	}
 	own := world.do(http.MethodGet, strings.ReplaceAll(paymentshttp.RouteGetPaymentIntent.Pattern, idParam, intentA.ID), world.tokenA, "", "")
 	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), intentA.ID) {
 		t.Errorf("merchant A reading its own intent: status %d body=%s", own.Code, own.Body)
@@ -717,6 +938,133 @@ func (w *tenantWorld) probeAuditRead(t *testing.T, spec httproute.RouteSpec, int
 				spec.Key(), name, page)
 		}
 	}
+}
+
+// probeMembersRead calls GET /v1/members as merchant B's owner and verifies it
+// sees merchant B's owner and never any user id of merchant A.
+func (w *tenantWorld) probeMembersRead(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	rec := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", "")
+	if rec.Code != http.StatusOK {
+		t.Errorf("%s as merchant B owner: status %d body=%s, want 200", spec.Key(), rec.Code, rec.Body)
+		return
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, w.ownerBID.String()) {
+		t.Errorf("%s as merchant B owner does not include merchant B owner %s: %s", spec.Key(), w.ownerBID, body)
+	}
+	for name, leaked := range map[string]string{
+		"merchant A owner id":  w.ownerAID.String(),
+		"merchant A member id": w.memberAID.String(),
+		"merchant A id":        w.merchantA.String(),
+	} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("%s as merchant B owner leaked %s: %s", spec.Key(), name, body)
+		}
+	}
+}
+
+// probeForeignMember calls PATCH or DELETE /v1/members/{user_id} on merchant
+// A's member as merchant B's owner and expects the same 404 as for a missing
+// id.
+func (w *tenantWorld) probeForeignMember(t *testing.T, spec httproute.RouteSpec, body string) {
+	t.Helper()
+	foreign := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, userIDParam, w.memberAID.String()), w.userTokens["owner"], "", body)
+	absent := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, userIDParam, uuid.NewString()), w.userTokens["owner"], "", body)
+	if foreign.Code != http.StatusNotFound || problemTitle(t, foreign) != memberNotFoundCode {
+		t.Errorf("%s on merchant A's member as merchant B owner: status %d body=%s, want 404 %s",
+			spec.Key(), foreign.Code, foreign.Body, memberNotFoundCode)
+	}
+	if foreign.Code != absent.Code || foreign.Body.String() != absent.Body.String() {
+		t.Errorf("%s: the answer for merchant A's member differs from the answer for a missing member:\n%s\n%s",
+			spec.Key(), foreign.Body, absent.Body)
+	}
+}
+
+// probeForeignTransfer calls POST /v1/members/transfer-ownership targeting
+// merchant A's member as merchant B's owner and expects the same 404 as for a
+// missing id.
+func (w *tenantWorld) probeForeignTransfer(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	foreignBody := `{"target_user_id":"` + w.memberAID.String() + `"}`
+	absentBody := `{"target_user_id":"` + uuid.NewString() + `"}`
+	foreign := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", foreignBody)
+	absent := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", absentBody)
+	if foreign.Code != http.StatusNotFound || problemTitle(t, foreign) != memberNotFoundCode {
+		t.Errorf("%s targeting merchant A's member as merchant B owner: status %d body=%s, want 404 %s",
+			spec.Key(), foreign.Code, foreign.Body, memberNotFoundCode)
+	}
+	if foreign.Code != absent.Code || foreign.Body.String() != absent.Body.String() {
+		t.Errorf("%s: the answer for merchant A's member differs from the answer for a missing member:\n%s\n%s",
+			spec.Key(), foreign.Body, absent.Body)
+	}
+}
+
+// REG1 + REG2: member routes require members.manage, allow pending merchants,
+// enforce step-up on role change and ownership transfer, and answer 403
+// insufficient_scope when an admin attempts ownership transfer.
+func TestCrossTenant_MemberRoutesPermissions(t *testing.T) {
+	t.Parallel()
+
+	w := newTenantWorld(t)
+	cases := []struct {
+		name      string
+		method    string
+		path      string
+		body      string
+		token     string
+		wantCode  int
+		wantTitle string
+	}{
+		{"list owner", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.userTokens["owner"], http.StatusOK, ""},
+		{"list admin", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.userTokens["admin"], http.StatusOK, ""},
+		{"list pending owner", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.userTokens["pending_owner"], http.StatusOK, ""},
+		{"list developer denied", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.userTokens["developer"], http.StatusForbidden, insufficientScopeCode},
+		{"list secret key denied", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.tokenB, http.StatusForbidden, insufficientScopeCode},
+		{"list publishable key denied", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"list platform denied", http.MethodGet, identityhttp.RouteListMembers.Pattern, "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+		{"transfer stale step-up", http.MethodPost, identityhttp.RouteTransferOwnership.Pattern, `{"target_user_id":"` + uuid.NewString() + `"}`, w.userTokens["owner_stale"], http.StatusForbidden, "reauthentication_required"},
+		{"patch stale step-up", http.MethodPatch, strings.ReplaceAll(identityhttp.RouteChangeMemberRole.Pattern, userIDParam, uuid.NewString()), changeMemberRoleBody, w.userTokens["owner_stale"], http.StatusForbidden, "reauthentication_required"},
+		{"delete without step-up reaches lookup", http.MethodDelete, strings.ReplaceAll(identityhttp.RouteRemoveMember.Pattern, userIDParam, uuid.NewString()), "", w.userTokens["owner_stale"], http.StatusNotFound, memberNotFoundCode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := w.do(tc.method, tc.path, tc.token, "", tc.body)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantCode, rec.Body)
+			}
+			if tc.wantTitle != "" && problemTitle(t, rec) != tc.wantTitle {
+				t.Fatalf("problem title = %q, want %q; body=%s", problemTitle(t, rec), tc.wantTitle, rec.Body)
+			}
+		})
+	}
+
+	t.Run("transfer admin denied leaves memberships and audit unchanged", func(t *testing.T) {
+		t.Parallel()
+		wAdm := newTenantWorld(t)
+		beforeMembers := wAdm.members.snapshot()
+		wAdm.audit.mu.Lock()
+		beforeAudits := slices.Clone(wAdm.audit.events)
+		wAdm.audit.mu.Unlock()
+
+		rec := wAdm.do(http.MethodPost, identityhttp.RouteTransferOwnership.Pattern, wAdm.userTokens["admin"], "", `{"target_user_id":"`+uuid.NewString()+`"}`)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403; body=%s", rec.Code, rec.Body)
+		}
+		if got := problemTitle(t, rec); got != insufficientScopeCode {
+			t.Fatalf("problem title = %q, want %q; body=%s", got, insufficientScopeCode, rec.Body)
+		}
+		if afterMembers := wAdm.members.snapshot(); !maps.Equal(afterMembers, beforeMembers) {
+			t.Fatalf("memberships changed after denied transfer: got %+v, want %+v", afterMembers, beforeMembers)
+		}
+		wAdm.audit.mu.Lock()
+		afterAudits := slices.Clone(wAdm.audit.events)
+		wAdm.audit.mu.Unlock()
+		if !reflect.DeepEqual(afterAudits, beforeAudits) {
+			t.Fatalf("audit events changed after denied transfer: got %d, want %d", len(afterAudits), len(beforeAudits))
+		}
+	})
 }
 
 // REG1 + REG2: GET /v1/audit-events requires logs.read, stays open to pending

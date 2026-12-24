@@ -171,7 +171,28 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		)
 	}
 	auth := identityhttp.NewAuthenticator(apiKeys, accessTokens, clock)
-	listAuditEvents := identityapp.NewListAuditEventsUseCase(identitypg.NewAuditEventsRepo(pool))
+	auditEvents := identitypg.NewAuditEventsRepo(pool)
+	membershipTx := identitypg.NewMembershipTransactor(pool)
+	listMembers := identityapp.NewListMembersUseCase(memberships, users)
+	changeMemberRole := identityapp.NewChangeMemberRoleUseCase(identityapp.ChangeMemberRoleDeps{
+		Transactor: membershipTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
+	removeMember := identityapp.NewRemoveMemberUseCase(identityapp.RemoveMemberDeps{
+		Transactor: membershipTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
+	transferOwnership := identityapp.NewTransferOwnershipUseCase(identityapp.TransferOwnershipDeps{
+		Transactor: membershipTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
+	listAuditEvents := identityapp.NewListAuditEventsUseCase(auditEvents)
 	return identityhttp.Deps{
 		RequireAccess:        auth.RequireAccess,
 		JWKS:                 jwksPublisher(keySet),
@@ -184,6 +205,10 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		ConfirmPasswordReset: confirmPasswordReset,
 		ChangePassword:       changePassword,
 		Reauthenticate:       reauthenticate,
+		ListMembers:          listMembers,
+		ChangeMemberRole:     changeMemberRole,
+		RemoveMember:         removeMember,
+		TransferOwnership:    transferOwnership,
 		ListAuditEvents:      listAuditEvents,
 		Clock:                clock,
 	}, nil
