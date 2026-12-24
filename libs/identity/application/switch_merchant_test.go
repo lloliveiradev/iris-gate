@@ -1,6 +1,7 @@
 package application_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -286,4 +287,44 @@ func TestSwitchMerchant_IssuerFailureRollsBack(t *testing.T) {
 		t.Error("refresh tokens changed after a failed switch")
 	}
 	rig.requireFamilyIntact(rig.session)
+}
+
+const (
+	redactionSwitchAccessToken  = "redaction-switch-access-token-secret"
+	redactionSwitchRefreshToken = "redaction-switch-refresh-token-secret"
+	redactionSwitchSessionID    = "11111111-2222-3333-4444-555555555555"
+)
+
+func TestSwitchMerchantOutput_FormattingAndLoggingLeaveTheTokensOut(t *testing.T) {
+	t.Parallel()
+	out := application.SwitchMerchantOutput{
+		AccessToken:      redactionSwitchAccessToken,
+		ExpiresIn:        15 * time.Minute,
+		AuthTime:         sessionNow,
+		MerchantID:       fakeOtherMerchantID,
+		Role:             domain.RoleDeveloper,
+		RefreshToken:     redactionSwitchRefreshToken,
+		RefreshExpiresAt: sessionNow.Add(time.Hour),
+		SessionID:        redactionSwitchSessionID,
+	}
+	var logs bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("switch", slog.Any("output", out), slog.Any("output_ptr", &out))
+
+	for name, text := range map[string]string{
+		"value String": out.String(),
+		"value %v":     fmt.Sprintf("%v", out),
+		"value %+v":    fmt.Sprintf("%+v", out),
+		"value %#v":    fmt.Sprintf("%#v", out),
+		"pointer %v":   fmt.Sprintf("%v", &out),
+		"pointer %+v":  fmt.Sprintf("%+v", &out),
+		"pointer %#v":  fmt.Sprintf("%#v", &out),
+		"log":          logs.String(),
+	} {
+		if strings.Contains(text, redactionSwitchAccessToken) || strings.Contains(text, redactionSwitchRefreshToken) {
+			t.Fatalf("%s leaks a token: %s", name, text)
+		}
+		if !strings.Contains(text, redactionSwitchSessionID) {
+			t.Fatalf("%s lost the session id: %s", name, text)
+		}
+	}
 }
