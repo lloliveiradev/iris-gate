@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ import (
 	identityapp "github.com/iris-gate/iris-gate/libs/identity/application"
 	identitydomain "github.com/iris-gate/iris-gate/libs/identity/domain"
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/mailer"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/tokens"
 	paymentsapp "github.com/iris-gate/iris-gate/libs/payments/application"
 	paymentsdomain "github.com/iris-gate/iris-gate/libs/payments/domain"
@@ -50,6 +53,12 @@ const (
 	wrongAudienceCode     = "wrong_audience"
 	auditActionMerchant   = "api_key.created"
 	auditActionPlatform   = "staff.granted"
+	inviteEmailA          = "invite.a@example.test"
+	inviteEmailB          = "invite.b@example.test"
+	inviteEmailCross      = "invite.cross@example.test"
+	inviteTokenFixture    = "fixture-cross-tenant-invite-token"
+	inviteAcceptURLBase   = "https://app.example.test/en/invitations"
+	inviteNotFoundCode    = "not_found"
 	crossTenantHelpMsg    = "tenant-scoped route %s has no cross-tenant case; add it to crossTenantProbes"
 )
 
@@ -85,6 +94,16 @@ const (
 	// merchant A's member as merchant B's owner and expects the same 404 as
 	// for a missing id.
 	probeForeignTransfer
+	// probeInvitationsRead calls GET /v1/invitations as merchant B's owner and
+	// expects merchant B's invitation without merchant A's.
+	probeInvitationsRead
+	// probeCreateInvitation calls POST /v1/invitations as merchant B's owner
+	// and expects the new invitation to belong to merchant B.
+	probeCreateInvitation
+	// probeForeignInvitationRevoke calls POST /v1/invitations/{id}/revoke on
+	// merchant A's invitation as merchant B's owner and expects the same 404
+	// as for a missing id.
+	probeForeignInvitationRevoke
 	// probeCreate creates a resource with merchant A's idempotency key and
 	// expects it to belong to merchant B.
 	probeCreate
@@ -99,6 +118,9 @@ var crossTenantProbes = map[string]crossTenantProbe{
 	identityhttp.RouteChangeMemberRole.Key():       probeForeignMemberPatch,
 	identityhttp.RouteRemoveMember.Key():           probeForeignMemberDelete,
 	identityhttp.RouteTransferOwnership.Key():      probeForeignTransfer,
+	identityhttp.RouteListInvitations.Key():        probeInvitationsRead,
+	identityhttp.RouteCreateInvitation.Key():       probeCreateInvitation,
+	identityhttp.RouteRevokeInvitation.Key():       probeForeignInvitationRevoke,
 	identityhttp.RouteListAuditEvents.Key():        probeAuditRead,
 	paymentshttp.RouteListPaymentIntents.Key():     probeTenantRead,
 	paymentshttp.RouteCreatePaymentIntent.Key():    probeCreate,
@@ -162,6 +184,15 @@ func (r stubUserRepo) GetByID(_ context.Context, id uuid.UUID) (identitydomain.U
 		return identitydomain.User{}, identitydomain.ErrUserNotFound
 	}
 	return u, nil
+}
+
+func (r stubUserRepo) GetByEmail(_ context.Context, email string) (identitydomain.User, error) {
+	for _, u := range r.byID {
+		if strings.EqualFold(u.Email, email) {
+			return u, nil
+		}
+	}
+	return identitydomain.User{}, identitydomain.ErrUserNotFound
 }
 
 type stubMembershipKey struct{ merchantID, userID uuid.UUID }
@@ -333,6 +364,93 @@ func (r stubStaffRepo) GetByUserID(_ context.Context, userID uuid.UUID) (identit
 	return s, nil
 }
 
+// memInvitations is an in-memory invitation store mirroring InvitationsRepo
+// and InvitationTransactor.
+type memInvitations struct {
+	mu      sync.Mutex
+	byID    map[uuid.UUID]identitydomain.Invitation
+	users   stubUserRepo
+	members *memMemberships
+}
+
+func (r *memInvitations) ListByMerchant(_ context.Context, merchantID uuid.UUID) ([]identitydomain.Invitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []identitydomain.Invitation
+	for _, inv := range r.byID {
+		if inv.MerchantID == merchantID {
+			out = append(out, inv)
+		}
+	}
+	slices.SortFunc(out, func(a, b identitydomain.Invitation) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return bytes.Compare(b.ID[:], a.ID[:])
+	})
+	return out, nil
+}
+
+func (r *memInvitations) InInvitationTx(ctx context.Context, fn func(context.Context, identityapp.InvitationTx) error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	snap := maps.Clone(r.byID)
+	tx := &memInvitationTx{r: r}
+	if err := fn(ctx, identityapp.InvitationTx{
+		Writer:      tx,
+		Pending:     tx,
+		Revoker:     tx,
+		Users:       r.users,
+		Memberships: r.members,
+		Raw:         nil,
+	}); err != nil {
+		r.byID = snap
+		return err
+	}
+	return nil
+}
+
+func (r *memInvitations) snapshot() map[uuid.UUID]identitydomain.Invitation {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.byID)
+}
+
+type memInvitationTx struct{ r *memInvitations }
+
+func (t *memInvitationTx) Create(_ context.Context, inv identitydomain.Invitation) error {
+	t.r.byID[inv.ID] = inv
+	return nil
+}
+
+func (t *memInvitationTx) HasPendingInvitation(_ context.Context, merchantID uuid.UUID, email string, now time.Time) (bool, error) {
+	for _, inv := range t.r.byID {
+		if inv.MerchantID == merchantID && strings.EqualFold(inv.Email, email) && inv.Pending(now) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (t *memInvitationTx) RevokeByMerchant(_ context.Context, merchantID, id uuid.UUID, now time.Time) (identitydomain.Invitation, error) {
+	inv, ok := t.r.byID[id]
+	if !ok || inv.MerchantID != merchantID {
+		return identitydomain.Invitation{}, identitydomain.ErrInvitationNotFound
+	}
+	if err := inv.Revoke(now); err != nil {
+		return identitydomain.Invitation{}, err
+	}
+	t.r.byID[id] = inv
+	return inv, nil
+}
+
+type staticInviteTokenGen struct{}
+
+func (staticInviteTokenGen) NewOpaqueToken() (string, error) { return inviteTokenFixture, nil }
+
 // memAuditEvents is an in-memory AuditLog that mirrors AuditEventsRepo.ListByMerchant.
 type memAuditEvents struct {
 	mu     sync.Mutex
@@ -500,6 +618,7 @@ type tenantWorld struct {
 	intents       *memIntents
 	audit         *memAuditEvents
 	members       *memMemberships
+	invitations   *memInvitations
 	acquirer      *countingAcquirer
 	merchantA     uuid.UUID
 	merchantB     uuid.UUID
@@ -507,6 +626,8 @@ type tenantWorld struct {
 	ownerAID      uuid.UUID
 	memberAID     uuid.UUID
 	ownerBID      uuid.UUID
+	invA          identitydomain.Invitation
+	invB          identitydomain.Invitation
 	tokenA        string
 	tokenB        string
 	pubTokenB     string
@@ -577,6 +698,20 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	users := stubUserRepo{byID: map[uuid.UUID]identitydomain.User{}}
 	members := &memMemberships{byKey: map[stubMembershipKey]identitydomain.Membership{}, users: users}
 	w.members = members
+	invitations := &memInvitations{byID: map[uuid.UUID]identitydomain.Invitation{}, users: users, members: members}
+	w.invitations = invitations
+	w.invA = identitydomain.Invitation{
+		ID: uuid.New(), MerchantID: w.merchantA, Email: inviteEmailA, Role: identitydomain.RoleViewer,
+		TokenHash: identityapp.HashInvitationToken(inviteTokenFixture + "-a"), InvitedByActor: "user:" + uuid.NewString(),
+		CreatedAt: now, ExpiresAt: now.Add(identitydomain.InvitationTTL),
+	}
+	w.invB = identitydomain.Invitation{
+		ID: uuid.New(), MerchantID: w.merchantB, Email: inviteEmailB, Role: identitydomain.RoleViewer,
+		TokenHash: identityapp.HashInvitationToken(inviteTokenFixture + "-b"), InvitedByActor: "user:" + uuid.NewString(),
+		CreatedAt: now, ExpiresAt: now.Add(identitydomain.InvitationTTL),
+	}
+	invitations.byID[w.invA.ID] = w.invA
+	invitations.byID[w.invB.ID] = w.invB
 	staff := stubStaffRepo{byUser: map[uuid.UUID]identitydomain.PlatformStaff{}}
 	verifier := stubTokenVerifier{
 		identitydomain.AudienceDashboard: {},
@@ -633,6 +768,20 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	)
 	paymentsClock, paymentsIDs := paymentsapp.SystemClock{}, paymentsapp.UUIDGen{}
 	ids := identityapp.UUIDGen{}
+	createInvitation, err := identityapp.NewInviteMemberUseCase(identityapp.InviteMemberDeps{
+		Transactor:    invitations,
+		Audit:         w.audit,
+		Mail:          identityapp.NewFakeMailer(),
+		Tokens:        staticInviteTokenGen{},
+		IDs:           ids,
+		Clock:         clock,
+		Render:        mailer.InvitationMessage,
+		AcceptURLBase: inviteAcceptURLBase,
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewInviteMemberUseCase: %v", err)
+	}
 	w.router = mustRouter(t, httpapi.Mounters{
 		// The JWKS, credential, login, refresh, logout, re-authentication and
 		// switch-merchant routes are not tenant-scoped; they are wired only
@@ -659,6 +808,11 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 			}),
 			TransferOwnership: identityapp.NewTransferOwnershipUseCase(identityapp.TransferOwnershipDeps{
 				Transactor: members, Audit: w.audit, IDs: ids, Clock: clock,
+			}),
+			ListInvitations:  identityapp.NewListInvitationsUseCase(invitations, clock),
+			CreateInvitation: createInvitation,
+			RevokeInvitation: identityapp.NewRevokeInvitationUseCase(identityapp.RevokeInvitationDeps{
+				Transactor: invitations, Audit: w.audit, IDs: ids, Clock: clock,
 			}),
 			ListAuditEvents: identityapp.NewListAuditEventsUseCase(w.audit),
 		},
@@ -736,8 +890,10 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 	}
 	before, writesBefore := world.intents.snapshot()
 	membersBefore := world.members.snapshot()
+	invitationsBefore := world.invitations.snapshot()
 	auditBefore := len(world.audit.events)
 	createdByB := 0
+	invCreatedByB := 0
 
 	probed := map[string]bool{}
 	for _, spec := range mustRegistry(t).Specs() {
@@ -770,6 +926,13 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 			world.probeForeignMember(t, spec, "")
 		case probeForeignTransfer:
 			world.probeForeignTransfer(t, spec)
+		case probeInvitationsRead:
+			world.probeInvitationsRead(t, spec)
+		case probeCreateInvitation:
+			world.probeCreateInvitation(t, spec)
+			invCreatedByB++
+		case probeForeignInvitationRevoke:
+			world.probeForeignInvitationRevoke(t, spec)
 		case probeCreate:
 			world.probeCreate(t, spec, intentA)
 			createdByB++
@@ -798,16 +961,31 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 	if !reflect.DeepEqual(world.members.snapshot(), membersBefore) {
 		t.Errorf("cross-tenant probes modified memberships")
 	}
-	if len(world.audit.events) != auditBefore {
-		t.Errorf("cross-tenant probes appended %d audit events, want 0", len(world.audit.events)-auditBefore)
+	invAfter := world.invitations.snapshot()
+	if !reflect.DeepEqual(invAfter[world.invA.ID], invitationsBefore[world.invA.ID]) {
+		t.Errorf("merchant A's invitation changed: %+v", invAfter[world.invA.ID])
+	}
+	if len(invAfter) != len(invitationsBefore)+invCreatedByB {
+		t.Errorf("merchant B's calls created %d invitations, want %d",
+			len(invAfter)-len(invitationsBefore), invCreatedByB)
+	}
+	if len(world.audit.events) != auditBefore+invCreatedByB {
+		t.Errorf("cross-tenant probes appended %d audit events, want %d", len(world.audit.events)-auditBefore, invCreatedByB)
 	}
 	if world.acquirer.calls != 0 {
 		t.Errorf("the acquirer was called %d times on behalf of the wrong merchant", world.acquirer.calls)
 	}
 
 	// The probes above are meaningful: merchant A reaches its own intent, its
-	// own members and its own audit events, without seeing merchant B or
-	// platform rows.
+	// own members, its own invitations and its own audit events, without seeing
+	// merchant B or platform rows.
+	ownInvitations := world.do(http.MethodGet, identityhttp.RouteListInvitations.Pattern, world.userTokens["owner_a"], "", "")
+	if ownInvitations.Code != http.StatusOK || !strings.Contains(ownInvitations.Body.String(), world.invA.ID.String()) {
+		t.Errorf("merchant A reading its own invitations: status %d body=%s", ownInvitations.Code, ownInvitations.Body)
+	}
+	if strings.Contains(ownInvitations.Body.String(), world.invB.ID.String()) || strings.Contains(ownInvitations.Body.String(), inviteEmailB) {
+		t.Errorf("merchant A invitations listing leaked merchant B data: %s", ownInvitations.Body)
+	}
 	ownMembers := world.do(http.MethodGet, identityhttp.RouteListMembers.Pattern, world.userTokens["owner_a"], "", "")
 	if ownMembers.Code != http.StatusOK ||
 		!strings.Contains(ownMembers.Body.String(), world.ownerAID.String()) ||
@@ -1066,6 +1244,123 @@ func TestCrossTenant_MemberRoutesPermissions(t *testing.T) {
 			t.Fatalf("audit events changed after denied transfer: got %d, want %d", len(afterAudits), len(beforeAudits))
 		}
 	})
+}
+
+// probeInvitationsRead calls GET /v1/invitations as merchant B's owner and
+// verifies it sees merchant B's invitation and never merchant A's.
+func (w *tenantWorld) probeInvitationsRead(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	rec := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", "")
+	if rec.Code != http.StatusOK {
+		t.Errorf("%s as merchant B owner: status %d body=%s, want 200", spec.Key(), rec.Code, rec.Body)
+		return
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, w.invB.ID.String()) {
+		t.Errorf("%s as merchant B owner does not include merchant B invitation %s: %s", spec.Key(), w.invB.ID, body)
+	}
+	for name, leaked := range map[string]string{
+		"merchant A invitation id":    w.invA.ID.String(),
+		"merchant A invitation email": inviteEmailA,
+		"merchant A id":               w.merchantA.String(),
+	} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("%s as merchant B owner leaked %s: %s", spec.Key(), name, body)
+		}
+	}
+}
+
+// probeCreateInvitation calls POST /v1/invitations as merchant B's owner using
+// the same email pending on merchant A, verifying tenant isolation and that
+// the created row belongs to merchant B.
+func (w *tenantWorld) probeCreateInvitation(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	body := `{"email":"` + inviteEmailA + `","role":"viewer"}`
+	rec := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", body)
+	if rec.Code != http.StatusCreated {
+		t.Errorf("%s as merchant B owner: status %d body=%s, want 201", spec.Key(), rec.Code, rec.Body)
+		return
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode invitation: %v body=%s", err, rec.Body)
+	}
+	createdID, err := uuid.Parse(out.ID)
+	if err != nil {
+		t.Fatalf("parse invitation id: %v body=%s", err, rec.Body)
+	}
+	stored, ok := w.invitations.snapshot()[createdID]
+	if !ok || stored.MerchantID != w.merchantB || createdID == w.invA.ID {
+		t.Errorf("%s as merchant B owner stored invitation %s under merchant %s, want merchant B",
+			spec.Key(), createdID, stored.MerchantID)
+	}
+}
+
+// probeForeignInvitationRevoke calls POST /v1/invitations/{id}/revoke on
+// merchant A's invitation as merchant B's owner and expects the same 404 as
+// for a missing id.
+func (w *tenantWorld) probeForeignInvitationRevoke(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	foreign := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, w.invA.ID.String()), w.userTokens["owner"], "", "")
+	absent := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, uuid.NewString()), w.userTokens["owner"], "", "")
+	if foreign.Code != http.StatusNotFound || problemTitle(t, foreign) != inviteNotFoundCode {
+		t.Errorf("%s on merchant A's invitation as merchant B owner: status %d body=%s, want 404 %s",
+			spec.Key(), foreign.Code, foreign.Body, inviteNotFoundCode)
+	}
+	if foreign.Code != absent.Code || foreign.Body.String() != absent.Body.String() {
+		t.Errorf("%s: the answer for merchant A's invitation differs from the answer for a missing invitation:\n%s\n%s",
+			spec.Key(), foreign.Body, absent.Body)
+	}
+}
+
+// REG1 + REG2: invitation routes require members.manage, allow pending
+// merchants, do not require step-up, and deny API keys and platform tokens.
+func TestCrossTenant_InvitationRoutesPermissions(t *testing.T) {
+	t.Parallel()
+
+	w := newTenantWorld(t)
+	cases := []struct {
+		name      string
+		method    string
+		path      string
+		body      string
+		token     string
+		wantCode  int
+		wantTitle string
+	}{
+		{"list owner", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.userTokens["owner"], http.StatusOK, ""},
+		{"list admin", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.userTokens["admin"], http.StatusOK, ""},
+		{"list pending owner", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.userTokens["pending_owner"], http.StatusOK, ""},
+		{"list owner stale auth_time allowed", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.userTokens["owner_stale"], http.StatusOK, ""},
+		{"list developer denied", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.userTokens["developer"], http.StatusForbidden, insufficientScopeCode},
+		{"list secret key denied", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.tokenB, http.StatusForbidden, insufficientScopeCode},
+		{"list publishable key denied", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"list platform denied", http.MethodGet, identityhttp.RouteListInvitations.Pattern, "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+		{"create owner stale auth_time allowed", http.MethodPost, identityhttp.RouteCreateInvitation.Pattern, `{"email":"` + inviteEmailCross + `","role":"viewer"}`, w.userTokens["owner_stale"], http.StatusCreated, ""},
+		{"create developer denied", http.MethodPost, identityhttp.RouteCreateInvitation.Pattern, `{"email":"` + inviteEmailCross + `","role":"viewer"}`, w.userTokens["developer"], http.StatusForbidden, insufficientScopeCode},
+		{"create secret key denied", http.MethodPost, identityhttp.RouteCreateInvitation.Pattern, `{"email":"` + inviteEmailCross + `","role":"viewer"}`, w.tokenB, http.StatusForbidden, insufficientScopeCode},
+		{"create publishable key denied", http.MethodPost, identityhttp.RouteCreateInvitation.Pattern, `{"email":"` + inviteEmailCross + `","role":"viewer"}`, w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"create platform denied", http.MethodPost, identityhttp.RouteCreateInvitation.Pattern, `{"email":"` + inviteEmailCross + `","role":"viewer"}`, w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+		{"revoke owner stale auth_time reaches lookup", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.userTokens["owner_stale"], http.StatusNotFound, inviteNotFoundCode},
+		{"revoke developer denied", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.userTokens["developer"], http.StatusForbidden, insufficientScopeCode},
+		{"revoke secret key denied", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.tokenB, http.StatusForbidden, insufficientScopeCode},
+		{"revoke publishable key denied", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"revoke platform denied", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := w.do(tc.method, tc.path, tc.token, "", tc.body)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantCode, rec.Body)
+			}
+			if tc.wantTitle != "" && problemTitle(t, rec) != tc.wantTitle {
+				t.Fatalf("problem title = %q, want %q; body=%s", problemTitle(t, rec), tc.wantTitle, rec.Body)
+			}
+		})
+	}
 }
 
 // REG1 + REG2: GET /v1/audit-events requires logs.read, stays open to pending

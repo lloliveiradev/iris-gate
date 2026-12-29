@@ -19,10 +19,11 @@ import (
 )
 
 // Default locale-prefixed dashboard paths appended to cfg.PublicWebURL for
-// outbound verification and password-reset emails.
+// outbound verification, password-reset and invitation emails.
 const (
 	verifyEmailLinkPath   = "/en/verify-email"
 	passwordResetLinkPath = "/en/password-reset"
+	invitationLinkPath    = "/en/invitations"
 )
 
 // newIdentityDeps wires the access middleware every protected route runs
@@ -200,6 +201,29 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		IDs:        ids,
 		Clock:      clock,
 	})
+	invitationTx := identitypg.NewInvitationTransactor(pool)
+	invitationsRepo := identitypg.NewInvitationsRepo(pool)
+	createInvitation, err := identityapp.NewInviteMemberUseCase(identityapp.InviteMemberDeps{
+		Transactor:    invitationTx,
+		Audit:         auditEvents,
+		Mail:          smtpMailer,
+		Tokens:        opaqueTokens,
+		IDs:           ids,
+		Clock:         clock,
+		Render:        mailer.InvitationMessage,
+		AcceptURLBase: invitationMailURLBase(cfg.PublicWebURL),
+		Logger:        slog.Default(),
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("create invitation use case: %w", err)
+	}
+	listInvitations := identityapp.NewListInvitationsUseCase(invitationsRepo, clock)
+	revokeInvitation := identityapp.NewRevokeInvitationUseCase(identityapp.RevokeInvitationDeps{
+		Transactor: invitationTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
 	listAuditEvents := identityapp.NewListAuditEventsUseCase(auditEvents)
 	return identityhttp.Deps{
 		RequireAccess:        auth.RequireAccess,
@@ -218,20 +242,39 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		ChangeMemberRole:     changeMemberRole,
 		RemoveMember:         removeMember,
 		TransferOwnership:    transferOwnership,
+		ListInvitations:      listInvitations,
+		CreateInvitation:     createInvitation,
+		RevokeInvitation:     revokeInvitation,
 		ListAuditEvents:      listAuditEvents,
 		Clock:                clock,
 	}, nil
 }
 
+// normalizePublicWebOrigin trims whitespace and trailing slashes from the
+// configured public web origin. An empty origin stays empty so the use case
+// constructors fail closed instead of fabricating a link.
+func normalizePublicWebOrigin(publicWebURL string) string {
+	return strings.TrimRight(strings.TrimSpace(publicWebURL), "/")
+}
+
 // credentialMailURLs builds the verification and password-reset URL bases from
-// the configured public web origin. An empty origin stays empty so the use
-// case constructors fail closed instead of fabricating a link.
+// the configured public web origin.
 func credentialMailURLs(publicWebURL string) (verifyBase, resetBase string) {
-	base := strings.TrimRight(strings.TrimSpace(publicWebURL), "/")
+	base := normalizePublicWebOrigin(publicWebURL)
 	if base == "" {
 		return "", ""
 	}
 	return base + verifyEmailLinkPath, base + passwordResetLinkPath
+}
+
+// invitationMailURLBase builds the invitation acceptance URL base from the
+// configured public web origin.
+func invitationMailURLBase(publicWebURL string) string {
+	base := normalizePublicWebOrigin(publicWebURL)
+	if base == "" {
+		return ""
+	}
+	return base + invitationLinkPath
 }
 
 // loadKeySet parses the signing keys, or returns nil when neither

@@ -122,6 +122,13 @@ func TestCredentialMailURLs(t *testing.T) {
 	if emptyVerify != "" || emptyReset != "" {
 		t.Errorf("empty origin returned (%q, %q), want empty", emptyVerify, emptyReset)
 	}
+
+	if got := invitationMailURLBase(credentialTestPublicWebURL + "/"); got != credentialTestPublicWebURL+invitationLinkPath {
+		t.Errorf("invitation base = %q, want %q", got, credentialTestPublicWebURL+invitationLinkPath)
+	}
+	if got := invitationMailURLBase("   "); got != "" {
+		t.Errorf("empty origin returned %q, want empty", got)
+	}
 }
 
 func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
@@ -132,7 +139,8 @@ func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
 		t.Fatalf("newIdentityDeps: %v", err)
 	}
 	if deps.SignUp == nil || deps.VerifyEmail == nil || deps.RequestPasswordReset == nil ||
-		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil || deps.SwitchMerchant == nil {
+		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil || deps.SwitchMerchant == nil ||
+		deps.ListInvitations == nil || deps.CreateInvitation == nil || deps.RevokeInvitation == nil {
 		t.Fatalf("identity use cases not all wired: %+v", deps)
 	}
 }

@@ -48,6 +48,9 @@ func Routes() []httproute.RouteSpec {
 		RouteChangeMemberRole,
 		RouteRemoveMember,
 		RouteTransferOwnership,
+		RouteListInvitations,
+		RouteCreateInvitation,
+		RouteRevokeInvitation,
 		RouteListAuditEvents,
 	}
 }
@@ -99,6 +102,15 @@ type Deps struct {
 	// TransferOwnership serves POST /v1/members/transfer-ownership. Without it
 	// the route is not mounted.
 	TransferOwnership *application.TransferOwnershipUseCase
+	// ListInvitations serves GET /v1/invitations. Without it the route is not
+	// mounted.
+	ListInvitations *application.ListInvitationsUseCase
+	// CreateInvitation serves POST /v1/invitations. Without it the route is
+	// not mounted.
+	CreateInvitation *application.InviteMemberUseCase
+	// RevokeInvitation serves POST /v1/invitations/{id}/revoke. Without it the
+	// route is not mounted.
+	RevokeInvitation *application.RevokeInvitationUseCase
 	// ListAuditEvents serves GET /v1/audit-events. Without it the route is not
 	// mounted.
 	ListAuditEvents *application.ListAuditEventsUseCase
@@ -176,6 +188,18 @@ func Mount(r chi.Router, d Deps) {
 	if d.TransferOwnership != nil {
 		r.With(d.RequireAccess(RouteTransferOwnership)).
 			Method(RouteTransferOwnership.Method, RouteTransferOwnership.Pattern, handleTransferOwnership(d.TransferOwnership))
+	}
+	if d.ListInvitations != nil {
+		r.With(d.RequireAccess(RouteListInvitations)).
+			Method(RouteListInvitations.Method, RouteListInvitations.Pattern, handleListInvitations(d.ListInvitations))
+	}
+	if d.CreateInvitation != nil {
+		r.With(d.RequireAccess(RouteCreateInvitation)).
+			Method(RouteCreateInvitation.Method, RouteCreateInvitation.Pattern, handleCreateInvitation(d.CreateInvitation))
+	}
+	if d.RevokeInvitation != nil {
+		r.With(d.RequireAccess(RouteRevokeInvitation)).
+			Method(RouteRevokeInvitation.Method, RouteRevokeInvitation.Pattern, handleRevokeInvitation(d.RevokeInvitation))
 	}
 	if d.ListAuditEvents != nil {
 		r.With(d.RequireAccess(RouteListAuditEvents)).

@@ -62,6 +62,9 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 			ChangeMemberRole:     &identityapp.ChangeMemberRoleUseCase{},
 			RemoveMember:         &identityapp.RemoveMemberUseCase{},
 			TransferOwnership:    &identityapp.TransferOwnershipUseCase{},
+			ListInvitations:      &identityapp.ListInvitationsUseCase{},
+			CreateInvitation:     &identityapp.InviteMemberUseCase{},
+			RevokeInvitation:     &identityapp.RevokeInvitationUseCase{},
 			ListAuditEvents:      &identityapp.ListAuditEventsUseCase{},
 		},
 		Payments: paymentshttp.Deps{
@@ -247,6 +250,9 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				"PATCH /v1/members/{user_id}",
 				"DELETE /v1/members/{user_id}",
 				"POST /v1/members/transfer-ownership",
+				"GET /v1/invitations",
+				"POST /v1/invitations",
+				"POST /v1/invitations/{id}/revoke",
 				"GET /v1/audit-events",
 			},
 		},
@@ -369,6 +375,30 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/members/transfer-ownership"},
+		},
+		"list invitations not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ListInvitations = nil
+				return m
+			}(),
+			missing: []string{"GET /v1/invitations"},
+		},
+		"create invitation not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.CreateInvitation = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/invitations"},
+		},
+		"revoke invitation not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.RevokeInvitation = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/invitations/{id}/revoke"},
 		},
 		"list audit events not wired": {
 			mounters: func() httpapi.Mounters {
