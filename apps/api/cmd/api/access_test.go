@@ -156,7 +156,7 @@ func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newIdentityDeps: %v", err)
 	}
-	if deps.SignUp == nil || deps.VerifyEmail == nil || deps.RequestPasswordReset == nil ||
+	if deps.SignUp == nil || deps.VerifyEmail == nil || deps.ResendVerification == nil || deps.RequestPasswordReset == nil ||
 		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil || deps.SwitchMerchant == nil ||
 		deps.ListInvitations == nil || deps.CreateInvitation == nil || deps.RevokeInvitation == nil ||
 		deps.AcceptInvitation == nil || deps.InvitationSessions == nil ||
@@ -202,6 +202,7 @@ func TestNewIdentityDeps_RL2_SpoofedForwardedForDoesNotBypassTheLimit(t *testing
 
 	for path, limit := range map[string]int{
 		identityhttp.RouteSignUp.Pattern:                              rateLimitTestSignUpPerMinute,
+		identityhttp.RouteResendVerification.Pattern:                  5,
 		identityhttp.RouteLogin.Pattern:                               rateLimitTestLoginPerMinute,
 		identityhttp.RouteRequestPasswordReset.Pattern:                5,
 		identityhttp.RouteConfirmPasswordReset.Pattern:                10,

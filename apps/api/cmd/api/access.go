@@ -139,6 +139,21 @@ func newIdentityDeps(cfg config.Config, pool, platformPool *pgxpool.Pool) (ident
 	if err != nil {
 		return identityhttp.Deps{}, fmt.Errorf("verify email use case: %w", err)
 	}
+	resendVerification, err := identityapp.NewResendVerificationUseCase(identityapp.ResendVerificationDeps{
+		Users:         users,
+		Tx:            identitypg.NewEmailVerificationTransactor(pool),
+		Hasher:        hasher,
+		Mail:          smtpMailer,
+		Tokens:        opaqueTokens,
+		IDs:           ids,
+		Clock:         clock,
+		Render:        mailer.VerificationMessage,
+		VerifyURLBase: verifyURLBase,
+		Logger:        slog.Default(),
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("resend verification use case: %w", err)
+	}
 	requestPasswordReset, err := identityapp.NewRequestPasswordResetUseCase(identityapp.RequestPasswordResetDeps{
 		Users:        users,
 		Tx:           passwordResetTx,
@@ -320,6 +335,7 @@ func newIdentityDeps(cfg config.Config, pool, platformPool *pgxpool.Pool) (ident
 		JWKS:                   jwksPublisher(keySet),
 		SignUp:                 signUp,
 		VerifyEmail:            verifyEmail,
+		ResendVerification:     resendVerification,
 		Login:                  login,
 		RefreshSession:         refreshSession,
 		Logout:                 logout,

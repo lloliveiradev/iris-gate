@@ -34,14 +34,21 @@ func NewCredentialTransactor(db credentialBeginner) *CredentialTransactor {
 // rather than failing the transaction with a serialization error (40001). The
 // stores and Tx are that same transaction.
 //
-// Lock order inside fn, which callers keep so credential and password-reset
-// transactions cannot deadlock:
-//  1. the user's password-reset advisory lock (LockPasswordTokensByHash before
-//     Claim in ConfirmPasswordResetUseCase, or RetireUnusedPasswordTokens in
-//     ChangePasswordUseCase; VerifyEmailUseCase touches only email_verification
-//     tokens and skips this lock),
-//  2. user_tokens row locks (Claim, RetireUnusedPasswordTokens),
-//  3. the users row (SavePassword, ReplacePassword or MarkEmailVerified),
+// Lock order inside fn, which callers keep so credential, password-reset and
+// email-verification transactions cannot deadlock:
+//  1. the user's token advisory lock: passwordResetLockNamespace for password
+//     tokens (LockPasswordTokensByHash before Claim in
+//     ConfirmPasswordResetUseCase, or RetireUnusedPasswordTokens in
+//     ChangePasswordUseCase), or emailVerificationLockNamespace for email
+//     verification tokens (RetireUnusedEmailVerifications in
+//     ResendVerificationUseCase). VerifyEmailUseCase touches only
+//     email_verification tokens and skips both advisory locks; any future
+//     change that makes it take emailVerificationLockNamespace must do so
+//     before Claim so it cannot deadlock with RetireUnusedEmailVerifications,
+//  2. user_tokens row locks (Claim, RetireUnusedPasswordTokens,
+//     RetireUnusedEmailVerifications),
+//  3. the users row (SavePassword, ReplacePassword, MarkEmailVerified, or
+//     GetByIDForShare in ResendVerificationUseCase),
 //  4. the refresh-token session locks (RevokeAllByUser takes the user lock
 //     exclusively; RevokeFamily takes it shared and then the family lock).
 func (c *CredentialTransactor) InCredentialTx(

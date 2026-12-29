@@ -22,6 +22,7 @@ import (
 const (
 	signupScopeReason               = "creates a new user and pending merchant before a session or tenant context exists"
 	verifyEmailScopeReason          = "verifies an email address from a single-use token before a session or tenant context exists"
+	resendVerificationScopeReason   = "requests a new email verification link before a session or tenant context exists"
 	passwordResetScopeReason        = "requests a password reset email before a session or tenant context exists"
 	passwordResetConfirmScopeReason = "sets a new password from a single-use reset or setup token before a session or tenant context exists"
 )
@@ -43,6 +44,16 @@ var RouteVerifyEmail = httproute.RouteSpec{
 	Pattern:     "/v1/auth/verify-email",
 	TenantScope: httproute.ScopePublic,
 	ScopeReason: verifyEmailScopeReason,
+	Access:      httproute.Public(),
+}
+
+// RouteResendVerification declares POST /v1/auth/resend-verification: public
+// request for a new email-verification link that always answers 202.
+var RouteResendVerification = httproute.RouteSpec{
+	Method:      http.MethodPost,
+	Pattern:     "/v1/auth/resend-verification",
+	TenantScope: httproute.ScopePublic,
+	ScopeReason: resendVerificationScopeReason,
 	Access:      httproute.Public(),
 }
 
@@ -91,7 +102,7 @@ const (
 	detailDocumentAlreadyExists           = "a merchant with this document already exists"
 	detailInvalidVerifyEmailBody          = "the body must be a JSON object with a token between 16 and 256 characters"
 	detailTokenInvalid                    = "the token is invalid, expired, or has already been used"
-	detailInvalidPasswordResetBody        = "the body must be a JSON object with a valid email"
+	detailInvalidEmailBody                = "the body must be a JSON object with a valid email"
 	detailInvalidPasswordResetConfirmBody = "the body must be a JSON object with a token between 16 and 256 characters and a new_password between 12 and 128 characters"
 	detailInvalidPasswordChangeBody       = "the body must be a JSON object with current_password and a new_password between 12 and 128 characters"
 
@@ -167,21 +178,47 @@ func handleVerifyEmail(uc *application.VerifyEmailUseCase) http.HandlerFunc {
 	}
 }
 
+// handleResendVerification accepts a request for a new verification link and
+// always answers 202 once the body is valid, whether the email is unknown,
+// already verified, ineligible or gets a new link.
+func handleResendVerification(uc *application.ResendVerificationUseCase) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		email, ok := decodeEmailBody(w, r)
+		if !ok {
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidEmailBody)
+			return
+		}
+
+		err := uc.Execute(r.Context(), application.ResendVerificationInput{Email: email})
+		switch {
+		case errors.Is(err, domain.ErrValidation):
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidEmailBody)
+			return
+		case err != nil:
+			slog.LogAttrs(r.Context(), slog.LevelError, "auth.resend_verification", slog.Any("err", err))
+			problem(w, r, http.StatusInternalServerError, codeInternal, detailInternal)
+			return
+		}
+
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
 // handleRequestPasswordReset accepts a password reset request and always
 // answers 202 once the body is valid, regardless of whether the email exists
 // or whether outbound mail succeeds.
 func handleRequestPasswordReset(uc *application.RequestPasswordResetUseCase) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		in, ok := decodePasswordResetInput(w, r)
+		email, ok := decodeEmailBody(w, r)
 		if !ok {
-			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidPasswordResetBody)
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidEmailBody)
 			return
 		}
 
-		_, err := uc.Execute(r.Context(), in)
+		_, err := uc.Execute(r.Context(), application.RequestPasswordResetInput{Email: email})
 		switch {
 		case errors.Is(err, domain.ErrValidation):
-			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidPasswordResetBody)
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidEmailBody)
 			return
 		case err != nil:
 			slog.LogAttrs(r.Context(), slog.LevelError, "auth.password_reset", slog.Any("err", err))
@@ -281,9 +318,10 @@ type signUpRequestBody struct {
 	Password  *contracts.Password `json:"password,omitempty"`
 }
 
-// passwordResetRequestBody mirrors contracts.PasswordResetRequest with a raw
-// string Email field for the same reason as signUpRequestBody.
-type passwordResetRequestBody struct {
+// emailRequestBody mirrors contracts.PasswordResetRequest and
+// contracts.ResendVerificationRequest with a raw string Email field for the
+// same reason as signUpRequestBody.
+type emailRequestBody struct {
 	Email string `json:"email"`
 }
 
@@ -330,16 +368,14 @@ func decodeVerifyEmailInput(w http.ResponseWriter, r *http.Request) (application
 	return application.VerifyEmailInput{Token: body.Token}, true
 }
 
-func decodePasswordResetInput(w http.ResponseWriter, r *http.Request) (application.RequestPasswordResetInput, bool) {
-	var body passwordResetRequestBody
+// decodeEmailBody reads a body that holds only an email and returns the
+// canonical address.
+func decodeEmailBody(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var body emailRequestBody
 	if !decodeStrictJSON(w, r, &body) {
-		return application.RequestPasswordResetInput{}, false
+		return "", false
 	}
-	email, ok := validateRequestEmail(body.Email)
-	if !ok {
-		return application.RequestPasswordResetInput{}, false
-	}
-	return application.RequestPasswordResetInput{Email: email}, true
+	return validateRequestEmail(body.Email)
 }
 
 func decodeConfirmPasswordResetInput(w http.ResponseWriter, r *http.Request) (application.ConfirmPasswordResetInput, bool) {

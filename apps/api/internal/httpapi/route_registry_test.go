@@ -45,7 +45,7 @@ func nopHandler(http.ResponseWriter, *http.Request) {}
 
 func unlimitedRateLimits() identityhttp.RateLimits {
 	return identityhttp.RateLimits{
-		SignUp: nopMiddleware, Login: nopMiddleware, RequestPasswordReset: nopMiddleware,
+		SignUp: nopMiddleware, ResendVerification: nopMiddleware, Login: nopMiddleware, RequestPasswordReset: nopMiddleware,
 		ConfirmPasswordReset: nopMiddleware, AcceptInvitation: nopMiddleware, ChangePassword: nopMiddleware, Reauthenticate: nopMiddleware,
 	}
 }
@@ -61,6 +61,7 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 			JWKS:                   &tokens.KeySet{},
 			SignUp:                 &identityapp.SignUpUseCase{},
 			VerifyEmail:            &identityapp.VerifyEmailUseCase{},
+			ResendVerification:     &identityapp.ResendVerificationUseCase{},
 			Login:                  &identityapp.LoginUseCase{},
 			RefreshSession:         &identityapp.RefreshSessionUseCase{},
 			Logout:                 &identityapp.LogoutUseCase{},
@@ -261,6 +262,7 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				"GET /.well-known/jwks.json",
 				"POST /v1/auth/signup",
 				"POST /v1/auth/verify-email",
+				"POST /v1/auth/resend-verification",
 				"POST /v1/auth/login",
 				"POST /v1/auth/refresh",
 				"POST /v1/auth/logout",
@@ -305,6 +307,7 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 			}(),
 			missing: []string{
 				"POST /v1/auth/signup",
+				"POST /v1/auth/resend-verification",
 				"POST /v1/auth/login",
 				"POST /v1/auth/password-reset",
 				"POST /v1/auth/password-reset/confirm",
@@ -328,6 +331,14 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/auth/verify-email"},
+		},
+		"resend verification not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ResendVerification = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/auth/resend-verification"},
 		},
 		"login not wired": {
 			mounters: func() httpapi.Mounters {

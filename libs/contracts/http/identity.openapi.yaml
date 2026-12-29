@@ -124,6 +124,32 @@ paths:
         '410':
           $ref: '#/components/responses/Gone'
 
+  /v1/auth/resend-verification:
+    post:
+      operationId: resendVerification
+      summary: Request a new email verification link
+      description: |
+        Always answers 202, whether the email is unknown, already verified or
+        waiting for verification, so the endpoint does not reveal which emails
+        exist. A new link is sent only to an active user whose email is not
+        verified, and it replaces every earlier unused link. The token is
+        single-use and valid for 24 hours. Rate limited per IP and per email.
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResendVerificationRequest'
+      responses:
+        '202':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /v1/auth/login:
     post:
       operationId: login
@@ -1160,6 +1186,15 @@ components:
             refresh_token:
               description: Opaque, single-use refresh token. Shown only here; store it server-side.
               type: string
+
+    ResendVerificationRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
 
     PasswordResetRequest:
       type: object

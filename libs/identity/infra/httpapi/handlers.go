@@ -36,6 +36,7 @@ func Routes() []httproute.RouteSpec {
 		RouteJWKS,
 		RouteSignUp,
 		RouteVerifyEmail,
+		RouteResendVerification,
 		RouteLogin,
 		RouteRefresh,
 		RouteLogout,
@@ -82,6 +83,9 @@ type Deps struct {
 	// VerifyEmail serves POST /v1/auth/verify-email. Without it the route is not
 	// mounted.
 	VerifyEmail *application.VerifyEmailUseCase
+	// ResendVerification serves POST /v1/auth/resend-verification. Without it
+	// the route is not mounted.
+	ResendVerification *application.ResendVerificationUseCase
 	// Login serves POST /v1/auth/login. Without it the route is not mounted.
 	Login *application.LoginUseCase
 	// RefreshSession serves POST /v1/auth/refresh. Without it the route is not
@@ -188,6 +192,10 @@ func Mount(r chi.Router, d Deps) {
 	}
 	if d.VerifyEmail != nil {
 		r.With(d.RequireAccess(RouteVerifyEmail)).Method(RouteVerifyEmail.Method, RouteVerifyEmail.Pattern, handleVerifyEmail(d.VerifyEmail))
+	}
+	if d.ResendVerification != nil && d.RateLimits.ResendVerification != nil {
+		r.With(d.RequireAccess(RouteResendVerification), d.RateLimits.ResendVerification).
+			Method(RouteResendVerification.Method, RouteResendVerification.Pattern, handleResendVerification(d.ResendVerification))
 	}
 	if d.Login != nil && d.RateLimits.Login != nil {
 		r.With(d.RequireAccess(RouteLogin), d.RateLimits.Login).Method(RouteLogin.Method, RouteLogin.Pattern, handleLogin(d.Login))

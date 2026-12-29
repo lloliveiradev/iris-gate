@@ -632,6 +632,11 @@ type RefreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// ResendVerificationRequest defines model for ResendVerificationRequest.
+type ResendVerificationRequest struct {
+	Email openapi_types.Email `json:"email"`
+}
+
 // RollApiKeyRequest defines model for RollApiKeyRequest.
 type RollApiKeyRequest struct {
 	// OverlapSeconds How long the old key keeps working. Default 86400 (24 hours), maximum 604800 (7 days).
@@ -779,6 +784,9 @@ type ReauthenticateJSONRequestBody = ReauthenticateRequest
 
 // RefreshSessionJSONRequestBody defines body for RefreshSession for application/json ContentType.
 type RefreshSessionJSONRequestBody = RefreshRequest
+
+// ResendVerificationJSONRequestBody defines body for ResendVerification for application/json ContentType.
+type ResendVerificationJSONRequestBody = ResendVerificationRequest
 
 // SignUpJSONRequestBody defines body for SignUp for application/json ContentType.
 type SignUpJSONRequestBody = SignUpRequest

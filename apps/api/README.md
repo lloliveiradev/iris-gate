@@ -28,7 +28,7 @@ The process listens on `http://localhost:8080` and logs JSON to stdout. `SIGINT`
 
 chi adds request id, recover, and a 30 second timeout. `ReadHeaderTimeout` on the server is 5 seconds.
 
-Signup, login, password reset (request and confirm), invitation accept, password change and re-authentication are rate limited per client IP and, when the request names an account, per email, invitation or user. Password change and re-authentication share one limit. An exceeded limit answers 429 `rate_limited` with `Retry-After`. Counters live in process memory, so each replica counts on its own. The client IP is the connection's peer address; `X-Forwarded-For` is read only when that peer is in `TRUSTED_PROXIES`. Behind a proxy that is not listed there, every client shares one allowance.
+Signup, verification resend, login, password reset (request and confirm), invitation accept, password change and re-authentication are rate limited per client IP and, when the request names an account, per email, invitation or user. Password change and re-authentication share one limit. An exceeded limit answers 429 `rate_limited` with `Retry-After`. Counters live in process memory, so each replica counts on its own. The client IP is the connection's peer address; `X-Forwarded-For` is read only when that peer is in `TRUSTED_PROXIES`. Behind a proxy that is not listed there, every client shares one allowance.
 
 `/healthz` returns `{"status":"ok"}`. `/readyz` returns `{"status":"ready"}`. Readiness does not check Postgres or Kafka.
 
