@@ -19,6 +19,7 @@ const (
 	// setting of their own.
 	passwordResetPerMinute        = 5
 	passwordResetConfirmPerMinute = 10
+	resendVerificationPerMinute   = 5
 	acceptInvitationPerMinute     = 10
 	currentPasswordPerMinute      = 10
 
@@ -46,6 +47,7 @@ type RateLimitsConfig struct {
 // stores a password, or sends mail on behalf of an anonymous caller. Mount does not register such a route while its limit is nil.
 type RateLimits struct {
 	SignUp               func(http.Handler) http.Handler
+	ResendVerification   func(http.Handler) http.Handler
 	Login                func(http.Handler) http.Handler
 	RequestPasswordReset func(http.Handler) http.Handler
 	ConfirmPasswordReset func(http.Handler) http.Handler
@@ -82,6 +84,7 @@ func NewRateLimits(cfg RateLimitsConfig) (RateLimits, error) {
 
 	limits := RateLimits{
 		SignUp:               perIPAndAccount("signup", cfg.SignUpPerMinute, "email", EmailSubject()),
+		ResendVerification:   perIPAndAccount("resend_verification", resendVerificationPerMinute, "email", EmailSubject()),
 		Login:                perIPAndAccount("login", cfg.LoginPerMinute, "email", EmailSubject()),
 		RequestPasswordReset: perIPAndAccount("password_reset", passwordResetPerMinute, "email", EmailSubject()),
 		// The confirm body names no account, and the handler hashes the new

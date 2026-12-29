@@ -13,14 +13,6 @@ import (
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// Stages recorded when verification mail fails. They are fixed words, never
-// the error text, the address, the password, the token or its hash.
-const (
-	signupMailStageURL    = "verify_url"
-	signupMailStageRender = "render"
-	signupMailStageSend   = "send"
-)
-
 // VerificationMessageFunc builds the email that carries the plaintext token.
 // The composition root passes the mailer package's VerificationMessage. The
 // token is an argument of this one call; it is not stored on the use case.
@@ -110,15 +102,12 @@ type SignupTransactor interface {
 // it does not write another row: the account already exists. The HTTP layer
 // still answers 201.
 type SignUpUseCase struct {
-	tx            SignupTransactor
-	hasher        Hasher
-	mail          Mailer
-	tokens        OpaqueTokenGen
-	ids           IDGen
-	clock         Clock
-	render        VerificationMessageFunc
-	verifyURLBase string
-	logger        *slog.Logger
+	tx       SignupTransactor
+	hasher   Hasher
+	tokens   OpaqueTokenGen
+	ids      IDGen
+	clock    Clock
+	delivery verificationDelivery
 }
 
 // NewSignUpUseCase wires the use case. An empty or non-http(s) verification
@@ -132,15 +121,17 @@ func NewSignUpUseCase(deps SignUpDeps) (*SignUpUseCase, error) {
 		return nil, err
 	}
 	return &SignUpUseCase{
-		tx:            deps.Transactor,
-		hasher:        deps.Hasher,
-		mail:          deps.Mail,
-		tokens:        deps.Tokens,
-		ids:           deps.IDs,
-		clock:         deps.Clock,
-		render:        deps.Render,
-		verifyURLBase: deps.VerifyURLBase,
-		logger:        deps.Logger,
+		tx:     deps.Transactor,
+		hasher: deps.Hasher,
+		tokens: deps.Tokens,
+		ids:    deps.IDs,
+		clock:  deps.Clock,
+		delivery: verificationDelivery{
+			mail:          deps.Mail,
+			render:        deps.Render,
+			verifyURLBase: deps.VerifyURLBase,
+			logger:        deps.Logger,
+		},
 	}, nil
 }
 
@@ -184,7 +175,7 @@ func (uc *SignUpUseCase) Execute(ctx context.Context, in SignUpInput) (SignUpRes
 	if err != nil {
 		return SignUpResult{}, err
 	}
-	uc.deliver(ctx, user, rawToken, expiresAt)
+	uc.delivery.deliver(ctx, user, rawToken, expiresAt)
 	return SignUpResult{
 		UserID:         user.ID,
 		MerchantID:     merchant.ID,
@@ -276,34 +267,6 @@ func (uc *SignUpUseCase) persist(
 		return "", time.Time{}, err
 	}
 	return rawToken, expiresAt, nil
-}
-
-// deliver runs only after commit. Any failure is logged with the masked
-// address and swallowed: the account is already stored. The recipient is the
-// address on the user, not the raw input. rawToken is the plaintext from this
-// call only; the failure line does not include it.
-func (uc *SignUpUseCase) deliver(ctx context.Context, user domain.User, rawToken string, expiresAt time.Time) {
-	verifyURL, err := verificationURL(uc.verifyURLBase, rawToken)
-	if err != nil {
-		uc.logMailFailure(ctx, signupMailStageURL, user)
-		return
-	}
-	msg, err := uc.render(user.Email, rawToken, expiresAt, verifyURL)
-	if err != nil {
-		uc.logMailFailure(ctx, signupMailStageRender, user)
-		return
-	}
-	if err := uc.mail.Send(ctx, msg); err != nil {
-		uc.logMailFailure(ctx, signupMailStageSend, user)
-	}
-}
-
-func (uc *SignUpUseCase) logMailFailure(ctx context.Context, stage string, user domain.User) {
-	uc.logger.LogAttrs(ctx, slog.LevelWarn, "verification mail failed",
-		slog.String("stage", stage),
-		slog.String("recipient", MaskEmail(user.Email)),
-		slog.String("user_id", user.ID.String()),
-	)
 }
 
 func validateVerifyURLBase(raw string) error {

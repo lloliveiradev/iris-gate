@@ -84,6 +84,22 @@ func (r *UsersRepo) GetByEmailForUpdate(ctx context.Context, email string) (doma
 	return scanUser(r.db.QueryRow(ctx, q, email))
 }
 
+// GetByIDForShare loads a user by id and locks the row FOR SHARE until the
+// caller's transaction ends. FOR SHARE waits for, and then blocks, concurrent
+// non-key updates such as status or email_verified_at (FOR NO KEY UPDATE) and
+// deletes (FOR UPDATE), without blocking foreign-key checks (FOR KEY SHARE) or
+// other shared readers, and without claiming write intent on the users row. A
+// missing user answers domain.ErrUserNotFound and locks nothing. It must run
+// on a pgx.Tx; any other db answers application.ErrCredentialTxRequired.
+func (r *UsersRepo) GetByIDForShare(ctx context.Context, id uuid.UUID) (domain.User, error) {
+	pgTx, ok := r.db.(pgx.Tx)
+	if !ok || pgTx == nil {
+		return domain.User{}, fmt.Errorf("%w: user share lock", application.ErrCredentialTxRequired)
+	}
+	const q = `SELECT ` + userColumns + ` FROM users WHERE id = $1 FOR SHARE`
+	return scanUser(pgTx.QueryRow(ctx, q, id))
+}
+
 // SavePassword writes password_hash and password_changed_at inside tx, which
 // must be the transaction this repo was built on. changedAt is truncated to
 // microseconds. A hash that is not an Argon2id PHC string with a non-blank

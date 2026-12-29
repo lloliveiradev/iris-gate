@@ -33,7 +33,7 @@ const (
 func unlimitedRateLimits() httpapi.RateLimits {
 	pass := func(next http.Handler) http.Handler { return next }
 	return httpapi.RateLimits{
-		SignUp: pass, Login: pass, RequestPasswordReset: pass,
+		SignUp: pass, ResendVerification: pass, Login: pass, RequestPasswordReset: pass,
 		ConfirmPasswordReset: pass, AcceptInvitation: pass, ChangePassword: pass, Reauthenticate: pass,
 	}
 }
@@ -110,6 +110,10 @@ func TestRateLimits_RL1_PerIPAndPerAccountLimitsOfEachRoute(t *testing.T) {
 		"login": {
 			spec: httpapi.RouteLogin, limit: func(l httpapi.RateLimits) func(http.Handler) http.Handler { return l.Login },
 			target: emailBody, wantIP: routeLimitLoginPerMinute, wantAccount: 2 * routeLimitLoginPerMinute,
+		},
+		"resend verification": {
+			spec: httpapi.RouteResendVerification, limit: func(l httpapi.RateLimits) func(http.Handler) http.Handler { return l.ResendVerification },
+			target: emailBody, wantIP: resendPerIP, wantAccount: resendPerEmail,
 		},
 		"password reset": {
 			spec: httpapi.RouteRequestPasswordReset, limit: func(l httpapi.RateLimits) func(http.Handler) http.Handler { return l.RequestPasswordReset },
@@ -226,6 +230,7 @@ func TestMount_RateLimitedRoutesNeedTheirLimit(t *testing.T) {
 	httpapi.Mount(r, httpapi.Deps{
 		RequireAccess:        httpapi.NewAuthenticator(nil, nil, nil).RequireAccess,
 		SignUp:               &application.SignUpUseCase{},
+		ResendVerification:   &application.ResendVerificationUseCase{},
 		Login:                &application.LoginUseCase{},
 		RequestPasswordReset: &application.RequestPasswordResetUseCase{},
 		ConfirmPasswordReset: &application.ConfirmPasswordResetUseCase{},

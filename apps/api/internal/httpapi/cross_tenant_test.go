@@ -912,6 +912,7 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 			JWKS:                 &tokens.KeySet{},
 			SignUp:               &identityapp.SignUpUseCase{},
 			VerifyEmail:          &identityapp.VerifyEmailUseCase{},
+			ResendVerification:   &identityapp.ResendVerificationUseCase{},
 			Login:                &identityapp.LoginUseCase{},
 			RefreshSession:       &identityapp.RefreshSessionUseCase{},
 			Logout:               &identityapp.LogoutUseCase{},

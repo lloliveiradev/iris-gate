@@ -91,6 +91,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/resend-verification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a new email verification link
+         * @description Always answers 202, whether the email is unknown, already verified or
+         *     waiting for verification, so the endpoint does not reveal which emails
+         *     exist. A new link is sent only to an active user whose email is not
+         *     verified, and it replaces every earlier unused link. The token is
+         *     single-use and valid for 24 hours. Rate limited per IP and per email.
+         */
+        post: operations["resendVerification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/login": {
         parameters: {
             query?: never;
@@ -713,6 +737,10 @@ export interface components {
             /** @description Opaque, single-use refresh token. Shown only here; store it server-side. */
             refresh_token: string;
         };
+        ResendVerificationRequest: {
+            /** Format: email */
+            email: string;
+        };
         PasswordResetRequest: {
             /** Format: email */
             email: string;
@@ -1076,6 +1104,30 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             410: components["responses"]["Gone"];
+        };
+    };
+    resendVerification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResendVerificationRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     login: {

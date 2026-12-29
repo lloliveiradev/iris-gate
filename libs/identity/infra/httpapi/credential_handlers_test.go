@@ -476,8 +476,16 @@ type credentialResetTxTokens struct {
 }
 
 func (w *credentialResetTxTokens) RetireUnusedPasswordResets(_ context.Context, userID uuid.UUID, now time.Time) error {
+	return w.retire(domain.UserTokenPasswordReset, userID, now)
+}
+
+func (w *credentialResetTxTokens) RetireUnusedEmailVerifications(_ context.Context, userID uuid.UUID, now time.Time) error {
+	return w.retire(domain.UserTokenEmailVerification, userID, now)
+}
+
+func (w *credentialResetTxTokens) retire(purpose domain.UserTokenPurpose, userID uuid.UUID, now time.Time) error {
 	for k, tok := range w.tokens {
-		if tok.UserID == userID && tok.Purpose == domain.UserTokenPasswordReset && tok.UsedAt == nil {
+		if tok.UserID == userID && tok.Purpose == purpose && tok.UsedAt == nil {
 			used := now
 			tok.UsedAt = &used
 			w.tokens[k] = tok
@@ -496,6 +504,32 @@ func (s *credentialMemoryStore) InPasswordResetTx(ctx context.Context, fn func(c
 	defer s.mu.Unlock()
 	work := &credentialResetTxTokens{tokens: maps.Clone(s.userTokens)}
 	if err := fn(ctx, application.PasswordResetTx{Tokens: work}); err != nil {
+		return err
+	}
+	s.userTokens = work.tokens
+	return nil
+}
+
+type credentialEmailVerifyUsers struct {
+	users map[uuid.UUID]domain.User
+}
+
+func (u credentialEmailVerifyUsers) GetByIDForShare(_ context.Context, id uuid.UUID) (domain.User, error) {
+	user, ok := u.users[id]
+	if !ok {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	return user, nil
+}
+
+func (s *credentialMemoryStore) InEmailVerificationTx(ctx context.Context, fn func(context.Context, application.EmailVerificationTx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	work := &credentialResetTxTokens{tokens: maps.Clone(s.userTokens)}
+	if err := fn(ctx, application.EmailVerificationTx{
+		Tokens: work,
+		Users:  credentialEmailVerifyUsers{users: maps.Clone(s.users)},
+	}); err != nil {
 		return err
 	}
 	s.userTokens = work.tokens
@@ -816,6 +850,21 @@ func newCredentialWorldWithLimits(t *testing.T, customLogger *slog.Logger, limit
 	if err != nil {
 		t.Fatalf("NewVerifyEmailUseCase: %v", err)
 	}
+	resendVerificationUC, err := application.NewResendVerificationUseCase(application.ResendVerificationDeps{
+		Users:         usersRepo,
+		Tx:            store,
+		Hasher:        hasher,
+		Mail:          w.mail,
+		Tokens:        tokenSource,
+		IDs:           application.UUIDGen{},
+		Clock:         clock,
+		Render:        mailer.VerificationMessage,
+		VerifyURLBase: credentialFixtureVerifyBase,
+		Logger:        logger,
+	})
+	if err != nil {
+		t.Fatalf("NewResendVerificationUseCase: %v", err)
+	}
 	requestResetUC, err := application.NewRequestPasswordResetUseCase(application.RequestPasswordResetDeps{
 		Users:        usersRepo,
 		Tx:           store,
@@ -861,6 +910,7 @@ func newCredentialWorldWithLimits(t *testing.T, customLogger *slog.Logger, limit
 		RateLimits:           limits,
 		SignUp:               signUpUC,
 		VerifyEmail:          verifyEmailUC,
+		ResendVerification:   resendVerificationUC,
 		RequestPasswordReset: requestResetUC,
 		ConfirmPasswordReset: confirmResetUC,
 		ChangePassword:       changePasswordUC,

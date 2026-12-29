@@ -22,11 +22,10 @@ import (
 )
 
 // resetTokens numbers the password-reset tokens it hands out.
-type resetTokens struct{ n int }
+type resetTokens struct{ n atomic.Int64 }
 
 func (g *resetTokens) NewOpaqueToken() (string, error) {
-	g.n++
-	return fixtureResetTokenPrefix + strconv.Itoa(g.n), nil
+	return fixtureResetTokenPrefix + strconv.FormatInt(g.n.Add(1), 10), nil
 }
 
 type staticResetTokens struct {
@@ -44,15 +43,19 @@ func (g staticResetTokens) NewOpaqueToken() (string, error) {
 // resetDB is the in-memory store of a password-reset request. A transaction
 // works on a copy of the tokens and swaps it in only on commit.
 type resetDB struct {
-	mu         sync.Mutex
-	users      map[uuid.UUID]domain.User
-	tokens     map[uuid.UUID]domain.UserToken
-	commits    atomic.Int32
-	inTx       atomic.Bool
-	failGet    error
-	failRetire error
-	failCreate error
-	failCommit error
+	mu            sync.Mutex
+	users         map[uuid.UUID]domain.User
+	tokens        map[uuid.UUID]domain.UserToken
+	commits       atomic.Int32
+	inTx          atomic.Bool
+	failGet       error
+	failRetire    error
+	failReload    error
+	failCreate    error
+	failCommit    error
+	onBeforeTx    func(users map[uuid.UUID]domain.User)
+	onAfterRetire func(users map[uuid.UUID]domain.User)
+	ops           []string
 }
 
 func newResetDB() *resetDB {
@@ -93,24 +96,42 @@ func (db *resetDB) GetByEmail(_ context.Context, email string) (domain.User, err
 }
 
 func (db *resetDB) InPasswordResetTx(ctx context.Context, fn func(context.Context, application.PasswordResetTx) error) error {
+	return db.inTokenTx(ctx, func(work *resetTokenSnap) error {
+		return fn(ctx, application.PasswordResetTx{Tokens: work})
+	})
+}
+
+func (db *resetDB) InEmailVerificationTx(ctx context.Context, fn func(context.Context, application.EmailVerificationTx) error) error {
+	return db.inTokenTx(ctx, func(work *resetTokenSnap) error {
+		return fn(ctx, application.EmailVerificationTx{Tokens: work, Users: work})
+	})
+}
+
+func (db *resetDB) inTokenTx(ctx context.Context, fn func(work *resetTokenSnap) error) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if db.onBeforeTx != nil {
+		db.onBeforeTx(db.users)
+	}
 	db.inTx.Store(true)
 	defer db.inTx.Store(false)
 	work := &resetTokenSnap{
-		tokens:     maps.Clone(db.tokens),
-		failRetire: db.failRetire,
-		failCreate: db.failCreate,
+		users:         maps.Clone(db.users),
+		tokens:        maps.Clone(db.tokens),
+		failRetire:    db.failRetire,
+		failReload:    db.failReload,
+		failCreate:    db.failCreate,
+		onAfterRetire: db.onAfterRetire,
+		ops:           &db.ops,
 	}
-	err := fn(ctx, application.PasswordResetTx{Tokens: work})
-	if err != nil {
-		return fmt.Errorf("password reset transaction: %w", err)
+	if err := fn(work); err != nil {
+		return fmt.Errorf("token transaction: %w", err)
 	}
 	if db.failCommit != nil {
-		return fmt.Errorf("password reset transaction: %w", db.failCommit)
+		return fmt.Errorf("token transaction: %w", db.failCommit)
 	}
 	db.tokens = work.tokens
 	db.commits.Add(1)
@@ -128,13 +149,38 @@ func (db *resetDB) byHash(hash string) (domain.UserToken, bool) {
 	return domain.UserToken{}, false
 }
 
+func (db *resetDB) tokensOf(userID uuid.UUID, purpose domain.UserTokenPurpose) []domain.UserToken {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	var out []domain.UserToken
+	for _, tok := range db.tokens {
+		if tok.UserID == userID && tok.Purpose == purpose {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
 type resetTokenSnap struct {
-	tokens     map[uuid.UUID]domain.UserToken
-	failRetire error
-	failCreate error
+	users         map[uuid.UUID]domain.User
+	tokens        map[uuid.UUID]domain.UserToken
+	failRetire    error
+	failReload    error
+	failCreate    error
+	onAfterRetire func(users map[uuid.UUID]domain.User)
+	ops           *[]string
 }
 
 func (s *resetTokenSnap) RetireUnusedPasswordResets(_ context.Context, userID uuid.UUID, now time.Time) error {
+	return s.retire(domain.UserTokenPasswordReset, userID, now)
+}
+
+func (s *resetTokenSnap) RetireUnusedEmailVerifications(_ context.Context, userID uuid.UUID, now time.Time) error {
+	return s.retire(domain.UserTokenEmailVerification, userID, now)
+}
+
+func (s *resetTokenSnap) retire(purpose domain.UserTokenPurpose, userID uuid.UUID, now time.Time) error {
+	*s.ops = append(*s.ops, "retire")
 	if s.failRetire != nil {
 		return s.failRetire
 	}
@@ -142,17 +188,33 @@ func (s *resetTokenSnap) RetireUnusedPasswordResets(_ context.Context, userID uu
 		return fmt.Errorf("%w: now required", domain.ErrValidation)
 	}
 	for id, tok := range s.tokens {
-		if tok.UserID != userID || tok.Purpose != domain.UserTokenPasswordReset || tok.UsedAt != nil {
+		if tok.UserID != userID || tok.Purpose != purpose || tok.UsedAt != nil {
 			continue
 		}
 		used := now
 		tok.UsedAt = &used
 		s.tokens[id] = tok
 	}
+	if s.onAfterRetire != nil {
+		s.onAfterRetire(s.users)
+	}
 	return nil
 }
 
+func (s *resetTokenSnap) GetByIDForShare(_ context.Context, id uuid.UUID) (domain.User, error) {
+	*s.ops = append(*s.ops, "get_user_for_share")
+	if s.failReload != nil {
+		return domain.User{}, s.failReload
+	}
+	u, ok := s.users[id]
+	if !ok {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	return u, nil
+}
+
 func (s *resetTokenSnap) Create(_ context.Context, token domain.UserToken) error {
+	*s.ops = append(*s.ops, "create")
 	if s.failCreate != nil {
 		return s.failCreate
 	}
@@ -543,15 +605,18 @@ func assertNoSecrets(t *testing.T, text string, secrets []string) {
 }
 
 var (
-	_ application.PasswordResetTransactor   = (*resetDB)(nil)
-	_ application.PasswordResetTokenStore   = (*resetTokenSnap)(nil)
-	_ application.UserByEmail               = (*resetDB)(nil)
-	_ application.CredentialTransactor      = (*credentialDB)(nil)
-	_ application.UserTokenClaimer          = (*credentialSnap)(nil)
-	_ application.UserCredentialStore       = (*credentialSnap)(nil)
-	_ application.RefreshTokenFamilyRevoker = (*credentialSnap)(nil)
-	_ application.UserByID                  = (*credentialDB)(nil)
-	_ application.PasswordTokenRetirer      = (*credentialSnap)(nil)
+	_ application.PasswordResetTransactor     = (*resetDB)(nil)
+	_ application.PasswordResetTokenStore     = (*resetTokenSnap)(nil)
+	_ application.UserByEmail                 = (*resetDB)(nil)
+	_ application.EmailVerificationTransactor = (*resetDB)(nil)
+	_ application.EmailVerificationTokenStore = (*resetTokenSnap)(nil)
+	_ application.EmailVerificationUserReader = (*resetTokenSnap)(nil)
+	_ application.CredentialTransactor        = (*credentialDB)(nil)
+	_ application.UserTokenClaimer            = (*credentialSnap)(nil)
+	_ application.UserCredentialStore         = (*credentialSnap)(nil)
+	_ application.RefreshTokenFamilyRevoker   = (*credentialSnap)(nil)
+	_ application.UserByID                    = (*credentialDB)(nil)
+	_ application.PasswordTokenRetirer        = (*credentialSnap)(nil)
 )
 
 // safeLog is a writer the reset mail goroutine and the test can share.
