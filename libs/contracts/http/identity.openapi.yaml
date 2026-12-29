@@ -360,7 +360,8 @@ paths:
       description: |
         Only the current `owner` can call it, and it needs step-up
         (`403 reauthentication_required`). The current owner becomes `admin`.
-        There is exactly one owner per merchant.
+        There is exactly one owner per merchant; if the owner changed before the
+        transfer completed, the endpoint answers `409 owner_mismatch`.
       tags: [members]
       security:
         - accessToken: []
@@ -373,6 +374,8 @@ paths:
       responses:
         '204':
           description: Ownership transferred.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -391,7 +394,7 @@ paths:
       description: |
         Requires `members.manage` and step-up (`403 reauthentication_required`).
         The role cannot be set to `owner` (use ownership transfer) and the owner
-        cannot be demoted.
+        cannot be demoted (`409 cannot_change_owner`).
       tags: [members]
       security:
         - accessToken: []
@@ -431,6 +434,8 @@ paths:
       responses:
         '204':
           description: Member removed.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1486,9 +1491,9 @@ components:
           description: |
             Stable error code, for example `invalid_credentials`,
             `reauthentication_required`, `merchant_not_active`,
-            `concurrent_refresh`, `refresh_token_reused`, `cannot_remove_owner`,
-            `invitation_unavailable`, `invalid_status_transition`,
-            `rate_limited`, `validation_error`.
+            `concurrent_refresh`, `refresh_token_reused`, `cannot_change_owner`,
+            `cannot_remove_owner`, `owner_mismatch`, `invitation_unavailable`,
+            `invalid_status_transition`, `rate_limited`, `validation_error`.
           type: string
 
   responses:
@@ -1517,7 +1522,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Conflict:
-      description: 'State conflict (`concurrent_refresh`, `cannot_remove_owner`, `invalid_status_transition`, duplicate email or document).'
+      description: 'State conflict (`concurrent_refresh`, `cannot_change_owner`, `cannot_remove_owner`, `owner_mismatch`, `invalid_status_transition`, duplicate email or document).'
       content:
         application/problem+json:
           schema:
