@@ -1,5 +1,5 @@
 import { IrisApiError } from './errors';
-import type { CreatePaymentIntentRequest, Merchant, PaymentIntent } from './types';
+import type { CreatePaymentIntentRequest, CurrentPrincipal, PaymentIntent } from './types';
 
 export interface IrisClientOptions {
   baseUrl: string;
@@ -22,8 +22,8 @@ export class IrisClient {
     return new IrisClient({ baseUrl: this.baseUrl, apiKey, fetch: this.fetchImpl });
   }
 
-  async me(): Promise<Merchant> {
-    return this.request<Merchant>('GET', '/v1/me');
+  async me(): Promise<CurrentPrincipal> {
+    return this.request<CurrentPrincipal>('GET', '/v1/me');
   }
 
   async createPaymentIntent(

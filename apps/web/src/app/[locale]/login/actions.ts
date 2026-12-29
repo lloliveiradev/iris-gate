@@ -26,7 +26,7 @@ export async function loginAction(
 
   const client = new IrisClient({ baseUrl: env.apiBaseUrl, apiKey });
   try {
-    const merchant = await client.me();
+    const { merchant } = await client.me();
     const session = await getSession();
     session.apiKey = apiKey;
     session.merchant = {

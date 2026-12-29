@@ -12,12 +12,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Resolve the merchant of the caller (auth gate test)
-         * @description Protected endpoint. Requires `Authorization: Bearer <credential>`, either
-         *     an API key (`irk_<prefix>.<secret>`) or a dashboard access JWT. Returns the
-         *     merchant that owns the credential. Open to `pending` merchants.
+         * Who the caller is, for which merchant, and what it may do
+         * @description Requires `Authorization: Bearer <credential>`: a secret or restricted API
+         *     key, or a dashboard access JWT. Returns the principal, the merchant it acts
+         *     for and its permissions, resolved on this request and never from token
+         *     claims. Open to `pending` merchants; a `suspended` one answers
+         *     `403 merchant_not_active`. A publishable key answers
+         *     `403 insufficient_scope` and a platform console token
+         *     `403 wrong_audience`.
          */
-        get: operations["getCurrentMerchant"];
+        get: operations["getCurrentPrincipal"];
         put?: never;
         post?: never;
         delete?: never;
@@ -163,7 +167,7 @@ export interface paths {
          * Request a password reset email
          * @description Always answers 202, whether or not the email belongs to a user, so the
          *     endpoint does not reveal which emails exist. The reset token is
-         *     single-use and valid for one hour. Rate limited.
+         *     single-use and valid for one hour. Rate limited per IP and per email.
          */
         post: operations["requestPasswordReset"];
         delete?: never;
@@ -183,7 +187,7 @@ export interface paths {
         put?: never;
         /**
          * Set a new password with a reset token
-         * @description Revokes every refresh family of the user.
+         * @description Revokes every refresh family of the user. Rate limited per IP.
          */
         post: operations["confirmPasswordReset"];
         delete?: never;
@@ -203,7 +207,8 @@ export interface paths {
         put?: never;
         /**
          * Change the password of the signed-in user
-         * @description Revokes every refresh family of the user.
+         * @description Revokes every refresh family of the user. Rate limited per IP and per
+         *     user, together with `POST /v1/auth/reauthenticate`.
          */
         post: operations["changePassword"];
         delete?: never;
@@ -227,7 +232,7 @@ export interface paths {
          *     token whose `auth_time` is now. Sensitive actions (creating or rolling an
          *     API key, changing a member role, transferring ownership) require an
          *     `auth_time` within the last 5 minutes and otherwise answer
-         *     `403 reauthentication_required`.
+         *     `403 reauthentication_required`. Rate limited per IP and per user.
          */
         post: operations["reauthenticate"];
         delete?: never;
@@ -406,7 +411,8 @@ export interface paths {
          *       An unauthenticated request without the password is rejected
          *       (`401 authentication_required`), so a leaked invitation email cannot
          *       hijack an existing account.
-         *     Rate limited.
+         *
+         *     Rate limited per IP and per invitation.
          */
         post: operations["acceptInvitation"];
         delete?: never;
@@ -619,6 +625,30 @@ export interface components {
         };
         /** @enum {string} */
         MerchantStatus: "pending" | "active" | "suspended";
+        CurrentPrincipal: {
+            principal: components["schemas"]["Principal"];
+            merchant: components["schemas"]["Merchant"];
+            /** @description What the principal may do on the merchant. */
+            permissions: components["schemas"]["Permission"][];
+        };
+        /** @enum {string} */
+        PrincipalType: "user" | "api_key";
+        Principal: {
+            type: components["schemas"]["PrincipalType"];
+            /**
+             * Format: uuid
+             * @description The user id, or the API key id when `type` is `api_key`.
+             */
+            id: string;
+            /** @description Name of the user or of the API key. Absent when none is set. */
+            name?: string;
+            /**
+             * Format: email
+             * @description Present only when `type` is `user`.
+             */
+            email?: string;
+            audience?: components["schemas"]["TokenAudience"];
+        };
         MerchantPage: {
             data: components["schemas"]["Merchant"][];
             next_cursor?: string | null;
@@ -955,7 +985,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    getCurrentMerchant: {
+    getCurrentPrincipal: {
         parameters: {
             query?: never;
             header?: never;
@@ -970,7 +1000,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Merchant"];
+                    "application/json": components["schemas"]["CurrentPrincipal"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -1168,6 +1198,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             410: components["responses"]["Gone"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     changePassword: {
@@ -1192,6 +1223,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     reauthenticate: {
@@ -1219,6 +1251,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     switchMerchant: {
