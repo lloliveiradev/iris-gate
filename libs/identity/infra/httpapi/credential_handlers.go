@@ -393,12 +393,13 @@ func validateRequestEmail(raw string) (string, bool) {
 	return canonical, true
 }
 
-// normalizeDisplayName rejects control characters (before trimming so leading
-// or trailing tabs and newlines are refused), trims surrounding whitespace,
-// and returns the normalized text if its rune length is in [1, maxRunes].
+// normalizeDisplayName rejects disallowed display runes (before trimming so
+// leading or trailing controls, line/paragraph separators, and bidi controls
+// are refused), trims surrounding whitespace, and returns the normalized text
+// if its rune length is in [1, maxRunes].
 func normalizeDisplayName(raw string, maxRunes int) (string, bool) {
 	for _, r := range raw {
-		if unicode.IsControl(r) {
+		if domain.IsDisallowedDisplayRune(r) {
 			return "", false
 		}
 	}

@@ -84,6 +84,15 @@ func TestUser_SetName(t *testing.T) {
 		t.Fatal("rejected name replaced the stored one")
 	}
 
+	for _, raw := range []string{"Ada\u200cLovelace", "Ada\u200dLovelace"} {
+		if err := u.SetName(raw); err != nil {
+			t.Fatalf("SetName(%q) err = %v, want nil", raw, err)
+		}
+		if u.Name != raw {
+			t.Fatalf("SetName(%q) = %q, want %q", raw, u.Name, raw)
+		}
+	}
+
 	for _, raw := range []string{"", "   ", strings.Repeat("a", 121)} {
 		if err := u.SetName(raw); !errors.Is(err, domain.ErrValidation) {
 			t.Fatalf("SetName(%q) err = %v, want ErrValidation", raw, err)
@@ -105,6 +114,17 @@ func TestUser_SetName_RejectsControlCharsAndInvalidUTF8(t *testing.T) {
 		{"leading tab", "\t" + marker},
 		{"del", marker + "\x7f"},
 		{"c1 control", marker + "\u0085"},
+		{"line separator", marker + "\u2028"},
+		{"paragraph separator", marker + "\u2029"},
+		{"bidi lre", marker + "\u202a"},
+		{"bidi rle", marker + "\u202b"},
+		{"bidi pdf", marker + "\u202c"},
+		{"bidi lro", marker + "\u202d"},
+		{"bidi rlo", marker + "\u202e"},
+		{"bidi lri", marker + "\u2066"},
+		{"bidi rli", marker + "\u2067"},
+		{"bidi fsi", marker + "\u2068"},
+		{"bidi pdi", marker + "\u2069"},
 		{"invalid utf8", marker + "\xff"},
 	}
 

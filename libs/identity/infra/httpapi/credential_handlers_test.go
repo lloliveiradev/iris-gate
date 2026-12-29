@@ -1049,34 +1049,73 @@ func TestSignUp_DuplicateEmailAndDocumentReturn409(t *testing.T) {
 	})
 }
 
+func TestSignUp_AcceptsZWNJAndZWJInDisplayNames(t *testing.T) {
+	t.Parallel()
+	w := newCredentialWorld(t, nil)
+
+	body := credentialMarshal(t, map[string]any{
+		"name":       "Ada\u200cLovelace",
+		"email":      credentialFixtureEmail,
+		"password":   credentialFixturePassword,
+		"legal_name": "Analytical\u200dEngines",
+		"document":   credentialFixtureDocument,
+	})
+	rec := w.do(httpapi.RouteSignUp.Method, httpapi.RouteSignUp.Pattern, "", body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+}
+
 func TestSignUp_ValidationAndStoreErrors(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
-		"empty body":              ``,
-		"malformed json":          `{`,
-		"unknown field":           `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `","extra":1}`,
-		"trailing tokens":         `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}{}`,
-		"oversized body":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"` + strings.Repeat(" ", credentialMaxBodyBytes) + `}`,
-		"blank name":              `{"name":"   ","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name too long":           `{"name":"` + strings.Repeat("a", 121) + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name nul char":           `{"name":"Ada\u0000Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name newline":            `{"name":"Ada\nLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name del char":           `{"name":"Ada\u007fLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name c1 control":         `{"name":"Ada\u0085Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"name invalid utf8":       `{"name":"Ada` + "\xff" + `Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name too long":     `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + strings.Repeat("b", 121) + `","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name nul":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0000LTDA","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name newline":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\nLTDA","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name del":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u007fLTDA","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name c1 ctrl":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0085LTDA","document":"` + credentialFixtureDocument + `"}`,
-		"legal_name invalid utf8": `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME` + "\xff" + `LTDA","document":"` + credentialFixtureDocument + `"}`,
-		"malformed email":         `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureBadEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"display-name email":      `{"name":"` + credentialFixtureName + `","email":"Ada <` + credentialFixtureEmail + `>","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"missing password":        `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"short password":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixtureShortPassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"password too long":       `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + strings.Repeat("p", 129) + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
-		"bad document":            `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"1234"}`,
+		"empty body":               ``,
+		"malformed json":           `{`,
+		"unknown field":            `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `","extra":1}`,
+		"trailing tokens":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}{}`,
+		"oversized body":           `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"` + strings.Repeat(" ", credentialMaxBodyBytes) + `}`,
+		"blank name":               `{"name":"   ","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name too long":            `{"name":"` + strings.Repeat("a", 121) + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name nul char":            `{"name":"Ada\u0000Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name newline":             `{"name":"Ada\nLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name del char":            `{"name":"Ada\u007fLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name c1 control":          `{"name":"Ada\u0085Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name line separator":      `{"name":"Ada\u2028Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name paragraph separator": `{"name":"Ada\u2029Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi lre":            `{"name":"Ada\u202aLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi rle":            `{"name":"Ada\u202bLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi pdf":            `{"name":"Ada\u202cLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi lro":            `{"name":"Ada\u202dLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi rlo":            `{"name":"Ada\u202eLovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi lri":            `{"name":"Ada\u2066Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi rli":            `{"name":"Ada\u2067Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi fsi":            `{"name":"Ada\u2068Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name bidi pdi":            `{"name":"Ada\u2069Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"name invalid utf8":        `{"name":"Ada` + "\xff" + `Lovelace","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name too long":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + strings.Repeat("b", 121) + `","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name nul":           `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0000LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name newline":       `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\nLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name del":           `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u007fLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name c1 ctrl":       `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u0085LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name line sep":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u2028LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name para sep":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u2029LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi lre":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u202aLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi rle":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u202bLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi pdf":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u202cLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi lro":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u202dLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi rlo":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u202eLTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi lri":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u2066LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi rli":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u2067LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi fsi":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u2068LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name bidi pdi":      `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME\u2069LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"legal_name invalid utf8":  `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"ACME` + "\xff" + `LTDA","document":"` + credentialFixtureDocument + `"}`,
+		"malformed email":          `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureBadEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"display-name email":       `{"name":"` + credentialFixtureName + `","email":"Ada <` + credentialFixtureEmail + `>","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"missing password":         `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"short password":           `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixtureShortPassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"password too long":        `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + strings.Repeat("p", 129) + `","legal_name":"` + credentialFixtureLegalName + `","document":"` + credentialFixtureDocument + `"}`,
+		"bad document":             `{"name":"` + credentialFixtureName + `","email":"` + credentialFixtureEmail + `","password":"` + credentialFixturePassword + `","legal_name":"` + credentialFixtureLegalName + `","document":"1234"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
