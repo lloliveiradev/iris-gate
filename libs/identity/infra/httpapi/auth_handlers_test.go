@@ -1354,6 +1354,7 @@ func TestRefresh_InvalidExpiredAndRevokedSessionAnswer401InvalidToken(t *testing
 func TestRefresh_ValidationErrors(t *testing.T) {
 	t.Parallel()
 
+	const shortRefresh = "short-token"
 	oversizedRefresh := strings.Repeat("t", 513)
 	cases := map[string]string{
 		"empty body":      ``,
@@ -1361,7 +1362,7 @@ func TestRefresh_ValidationErrors(t *testing.T) {
 		"unknown field":   `{"refresh_token":"` + authFakeUnknownRefresh + `","extra":1}`,
 		"trailing tokens": `{"refresh_token":"` + authFakeUnknownRefresh + `"}{}`,
 		"missing token":   `{}`,
-		"token too short": `{"refresh_token":"short-token"}`,
+		"token too short": `{"refresh_token":"` + shortRefresh + `"}`,
 		"token too long":  `{"refresh_token":"` + oversizedRefresh + `"}`,
 	}
 	for name, body := range cases {
@@ -1373,8 +1374,10 @@ func TestRefresh_ValidationErrors(t *testing.T) {
 				t.Fatalf("status %d body=%s, want 400 %s", rec.Code, rec.Body, codeValidationError)
 			}
 			answered := rec.Body.String()
-			if strings.Contains(answered, authFakeUnknownRefresh) || strings.Contains(answered, oversizedRefresh) {
-				t.Fatalf("validation error echoed the refresh token: %s", rec.Body)
+			for _, token := range []string{authFakeUnknownRefresh, shortRefresh, oversizedRefresh} {
+				if strings.Contains(answered, token) {
+					t.Fatalf("validation error echoed the refresh token: %s", rec.Body)
+				}
 			}
 		})
 	}

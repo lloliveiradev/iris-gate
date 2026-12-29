@@ -313,7 +313,7 @@ func TestLoad_IgnoresMigratorURL(t *testing.T) {
 	}
 }
 
-// setEnv unsets the database URL, acquirer, mailer, JWT and session variables, then sets env, for this test only.
+// setEnv unsets the database URL, acquirer, mailer, JWT, session and trusted proxy variables, then sets env, for this test only.
 func setEnv(t *testing.T, env map[string]string) {
 	t.Helper()
 	vars := []string{
@@ -332,6 +332,7 @@ func setEnv(t *testing.T, env map[string]string) {
 		config.EnvJWTActiveKID,
 		config.EnvRefreshTokenTTL,
 		config.EnvRefreshGraceWindow,
+		config.EnvTrustedProxies,
 	}
 	for _, name := range vars {
 		t.Setenv(name, "") // registers the restore of the original value

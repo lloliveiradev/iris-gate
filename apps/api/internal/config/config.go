@@ -60,6 +60,10 @@ const (
 // outbound emails (verification and password reset).
 const EnvPublicWebURL = "PUBLIC_WEB_URL"
 
+// EnvTrustedProxies names the comma-separated IP addresses and CIDR networks of
+// the reverse proxies whose X-Forwarded-For is believed.
+const EnvTrustedProxies = "TRUSTED_PROXIES"
+
 // redactedValue replaces a secret wherever a Config is formatted.
 const redactedValue = "[REDACTED]"
 
@@ -114,6 +118,10 @@ var (
 	// ErrInvalidPublicWebURL is returned when PUBLIC_WEB_URL is not an absolute
 	// https URL (or http on a loopback host) without userinfo, query or fragment.
 	ErrInvalidPublicWebURL = errors.New("public web URL is invalid")
+	// ErrInvalidTrustedProxies is returned when an entry of TRUSTED_PROXIES is
+	// not an IP address or CIDR network, has a zone, is IPv4-mapped, or covers
+	// every address (/0), which would let any client choose its own address.
+	ErrInvalidTrustedProxies = errors.New("trusted proxies must be a comma-separated list of IP addresses or CIDR networks narrower than /0")
 )
 
 // ErrInvalidJWTKeys is returned when the access-token signing key settings are
@@ -233,6 +241,10 @@ type Config struct {
 	// the rotated token may replay without revoking the family (ADR-0005, default 10s).
 	// It must be shorter than RefreshTokenTTL.
 	RefreshGraceWindow time.Duration
+
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the
+	// client. Empty (the default) means forwarding headers are ignored.
+	TrustedProxies []netip.Prefix
 }
 
 // MigratorConfig is the cmd/migrate configuration.
@@ -264,6 +276,10 @@ func Load() (Config, error) {
 	if refreshGrace >= refreshTTL {
 		return Config{}, fmt.Errorf("%s: %w", EnvRefreshGraceWindow, ErrRefreshGraceWindowTooLong)
 	}
+	trustedProxies, err := parseTrustedProxies(env(EnvTrustedProxies, ""))
+	if err != nil {
+		return Config{}, fmt.Errorf("%s: %w", EnvTrustedProxies, err)
+	}
 
 	cfg := Config{
 		HTTPAddr:              env("HTTP_ADDR", ":8080"),
@@ -282,6 +298,7 @@ func Load() (Config, error) {
 		JWTActiveKID:          env(EnvJWTActiveKID, ""),
 		RefreshTokenTTL:       refreshTTL,
 		RefreshGraceWindow:    refreshGrace,
+		TrustedProxies:        trustedProxies,
 	}
 	if err := validateJWTKeys(cfg.JWTSigningKeys, cfg.JWTActiveKID); err != nil {
 		return Config{}, err
@@ -408,6 +425,32 @@ func isLoopbackHost(host string) bool {
 		return addr.Zone() == "" && addr.IsLoopback()
 	}
 	return false
+}
+
+// parseTrustedProxies reads a comma-separated list of addresses and networks.
+// A single address becomes a network of one. A blank list is empty.
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var proxies []netip.Prefix
+	for entry := range strings.SplitSeq(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			addr, err := netip.ParseAddr(entry)
+			if err != nil || addr.Zone() != "" {
+				return nil, ErrInvalidTrustedProxies
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		// Client addresses are compared unmapped, so a mapped network never matches.
+		if prefix.Bits() == 0 || prefix.Addr().Is4In6() {
+			return nil, ErrInvalidTrustedProxies
+		}
+		proxies = append(proxies, prefix.Masked())
+	}
+	return proxies, nil
 }
 
 func loadPositiveDuration(name string, def time.Duration, errInvalid error) (time.Duration, error) {
