@@ -141,6 +141,18 @@ func TestIntegration_PlatformMerchantCreate_PersistsMerchantInvitationAndAudit(t
 	}
 }
 
+// platformCreateIntegHasher returns the shared Argon2id PHC fixture so
+// domain.User.ChangePassword accepts the hash without running real Argon2id.
+type platformCreateIntegHasher struct{}
+
+func (platformCreateIntegHasher) Hash(string) (string, error) {
+	return fixtureArgon2idHash, nil
+}
+
+func (platformCreateIntegHasher) Verify(_, hash string) (bool, error) {
+	return hash == fixtureArgon2idHash, nil
+}
+
 // PLT1: the invited owner accepts and owns the active merchant.
 func TestIntegration_PlatformMerchantCreate_InviteeAcceptsAsOwner(t *testing.T) {
 	ctx := testContext(t)
@@ -156,7 +168,7 @@ func TestIntegration_PlatformMerchantCreate_InviteeAcceptsAsOwner(t *testing.T) 
 		Merchants:   merchants,
 		Transactor:  pgstore.NewInvitationTransactor(w.pool),
 		Audit:       w.audit,
-		Hasher:      sha256Hasher{},
+		Hasher:      platformCreateIntegHasher{},
 		Issuer:      &countingIssuer{},
 		Tokens:      application.RandomOpaqueTokens{},
 		IDs:         application.UUIDGen{},
