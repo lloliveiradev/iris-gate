@@ -27,17 +27,31 @@ func requireText(field, value string) error {
 	return nil
 }
 
-// requireDisplayText checks that raw is valid UTF-8, contains no Unicode
-// control characters (checked before trimming so leading or trailing tabs and
-// newlines are rejected), and after trimming surrounding spaces has length in
-// [1, maxRunes] counted in runes. The error names the field and never echoes
-// the value.
+// IsDisallowedDisplayRune reports whether r is forbidden in display text:
+// Unicode control characters (category Cc), line/paragraph separators
+// (U+2028, U+2029), and bidirectional formatting controls (U+202A–U+202E,
+// U+2066–U+2069). Other format characters such as ZWNJ (U+200C) and ZWJ
+// (U+200D) stay allowed for scripts and ligatures that rely on them.
+func IsDisallowedDisplayRune(r rune) bool {
+	if unicode.IsControl(r) {
+		return true
+	}
+	return r == '\u2028' || r == '\u2029' ||
+		(r >= '\u202a' && r <= '\u202e') ||
+		(r >= '\u2066' && r <= '\u2069')
+}
+
+// requireDisplayText checks that raw is valid UTF-8, contains no disallowed
+// display runes (checked before trimming so leading or trailing controls and
+// separators are rejected), and after trimming surrounding spaces has length
+// in [1, maxRunes] counted in runes. The error names the field and never
+// echoes the value.
 func requireDisplayText(field, raw string, maxRunes int) (string, error) {
 	if !utf8.ValidString(raw) {
 		return "", fmt.Errorf("%w: %s must be valid UTF-8", ErrValidation, field)
 	}
 	for _, r := range raw {
-		if unicode.IsControl(r) {
+		if IsDisallowedDisplayRune(r) {
 			return "", fmt.Errorf("%w: %s must not contain control characters", ErrValidation, field)
 		}
 	}
