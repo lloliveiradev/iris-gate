@@ -482,7 +482,7 @@ paths:
               $ref: '#/components/schemas/CreateInvitationRequest'
       responses:
         '201':
-          description: Invitation created and email sent.
+          description: Invitation created; email delivery is attempted after commit and a delivery failure does not fail the request.
           content:
             application/json:
               schema:
@@ -502,7 +502,7 @@ paths:
     post:
       operationId: revokeInvitation
       summary: Revoke a pending invitation
-      description: Requires `members.manage`. Scoped to the active merchant.
+      description: Requires `members.manage`. Scoped to the active merchant. Open to `pending` merchants.
       tags: [invitations]
       security:
         - accessToken: []
@@ -513,6 +513,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Invitation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1490,7 +1492,7 @@ components:
         code:
           description: |
             Stable error code, for example `invalid_credentials`,
-            `reauthentication_required`, `merchant_not_active`,
+            `reauthentication_required`, `merchant_not_active`, `conflict`,
             `concurrent_refresh`, `refresh_token_reused`, `cannot_change_owner`,
             `cannot_remove_owner`, `owner_mismatch`, `invitation_unavailable`,
             `invalid_status_transition`, `rate_limited`, `validation_error`.
@@ -1522,7 +1524,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Conflict:
-      description: 'State conflict (`concurrent_refresh`, `cannot_change_owner`, `cannot_remove_owner`, `owner_mismatch`, `invalid_status_transition`, duplicate email or document).'
+      description: 'State conflict (`conflict`, `concurrent_refresh`, `cannot_change_owner`, `cannot_remove_owner`, `owner_mismatch`, `invitation_unavailable`, `invalid_status_transition`, duplicate email or document).'
       content:
         application/problem+json:
           schema:
