@@ -240,6 +240,34 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	if err != nil {
 		return identityhttp.Deps{}, fmt.Errorf("accept invitation use case: %w", err)
 	}
+	keySecrets := identityhasher.SecretGenerator{}
+	apiKeyLifecycleTx := identitypg.NewAPIKeyLifecycleTransactor(pool)
+	createAPIKey, err := identityapp.NewIssueAPIKeyUseCase(identityapp.IssueAPIKeyDeps{
+		Tx:      identitypg.NewIssueAPIKeyTransactor(pool),
+		Audit:   auditEvents,
+		Hasher:  hasher,
+		Secrets: keySecrets,
+		Clock:   clock,
+		IDs:     ids,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("create api key use case: %w", err)
+	}
+	rollAPIKey := identityapp.NewRollAPIKeyUseCase(identityapp.RollAPIKeyDeps{
+		Keys:       keys,
+		Transactor: apiKeyLifecycleTx,
+		Audit:      auditEvents,
+		Hasher:     hasher,
+		Secrets:    keySecrets,
+		IDs:        ids,
+		Clock:      clock,
+	})
+	revokeAPIKey := identityapp.NewRevokeAPIKeyUseCase(identityapp.RevokeAPIKeyDeps{
+		Transactor: apiKeyLifecycleTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
 	listAuditEvents := identityapp.NewListAuditEventsUseCase(auditEvents)
 	return identityhttp.Deps{
 		RequireAccess:        auth.RequireAccess,
@@ -263,6 +291,10 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		RevokeInvitation:     revokeInvitation,
 		AcceptInvitation:     acceptInvitation,
 		InvitationSessions:   identityhttp.NewInvitationSessionResolver(accessTokens, users),
+		ListAPIKeys:          identityapp.NewListAPIKeysUseCase(keys, clock),
+		CreateAPIKey:         createAPIKey,
+		RollAPIKey:           rollAPIKey,
+		RevokeAPIKey:         revokeAPIKey,
 		ListAuditEvents:      listAuditEvents,
 		Clock:                clock,
 	}, nil
