@@ -64,6 +64,12 @@ const EnvPublicWebURL = "PUBLIC_WEB_URL"
 // the reverse proxies whose X-Forwarded-For is believed.
 const EnvTrustedProxies = "TRUSTED_PROXIES"
 
+// Environment variable names of the rate limits.
+const (
+	EnvRateLimitLoginPerMin  = "RATE_LIMIT_LOGIN_PER_MIN"
+	EnvRateLimitSignUpPerMin = "RATE_LIMIT_SIGNUP_PER_MIN"
+)
+
 // redactedValue replaces a secret wherever a Config is formatted.
 const redactedValue = "[REDACTED]"
 
@@ -87,6 +93,12 @@ const (
 	defaultRefreshTokenTTL    = 7 * 24 * time.Hour
 	defaultRefreshGraceWindow = 10 * time.Second
 	defaultPublicWebURL       = "http://localhost:3000"
+
+	defaultLoginPerMinute  = 10
+	defaultSignUpPerMinute = 5
+	// maxRateLimitPerMinute rejects a value that would switch the limit off in
+	// practice.
+	maxRateLimitPerMinute = 10_000
 )
 
 // MailerTLSMode controls how the SMTP mailer negotiates transport encryption.
@@ -122,6 +134,9 @@ var (
 	// not an IP address or CIDR network, has a zone, is IPv4-mapped, or covers
 	// every address (/0), which would let any client choose its own address.
 	ErrInvalidTrustedProxies = errors.New("trusted proxies must be a comma-separated list of IP addresses or CIDR networks narrower than /0")
+	// ErrInvalidRateLimit is returned when a RATE_LIMIT_* variable is not an
+	// integer in 1..10000. There is no value that disables a limit.
+	ErrInvalidRateLimit = errors.New("rate limit must be between 1 and 10000 requests per minute")
 )
 
 // ErrInvalidJWTKeys is returned when the access-token signing key settings are
@@ -245,6 +260,12 @@ type Config struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the
 	// client. Empty (the default) means forwarding headers are ignored.
 	TrustedProxies []netip.Prefix
+
+	// LoginPerMinute (default 10) and SignUpPerMinute (default 5) are the
+	// requests one client address may make per minute on each route. One email
+	// may receive twice as many.
+	LoginPerMinute  int
+	SignUpPerMinute int
 }
 
 // MigratorConfig is the cmd/migrate configuration.
@@ -280,6 +301,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", EnvTrustedProxies, err)
 	}
+	loginPerMinute, err := loadRateLimit(EnvRateLimitLoginPerMin, defaultLoginPerMinute)
+	if err != nil {
+		return Config{}, err
+	}
+	signUpPerMinute, err := loadRateLimit(EnvRateLimitSignUpPerMin, defaultSignUpPerMinute)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
 		HTTPAddr:              env("HTTP_ADDR", ":8080"),
@@ -299,6 +328,8 @@ func Load() (Config, error) {
 		RefreshTokenTTL:       refreshTTL,
 		RefreshGraceWindow:    refreshGrace,
 		TrustedProxies:        trustedProxies,
+		LoginPerMinute:        loginPerMinute,
+		SignUpPerMinute:       signUpPerMinute,
 	}
 	if err := validateJWTKeys(cfg.JWTSigningKeys, cfg.JWTActiveKID); err != nil {
 		return Config{}, err
@@ -427,8 +458,26 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
+// loadRateLimit reads a number of requests per minute. An unset variable is the
+// default; an empty one is an error, as for every other invalid value.
+func loadRateLimit(name string, def int) (int, error) {
+	limit, err := strconv.Atoi(strings.TrimSpace(env(name, strconv.Itoa(def))))
+	if err != nil || limit < 1 || limit > maxRateLimitPerMinute {
+		return 0, fmt.Errorf("%s: %w", name, ErrInvalidRateLimit)
+	}
+	return limit, nil
+}
+
 // parseTrustedProxies reads a comma-separated list of addresses and networks.
-// A single address becomes a network of one. A blank list is empty.
+// A single address becomes a network of one, and host bits are masked. A blank
+// list trusts no proxy.
+//
+// It refuses the whole list, rather than skip an entry, when one entry is:
+//   - empty or not an address or network, which is a typo: skipping it would
+//     count every client behind that proxy as one
+//   - an address with a zone, or an IPv4-mapped one: the resolver compares
+//     addresses without either, so the entry would never match
+//   - a /0 network, which would let any client choose its own address
 func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -444,7 +493,6 @@ func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
 			}
 			prefix = netip.PrefixFrom(addr, addr.BitLen())
 		}
-		// Client addresses are compared unmapped, so a mapped network never matches.
 		if prefix.Bits() == 0 || prefix.Addr().Is4In6() {
 			return nil, ErrInvalidTrustedProxies
 		}

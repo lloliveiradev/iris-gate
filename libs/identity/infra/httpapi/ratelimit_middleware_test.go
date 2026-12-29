@@ -71,13 +71,21 @@ func newRateLimitWorld(t *testing.T, rules func(limit application.RateLimit) []h
 	}
 	w := &rateLimitWorld{clock: &mutableClock{t: authTestNow}}
 	w.limiter = &recordingLimiter{RateLimiter: ratelimit.NewMemory(w.clock, 0)}
-	w.handler = httpapi.RateLimit(w.limiter, rules(limit)...)(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	w.handler = httpapi.RateLimit(countedBy(w.limiter, rules(limit))...)(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.served++
 		raw, err := io.ReadAll(r.Body)
 		w.body, w.bodyErr = string(raw), err
 		rw.WriteHeader(http.StatusNoContent)
 	}))
 	return w
+}
+
+// countedBy makes every rule count on limiter.
+func countedBy(limiter application.RateLimiter, rules []httpapi.RateLimitRule) []httpapi.RateLimitRule {
+	for i := range rules {
+		rules[i].Limiter = limiter
+	}
+	return rules
 }
 
 func ipRule(trusted ...netip.Prefix) func(application.RateLimit) []httpapi.RateLimitRule {
@@ -267,7 +275,7 @@ func TestRateLimit_LimiterFailureAnswers500(t *testing.T) {
 	}
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the request passed without being counted") })
 	rec := httptest.NewRecorder()
-	httpapi.RateLimit(failingLimiter{}, ipRule()(limit)...)(next).
+	httpapi.RateLimit(countedBy(failingLimiter{}, ipRule()(limit))...)(next).
 		ServeHTTP(rec, httptest.NewRequest(http.MethodPost, rateLimitTestPath, nil))
 
 	if rec.Code != http.StatusInternalServerError || problemCode(t, rec) != codeInternalError {

@@ -40,8 +40,10 @@ type RateLimitSubject func(r *http.Request) (subject string, ok bool)
 // RateLimitRule applies one limit to one kind of caller.
 type RateLimitRule struct {
 	// Name separates the counters of different rules ("login_ip").
-	Name    string
-	Limit   application.RateLimit
+	Name  string
+	Limit application.RateLimit
+	// Limiter holds the counters of the rule. Give each rule its own.
+	Limiter application.RateLimiter
 	Subject RateLimitSubject
 }
 
@@ -52,7 +54,7 @@ type RateLimitRule struct {
 //
 // A limiter failure answers 500: the routes behind this middleware are the
 // brute-force targets, so they do not run uncounted.
-func RateLimit(limiter application.RateLimiter, rules ...RateLimitRule) func(http.Handler) http.Handler {
+func RateLimit(rules ...RateLimitRule) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			for _, rule := range rules {
@@ -60,7 +62,7 @@ func RateLimit(limiter application.RateLimiter, rules ...RateLimitRule) func(htt
 				if !ok {
 					continue
 				}
-				decision, err := limiter.Allow(r.Context(), application.RateLimitKey{Rule: rule.Name, Subject: subject}, rule.Limit)
+				decision, err := rule.Limiter.Allow(r.Context(), application.RateLimitKey{Rule: rule.Name, Subject: subject}, rule.Limit)
 				if err != nil {
 					slog.LogAttrs(r.Context(), slog.LevelError, "rate_limit.allow", slog.String("rule", rule.Name), slog.Any("err", err))
 					problem(w, r, http.StatusInternalServerError, codeInternal, detailInternal)
@@ -105,7 +107,8 @@ func ClientIPSubject(resolver *ratelimit.ClientIPResolver) RateLimitSubject {
 // EmailSubject counts requests per `email` member of the JSON body, whatever
 // its case. The subject is an HMAC-SHA256 of the email under a random salt
 // that lives as long as the returned function, so it is only comparable inside
-// this process.
+// this process. Every call to EmailSubject draws a new salt: rules that share a
+// counter must share one returned function, or the same email counts twice.
 //
 // The body is left for the handler to read in full. A body with no readable
 // email, or longer than maxAuthBodyBytes, is not counted: the auth handlers

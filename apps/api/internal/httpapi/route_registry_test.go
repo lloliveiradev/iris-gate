@@ -43,6 +43,13 @@ func nopMiddleware(next http.Handler) http.Handler {
 
 func nopHandler(http.ResponseWriter, *http.Request) {}
 
+func unlimitedRateLimits() identityhttp.RateLimits {
+	return identityhttp.RateLimits{
+		SignUp: nopMiddleware, Login: nopMiddleware, RequestPasswordReset: nopMiddleware,
+		ConfirmPasswordReset: nopMiddleware, AcceptInvitation: nopMiddleware, ChangePassword: nopMiddleware, Reauthenticate: nopMiddleware,
+	}
+}
+
 // fullMounters wires every dependency a route needs to be mounted, behind
 // guard. The use cases are empty: tests that use it never reach a protected
 // handler. The JWKS has no key and answers an empty set.
@@ -50,6 +57,7 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 	return httpapi.Mounters{
 		Identity: identityhttp.Deps{
 			RequireAccess:          guard,
+			RateLimits:             unlimitedRateLimits(),
 			JWKS:                   &tokens.KeySet{},
 			SignUp:                 &identityapp.SignUpUseCase{},
 			VerifyEmail:            &identityapp.VerifyEmailUseCase{},
@@ -69,7 +77,7 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 			CreateInvitation:       &identityapp.InviteMemberUseCase{},
 			RevokeInvitation:       &identityapp.RevokeInvitationUseCase{},
 			AcceptInvitation:       &identityapp.AcceptInvitationUseCase{},
-			InvitationSessions:     identityhttp.NewInvitationSessionResolver(nil, nil),
+			InvitationSessions:     identityhttp.NewInvitationSessionResolver(nil),
 			ListAPIKeys:            &identityapp.ListAPIKeysUseCase{},
 			CreateAPIKey:           &identityapp.IssueAPIKeyUseCase{},
 			RollAPIKey:             &identityapp.RollAPIKeyUseCase{},
@@ -288,6 +296,22 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"GET /.well-known/jwks.json"},
+		},
+		"rate limits not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.RateLimits = identityhttp.RateLimits{}
+				return m
+			}(),
+			missing: []string{
+				"POST /v1/auth/signup",
+				"POST /v1/auth/login",
+				"POST /v1/auth/password-reset",
+				"POST /v1/auth/password-reset/confirm",
+				"POST /v1/auth/password-change",
+				"POST /v1/auth/reauthenticate",
+				"POST /v1/invitations/{token}/accept",
+			},
 		},
 		"signup not wired": {
 			mounters: func() httpapi.Mounters {

@@ -333,6 +333,8 @@ func setEnv(t *testing.T, env map[string]string) {
 		config.EnvRefreshTokenTTL,
 		config.EnvRefreshGraceWindow,
 		config.EnvTrustedProxies,
+		config.EnvRateLimitLoginPerMin,
+		config.EnvRateLimitSignUpPerMin,
 	}
 	for _, name := range vars {
 		t.Setenv(name, "") // registers the restore of the original value

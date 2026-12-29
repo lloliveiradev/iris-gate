@@ -252,6 +252,7 @@ func newSwitchRouteWorld(t *testing.T) *switchRouteWorld {
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
 		RequireAccess:  auth.RequireAccess,
+		RateLimits:     unlimitedRateLimits(),
 		Login:          loginUC,
 		RefreshSession: refreshUC,
 		Logout:         logoutUC,

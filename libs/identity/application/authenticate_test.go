@@ -369,8 +369,8 @@ func TestAuthenticateAccessToken_DashboardUser(t *testing.T) {
 	if p.Role != domain.RoleDeveloper || !slices.Equal(p.Permissions, domain.RolePermissions(domain.RoleDeveloper)) {
 		t.Fatalf("role = %q, permissions = %v; want the membership role", p.Role, p.Permissions)
 	}
-	if out.Merchant.ID != fakeMerchantID {
-		t.Fatalf("merchant = %s, want %s", out.Merchant.ID, fakeMerchantID)
+	if out.Merchant.ID != fakeMerchantID || out.User.ID != fakeUserID {
+		t.Fatalf("merchant = %s, user = %s; want %s and %s", out.Merchant.ID, out.User.ID, fakeMerchantID, fakeUserID)
 	}
 }
 
@@ -407,8 +407,8 @@ func TestAuthenticateAccessToken_PlatformUser(t *testing.T) {
 		p.Audience != domain.AudiencePlatform || p.PlatformRole != domain.PlatformAdmin {
 		t.Fatalf("principal = %+v", p)
 	}
-	if out.Merchant.ID != uuid.Nil {
-		t.Fatalf("platform principal got merchant %s", out.Merchant.ID)
+	if out.Merchant.ID != uuid.Nil || out.User.ID != fakeStaffID {
+		t.Fatalf("platform principal got merchant %s and user %s", out.Merchant.ID, out.User.ID)
 	}
 }
 

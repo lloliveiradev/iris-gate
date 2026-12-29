@@ -73,6 +73,16 @@ func NewAuthenticator(
 type authenticated struct {
 	principal domain.Principal
 	merchant  domain.Merchant
+	profile   principalProfile
+}
+
+// principalProfile is how the caller is shown to itself on GET /v1/me. It
+// takes no part in authorization and is never logged.
+type principalProfile struct {
+	// name is the name of the user or of the API key, empty when none is set.
+	name string
+	// email is empty for an API key.
+	email string
 }
 
 // Authenticate reads `Authorization: Bearer <credential>` and puts the
@@ -105,6 +115,7 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 
 		principal := auth.principal.WithRequestID(middleware.GetReqID(r.Context()))
 		ctx := contextWithPrincipal(r.Context(), principal, auth.merchant)
+		ctx = context.WithValue(ctx, ctxProfile, auth.profile)
 		slog.LogAttrs(ctx, slog.LevelDebug, "auth.ok",
 			slog.String("principal_type", string(principal.Type)),
 			slog.String("principal_id", principal.ID.String()),
@@ -125,7 +136,11 @@ func (a *Authenticator) resolve(ctx context.Context, token string) (authenticate
 		if err != nil {
 			return authenticated{}, err
 		}
-		return authenticated{principal: out.Principal, merchant: out.Merchant}, nil
+		return authenticated{
+			principal: out.Principal,
+			merchant:  out.Merchant,
+			profile:   principalProfile{name: out.APIKey.Name},
+		}, nil
 	}
 
 	if a.accessTokens == nil {
@@ -135,7 +150,11 @@ func (a *Authenticator) resolve(ctx context.Context, token string) (authenticate
 	if err != nil {
 		return authenticated{}, err
 	}
-	return authenticated{principal: out.Principal, merchant: out.Merchant}, nil
+	return authenticated{
+		principal: out.Principal,
+		merchant:  out.Merchant,
+		profile:   principalProfile{name: out.User.Name, email: out.User.Email},
+	}, nil
 }
 
 func rejectCredential(w http.ResponseWriter, r *http.Request, err error) {
@@ -294,6 +313,7 @@ type ctxKey int
 const (
 	ctxPrincipal ctxKey = iota
 	ctxMerchant
+	ctxProfile
 )
 
 func contextWithPrincipal(ctx context.Context, p domain.Principal, m domain.Merchant) context.Context {

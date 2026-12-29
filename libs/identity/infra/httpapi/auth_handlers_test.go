@@ -119,6 +119,11 @@ type sessionWorld struct {
 
 func newSessionWorld(t *testing.T) *sessionWorld {
 	t.Helper()
+	return newSessionWorldWithLimits(t, unlimitedRateLimits())
+}
+
+func newSessionWorldWithLimits(t *testing.T, limits httpapi.RateLimits) *sessionWorld {
+	t.Helper()
 	expiredAt, overlapEnd := authTestNow.Add(-time.Hour), authTestNow.Add(time.Hour)
 	expired := newSigningKey(t, authKIDExpired, &expiredAt)
 	w := &sessionWorld{
@@ -163,6 +168,7 @@ func newSessionWorld(t *testing.T) *sessionWorld {
 	httpapi.Mount(r, httpapi.Deps{
 		RequireAccess:  auth.RequireAccess,
 		JWKS:           keySet,
+		RateLimits:     limits,
 		Reauthenticate: application.NewReauthenticateUseCase(users, fakeHasher{}, tokens.NewAccessTokenIssuer(w.issuer), clock),
 		Clock:          clock,
 	})
@@ -792,6 +798,11 @@ type authSessionWorld struct {
 
 func newAuthSessionWorld(t *testing.T) *authSessionWorld {
 	t.Helper()
+	return newAuthSessionWorldWithLimits(t, unlimitedRateLimits())
+}
+
+func newAuthSessionWorldWithLimits(t *testing.T, limits httpapi.RateLimits) *authSessionWorld {
+	t.Helper()
 	clock := &mutableClock{t: authTestNow}
 	activeKey := newSigningKey(t, authKIDActive, nil)
 	keySet, err := tokens.ParseKeySet(signingKeysJSON(t, activeKey), authKIDActive, clock.Now())
@@ -939,6 +950,7 @@ func newAuthSessionWorld(t *testing.T) *authSessionWorld {
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
 		RequireAccess:  auth.RequireAccess,
+		RateLimits:     limits,
 		JWKS:           keySet,
 		Login:          loginUC,
 		RefreshSession: refreshUC,
@@ -1132,6 +1144,8 @@ func TestLogin_ValidationErrors(t *testing.T) {
 		"trailing tokens":       `{"email":"` + authFakeLoginEmail + `","password":"` + authFakePassword + `"}{}`,
 		"missing email":         `{"password":"` + authFakePassword + `"}`,
 		"malformed email":       `{"email":"not-an-email","password":"` + authFakePassword + `"}`,
+		"display name email":    `{"email":"a1 <` + authFakeLoginEmail + `>","password":"` + authFakePassword + `"}`,
+		"angle brackets email":  `{"email":"<` + authFakeLoginEmail + `>","password":"` + authFakePassword + `"}`,
 		"missing password":      `{"email":"` + authFakeLoginEmail + `"}`,
 		"empty password":        `{"email":"` + authFakeLoginEmail + `","password":""}`,
 		"password too long":     `{"email":"` + authFakeLoginEmail + `","password":"` + strings.Repeat("p", 129) + `"}`,

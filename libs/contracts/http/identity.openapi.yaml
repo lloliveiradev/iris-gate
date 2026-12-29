@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Iris Gate — Identity API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Identity and access: self-signup, sessions (access JWT plus rotating refresh
     token), members, invitations, API keys, the audit log and the platform
@@ -30,12 +30,16 @@ tags:
 paths:
   /v1/me:
     get:
-      operationId: getCurrentMerchant
-      summary: Resolve the merchant of the caller (auth gate test)
+      operationId: getCurrentPrincipal
+      summary: Who the caller is, for which merchant, and what it may do
       description: |
-        Protected endpoint. Requires `Authorization: Bearer <credential>`, either
-        an API key (`irk_<prefix>.<secret>`) or a dashboard access JWT. Returns the
-        merchant that owns the credential. Open to `pending` merchants.
+        Requires `Authorization: Bearer <credential>`: a secret or restricted API
+        key, or a dashboard access JWT. Returns the principal, the merchant it acts
+        for and its permissions, resolved on this request and never from token
+        claims. Open to `pending` merchants; a `suspended` one answers
+        `403 merchant_not_active`. A publishable key answers
+        `403 insufficient_scope` and a platform console token
+        `403 wrong_audience`.
       tags: [identity]
       security:
         - bearerAuth: []
@@ -46,7 +50,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Merchant'
+                $ref: '#/components/schemas/CurrentPrincipal'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -204,7 +208,7 @@ paths:
       description: |
         Always answers 202, whether or not the email belongs to a user, so the
         endpoint does not reveal which emails exist. The reset token is
-        single-use and valid for one hour. Rate limited.
+        single-use and valid for one hour. Rate limited per IP and per email.
       tags: [auth]
       security: []
       requestBody:
@@ -225,7 +229,7 @@ paths:
     post:
       operationId: confirmPasswordReset
       summary: Set a new password with a reset token
-      description: Revokes every refresh family of the user.
+      description: Revokes every refresh family of the user. Rate limited per IP.
       tags: [auth]
       security: []
       requestBody:
@@ -241,12 +245,16 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /v1/auth/password-change:
     post:
       operationId: changePassword
       summary: Change the password of the signed-in user
-      description: Revokes every refresh family of the user.
+      description: |
+        Revokes every refresh family of the user. Rate limited per IP and per
+        user, together with `POST /v1/auth/reauthenticate`.
       tags: [auth]
       security:
         - accessToken: []
@@ -263,6 +271,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /v1/auth/reauthenticate:
     post:
@@ -273,7 +283,7 @@ paths:
         token whose `auth_time` is now. Sensitive actions (creating or rolling an
         API key, changing a member role, transferring ownership) require an
         `auth_time` within the last 5 minutes and otherwise answer
-        `403 reauthentication_required`.
+        `403 reauthentication_required`. Rate limited per IP and per user.
       tags: [auth]
       security:
         - accessToken: []
@@ -296,6 +306,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /v1/auth/switch-merchant:
     post:
@@ -548,7 +560,8 @@ paths:
           An unauthenticated request without the password is rejected
           (`401 authentication_required`), so a leaked invitation email cannot
           hijack an existing account.
-        Rate limited.
+
+        Rate limited per IP and per invitation.
       tags: [invitations]
       security:
         - {}
@@ -970,6 +983,46 @@ components:
     MerchantStatus:
       type: string
       enum: [pending, active, suspended]
+
+    CurrentPrincipal:
+      type: object
+      additionalProperties: false
+      required: [principal, merchant, permissions]
+      properties:
+        principal:
+          $ref: '#/components/schemas/Principal'
+        merchant:
+          $ref: '#/components/schemas/Merchant'
+        permissions:
+          description: What the principal may do on the merchant.
+          type: array
+          items:
+            $ref: '#/components/schemas/Permission'
+
+    PrincipalType:
+      type: string
+      enum: [user, api_key]
+
+    Principal:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          $ref: '#/components/schemas/PrincipalType'
+        id:
+          description: The user id, or the API key id when `type` is `api_key`.
+          type: string
+          format: uuid
+        name:
+          description: Name of the user or of the API key. Absent when none is set.
+          type: string
+        email:
+          description: Present only when `type` is `user`.
+          type: string
+          format: email
+        audience:
+          $ref: '#/components/schemas/TokenAudience'
 
     MerchantPage:
       type: object

@@ -16,6 +16,8 @@ type AuthenticateAccessTokenOutput struct {
 	// Merchant is the merchant of a dashboard principal. It is the zero value
 	// for a platform principal, who acts across merchants.
 	Merchant domain.Merchant
+	// User is the account behind the principal.
+	User domain.User
 }
 
 // AuthenticateAccessTokenUseCase turns an access token into a principal. The
@@ -69,7 +71,8 @@ func (uc *AuthenticateAccessTokenUseCase) Execute(ctx context.Context, token str
 }
 
 func (uc *AuthenticateAccessTokenUseCase) merchantUser(ctx context.Context, claims AccessTokenClaims) (AuthenticateAccessTokenOutput, error) {
-	if err := uc.requireActiveUser(ctx, claims.UserID); err != nil {
+	user, err := uc.activeUser(ctx, claims.UserID)
+	if err != nil {
 		return AuthenticateAccessTokenOutput{}, err
 	}
 
@@ -96,11 +99,12 @@ func (uc *AuthenticateAccessTokenUseCase) merchantUser(ctx context.Context, clai
 	if err != nil {
 		return AuthenticateAccessTokenOutput{}, fmt.Errorf("build principal: %w", err)
 	}
-	return AuthenticateAccessTokenOutput{Principal: principal.WithSessionID(claims.SessionID), Merchant: merchant}, nil
+	return AuthenticateAccessTokenOutput{Principal: principal.WithSessionID(claims.SessionID), Merchant: merchant, User: user}, nil
 }
 
 func (uc *AuthenticateAccessTokenUseCase) platformUser(ctx context.Context, claims AccessTokenClaims) (AuthenticateAccessTokenOutput, error) {
-	if err := uc.requireActiveUser(ctx, claims.UserID); err != nil {
+	user, err := uc.activeUser(ctx, claims.UserID)
+	if err != nil {
 		return AuthenticateAccessTokenOutput{}, err
 	}
 
@@ -116,22 +120,23 @@ func (uc *AuthenticateAccessTokenUseCase) platformUser(ctx context.Context, clai
 	if err != nil {
 		return AuthenticateAccessTokenOutput{}, fmt.Errorf("build principal: %w", err)
 	}
-	return AuthenticateAccessTokenOutput{Principal: principal.WithSessionID(claims.SessionID)}, nil
+	return AuthenticateAccessTokenOutput{Principal: principal.WithSessionID(claims.SessionID), User: user}, nil
 }
 
-// requireActiveUser rejects a token whose user is gone or disabled.
-func (uc *AuthenticateAccessTokenUseCase) requireActiveUser(ctx context.Context, userID uuid.UUID) error {
+// activeUser loads the user behind a token and rejects the token when the user
+// is gone or disabled.
+func (uc *AuthenticateAccessTokenUseCase) activeUser(ctx context.Context, userID uuid.UUID) (domain.User, error) {
 	user, err := uc.users.GetByID(ctx, userID)
 	if errors.Is(err, domain.ErrUserNotFound) {
-		return rejectAccessToken("user not found")
+		return domain.User{}, rejectAccessToken("user not found")
 	}
 	if err != nil {
-		return fmt.Errorf("load user: %w", err)
+		return domain.User{}, fmt.Errorf("load user: %w", err)
 	}
 	if user.Status != domain.UserActive {
-		return rejectAccessToken("user is not active")
+		return domain.User{}, rejectAccessToken("user is not active")
 	}
-	return nil
+	return user, nil
 }
 
 func rejectAccessToken(reason string) error {

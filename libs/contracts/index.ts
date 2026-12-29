@@ -10,6 +10,7 @@ export namespace Identity {
 
   export type Merchant = Schemas['Merchant'];
   export type MerchantStatus = Schemas['MerchantStatus'];
+  export type CurrentPrincipal = Schemas['CurrentPrincipal'];
   export type Problem = Schemas['Problem'];
 
   export type Paths = IdentityRaw.paths;

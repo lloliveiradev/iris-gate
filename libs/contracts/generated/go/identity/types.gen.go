@@ -272,6 +272,24 @@ func (e MerchantStatus) Valid() bool {
 	}
 }
 
+// Defines values for PrincipalType.
+const (
+	PrincipalTypeApiKey PrincipalType = "api_key"
+	PrincipalTypeUser   PrincipalType = "user"
+)
+
+// Valid indicates whether the value is a known member of the PrincipalType enum.
+func (e PrincipalType) Valid() bool {
+	switch e {
+	case PrincipalTypeApiKey:
+		return true
+	case PrincipalTypeUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TokenAudience.
 const (
 	IrisDashboard TokenAudience = "iris-dashboard"
@@ -419,6 +437,15 @@ type CreatePlatformMerchantRequest struct {
 	OwnerEmail openapi_types.Email `json:"owner_email"`
 }
 
+// CurrentPrincipal defines model for CurrentPrincipal.
+type CurrentPrincipal struct {
+	Merchant Merchant `json:"merchant"`
+
+	// Permissions What the principal may do on the merchant.
+	Permissions []Permission `json:"permissions"`
+	Principal   Principal    `json:"principal"`
+}
+
 // Invitation defines model for Invitation.
 type Invitation struct {
 	CreatedAt time.Time           `json:"created_at"`
@@ -560,6 +587,24 @@ type PasswordResetRequest struct {
 
 // Permission A merchant permission (see the role matrix in the design docs), for example `payments.read`.
 type Permission = string
+
+// Principal defines model for Principal.
+type Principal struct {
+	Audience *TokenAudience `json:"audience,omitempty"`
+
+	// Email Present only when `type` is `user`.
+	Email *openapi_types.Email `json:"email,omitempty"`
+
+	// Id The user id, or the API key id when `type` is `api_key`.
+	Id openapi_types.UUID `json:"id"`
+
+	// Name Name of the user or of the API key. Absent when none is set.
+	Name *string       `json:"name,omitempty"`
+	Type PrincipalType `json:"type"`
+}
+
+// PrincipalType defines model for PrincipalType.
+type PrincipalType string
 
 // Problem defines model for Problem.
 type Problem struct {

@@ -908,6 +908,7 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 		// route that is not mounted.
 		Identity: identityhttp.Deps{
 			RequireAccess:        auth.RequireAccess,
+			RateLimits:           unlimitedRateLimits(),
 			JWKS:                 &tokens.KeySet{},
 			SignUp:               &identityapp.SignUpUseCase{},
 			VerifyEmail:          &identityapp.VerifyEmailUseCase{},
@@ -935,7 +936,7 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 				Transactor: invitations, Audit: w.audit, IDs: ids, Clock: clock,
 			}),
 			AcceptInvitation:   &identityapp.AcceptInvitationUseCase{},
-			InvitationSessions: identityhttp.NewInvitationSessionResolver(nil, nil),
+			InvitationSessions: identityhttp.NewInvitationSessionResolver(nil),
 			ListAPIKeys:        identityapp.NewListAPIKeysUseCase(w.apiKeys, clock),
 			CreateAPIKey:       createAPIKey,
 			RollAPIKey: identityapp.NewRollAPIKeyUseCase(identityapp.RollAPIKeyDeps{

@@ -659,6 +659,11 @@ type credentialWorld struct {
 
 func newCredentialWorld(t *testing.T, customLogger *slog.Logger) *credentialWorld {
 	t.Helper()
+	return newCredentialWorldWithLimits(t, customLogger, unlimitedRateLimits())
+}
+
+func newCredentialWorldWithLimits(t *testing.T, customLogger *slog.Logger, limits httpapi.RateLimits) *credentialWorld {
+	t.Helper()
 
 	clock := &credentialClock{t: credentialTestNow}
 	activeKey := newSigningKey(t, credentialFixtureKID, nil)
@@ -853,6 +858,7 @@ func newCredentialWorld(t *testing.T, customLogger *slog.Logger) *credentialWorl
 	r := chi.NewRouter()
 	httpapi.Mount(r, httpapi.Deps{
 		RequireAccess:        auth.RequireAccess,
+		RateLimits:           limits,
 		SignUp:               signUpUC,
 		VerifyEmail:          verifyEmailUC,
 		RequestPasswordReset: requestResetUC,
