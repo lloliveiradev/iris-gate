@@ -73,15 +73,12 @@ type InviteMemberDeps struct {
 // the same transaction, and only then sends the email. A mail failure is
 // logged and does not change the result: the invitation already exists.
 type InviteMemberUseCase struct {
-	tx            InvitationTransactor
-	audit         AuditLog
-	mail          Mailer
-	tokens        OpaqueTokenGen
-	ids           IDGen
-	clock         Clock
-	render        InvitationMessageFunc
-	acceptURLBase string
-	logger        *slog.Logger
+	tx       InvitationTransactor
+	audit    AuditLog
+	tokens   OpaqueTokenGen
+	ids      IDGen
+	clock    Clock
+	delivery invitationDelivery
 }
 
 // NewInviteMemberUseCase wires the use case. An empty or non-http(s) accept
@@ -95,15 +92,17 @@ func NewInviteMemberUseCase(deps InviteMemberDeps) (*InviteMemberUseCase, error)
 		return nil, err
 	}
 	return &InviteMemberUseCase{
-		tx:            deps.Transactor,
-		audit:         deps.Audit,
-		mail:          deps.Mail,
-		tokens:        deps.Tokens,
-		ids:           deps.IDs,
-		clock:         deps.Clock,
-		render:        deps.Render,
-		acceptURLBase: deps.AcceptURLBase,
-		logger:        deps.Logger,
+		tx:     deps.Transactor,
+		audit:  deps.Audit,
+		tokens: deps.Tokens,
+		ids:    deps.IDs,
+		clock:  deps.Clock,
+		delivery: invitationDelivery{
+			mail:          deps.Mail,
+			render:        deps.Render,
+			acceptURLBase: deps.AcceptURLBase,
+			logger:        deps.Logger,
+		},
 	}, nil
 }
 
@@ -177,7 +176,7 @@ func (uc *InviteMemberUseCase) Execute(ctx context.Context, in InviteMemberInput
 	if err != nil {
 		return InvitationSummary{}, err
 	}
-	uc.deliver(ctx, created, token)
+	uc.delivery.deliver(ctx, created, token)
 	return SummarizeInvitation(created, now), nil
 }
 
@@ -255,35 +254,6 @@ func (uc *InviteMemberUseCase) appendInvited(ctx context.Context, tx InvitationT
 		return fmt.Errorf("audit invitation: %w", err)
 	}
 	return nil
-}
-
-// deliver runs only after commit. Any failure is logged with the masked
-// address and swallowed: the invitation is already stored. The recipient is
-// the address on the row, not the raw input. token is the plaintext from this
-// call only; it is not stored and the failure line does not include it.
-func (uc *InviteMemberUseCase) deliver(ctx context.Context, created domain.Invitation, token string) {
-	acceptURL, err := invitationAcceptURL(uc.acceptURLBase, token)
-	if err != nil {
-		uc.logMailFailure(ctx, mailStageAcceptURL, created)
-		return
-	}
-	msg, err := uc.render(created.Email, token, created.Role, created.ExpiresAt, acceptURL)
-	if err != nil {
-		uc.logMailFailure(ctx, mailStageRender, created)
-		return
-	}
-	if err := uc.mail.Send(ctx, msg); err != nil {
-		uc.logMailFailure(ctx, mailStageSend, created)
-	}
-}
-
-func (uc *InviteMemberUseCase) logMailFailure(ctx context.Context, stage string, created domain.Invitation) {
-	uc.logger.LogAttrs(ctx, slog.LevelWarn, "invitation mail failed",
-		slog.String("stage", stage),
-		slog.String("recipient", MaskEmail(created.Email)),
-		slog.String("merchant_id", created.MerchantID.String()),
-		slog.String("invitation_id", created.ID.String()),
-	)
 }
 
 func invitedByActor(acted actor.Actor) string {
