@@ -82,7 +82,7 @@ Phases 8 and 9. Details in [`design/to-be.md`](design/to-be.md) section 4.
 - **Step-up:** creating or rolling API keys and changing member roles require a password re-check within 5 minutes (`auth_time`).
 - **One-time links** (email verification, invitation, password reset) are single-use, hashed and short-lived.
 - **Permissions:** roles map to permissions in code; handlers check permissions; a route registry test fails if a route has no declared permission. The UI only hides controls; the API enforces.
-- **Platform staff** tokens work only on `/v1/platform/*`; merchant tokens never do.
+- **Platform staff (implemented):** their tokens work on `/v1/platform/*` and never on a merchant route; merchant tokens never work on `/v1/platform/*` (403 `wrong_audience` both ways).
 
 ## 6. Tenant isolation
 

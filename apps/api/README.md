@@ -14,17 +14,17 @@ make -C apps/api dev
 The process listens on `http://localhost:8080` and logs JSON to stdout. `SIGINT` and `SIGTERM` stop the server with a 10 second shutdown timeout.
 
 > [!IMPORTANT]
-> Defaults are for localhost. The database roles are `iris_app`, `iris_worker` and `iris_migrator`, with the placeholder passwords of `infra/docker/.env.example`. An empty `ACQUIRER_URL` selects the in-memory fake acquirer. The API accepts an opaque `card_token`. It does not accept a PAN, CVV, or expiry.
+> Defaults are for localhost. The database roles are `iris_app`, `iris_worker`, `iris_platform` and `iris_migrator`, with the placeholder passwords of `infra/docker/.env.example`. An empty `ACQUIRER_URL` selects the in-memory fake acquirer. The API accepts an opaque `card_token`. It does not accept a PAN, CVV, or expiry.
 
 ## What main wires
 
-1. One `pgxpool` from `IRIS_APP_DATABASE_URL`, as `iris_app`: DML only, no DDL. Identity and payments share the `iris` database. The fraud worker uses a different database.
+1. One `pgxpool` from `IRIS_APP_DATABASE_URL`, as `iris_app`: DML only, no DDL. Identity and payments share the `iris` database. The fraud worker uses a different database. A second pool from `IRIS_PLATFORM_DATABASE_URL`, as the `SELECT`-only `iris_platform`, serves `GET /v1/platform/merchants`.
 2. No migrations. `make migrate` (repo root) runs `cmd/migrate`, which applies the embedded identity, then payments, SQL as `iris_migrator` from `IRIS_MIGRATOR_DATABASE_URL`.
 3. Identity use cases: create merchant, issue API key (Argon2id, secret returned once), revoke, authenticate.
 4. Payments use cases: create, authorize, capture. Authorize calls the acquirer port.
 5. One access middleware (`identityhttp.Authenticator`) on payment routes and on `GET /v1/me`, built per route from its `RouteSpec`. The credential is `Authorization: Bearer` with an API key (`irk_<prefix>.<secret>` secret, `irr_<prefix>.<secret>` restricted, `ipk_<prefix>` publishable) or, when `JWT_SIGNING_KEYS` and `JWT_ACTIVE_KID` are set, an EdDSA access token. Missing or invalid is 401. A revoked key is 403. A credential without the route's permission is 403 `insufficient_scope`, and a token of the other audience is 403 `wrong_audience`.
 6. Idempotency middleware only on `POST /v1/payment-intents`.
-7. The payments outbox relay, unless `RELAY_ENABLED=false`, on a second pool from `IRIS_WORKER_DATABASE_URL` (`iris_worker`). It polls every 250 ms, batches of 100, and publishes whatever topic is stored on the outbox row: `payments.payment_intent.created.v1`, `authorized.v1`, `captured.v1`, and `failed.v1`. It does not publish `fraud.assessment.requested.v1`.
+7. The payments outbox relay, unless `RELAY_ENABLED=false`, on its own pool from `IRIS_WORKER_DATABASE_URL` (`iris_worker`). It polls every 250 ms, batches of 100, and publishes whatever topic is stored on the outbox row: `payments.payment_intent.created.v1`, `authorized.v1`, `captured.v1`, and `failed.v1`. It does not publish `fraud.assessment.requested.v1`.
 
 chi adds request id, real IP, recover, and a 30 second timeout. `ReadHeaderTimeout` on the server is 5 seconds.
 
@@ -34,20 +34,22 @@ chi adds request id, real IP, recover, and a 30 second timeout. `ReadHeaderTimeo
 
 Errors use `application/problem+json`. Contracts are `libs/contracts/http/identity.openapi.yaml` and `payments.openapi.yaml`. Handlers live in the libs, not in this app.
 
-| Method | Path                                              | Access                                 |
-| ------ | ------------------------------------------------- | -------------------------------------- |
-| `GET`  | `/healthz`, `/readyz`                             | public                                 |
-| `GET`  | `/v1/me`                                          | any merchant principal                 |
-| `GET`  | `/v1/payment-intents`, `/v1/payment-intents/{id}` | `payments.read`                        |
-| `POST` | `/v1/payment-intents`                             | `payments.write` and `Idempotency-Key` |
-| `POST` | `/v1/payment-intents/{id}/authorize`              | `payments.write`                       |
-| `POST` | `/v1/payment-intents/{id}/capture`                | `payments.capture`                     |
+| Method        | Path                                                             | Access                                 |
+| ------------- | ---------------------------------------------------------------- | -------------------------------------- |
+| `GET`         | `/healthz`, `/readyz`                                            | public                                 |
+| `GET`         | `/v1/me`                                                         | any merchant principal                 |
+| `GET`         | `/v1/payment-intents`, `/v1/payment-intents/{id}`                | `payments.read`                        |
+| `POST`        | `/v1/payment-intents`                                            | `payments.write` and `Idempotency-Key` |
+| `POST`        | `/v1/payment-intents/{id}/authorize`                             | `payments.write`                       |
+| `POST`        | `/v1/payment-intents/{id}/capture`                               | `payments.capture`                     |
+| `GET`, `POST` | `/v1/platform/merchants`                                         | platform staff, `merchants.manage`     |
+| `POST`        | `/v1/platform/merchants/{id}/approve`, `/suspend`, `/reactivate` | platform staff, `merchants.manage`     |
 
 The table mirrors the route registry (`internal/httpapi/route_registry.go`), which collects the `RouteSpec` of every context. `NewRouter` refuses to start when the mounted routes and the registry differ. A publishable key is refused on every protected route above.
 
-Payment routes need an `active` merchant: a `pending` or `suspended` one answers 403 `merchant_not_active`. `GET /v1/me` stays open to a `pending` merchant. `irisctl create-merchant` creates a `pending` merchant, and the route that approves it comes with the platform task of phase 08.
+Payment routes need an `active` merchant: a `pending` or `suspended` one answers 403 `merchant_not_active`. `GET /v1/me` stays open to a `pending` merchant. `irisctl create-merchant` and signup create a `pending` merchant, which platform staff approve with `POST /v1/platform/merchants/{id}/approve`. `POST /v1/platform/merchants` creates an `active` one.
 
-Merchants and API keys are managed with `irisctl`, not over HTTP (`POST /v1/merchants`, `POST /v1/api-keys` and the revoke route answer 404). From the repo root:
+API keys are managed with `irisctl`, not over HTTP (`POST /v1/merchants`, `POST /v1/api-keys` and the revoke route answer 404). `irisctl` also creates merchants. From the repo root:
 
 ```bash
 make irisctl ARGS="create-merchant --legal-name <name> --document <14 digits> --contact-email <email>"
@@ -68,6 +70,7 @@ REST Client files in `tests/` exercise this surface. Before running them, create
 | `HTTP_ADDR`                  | `:8080`                                                                                                   |
 | `IRIS_APP_DATABASE_URL`      | `postgres://iris_app:iris_app@localhost:15432/iris?sslmode=disable`                                       |
 | `IRIS_WORKER_DATABASE_URL`   | `postgres://iris_worker:iris_worker@localhost:15432/iris?sslmode=disable`                                 |
+| `IRIS_PLATFORM_DATABASE_URL` | `postgres://iris_platform:iris_platform@localhost:15432/iris?sslmode=disable`                             |
 | `IRIS_MIGRATOR_DATABASE_URL` | `postgres://iris_migrator:iris_migrator@localhost:15432/iris?sslmode=disable`; read only by `cmd/migrate` |
 | `KAFKA_BROKER`               | `localhost:19092` (comma-separated)                                                                       |
 | `ENV`                        | `dev` (log field only)                                                                                    |
