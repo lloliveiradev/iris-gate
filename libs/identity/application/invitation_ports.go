@@ -91,6 +91,12 @@ type InvitationLister interface {
 // and expires_at is after now. The comparison is case-insensitive, matching
 // the citext column. The answer is only a bool: the row itself stays in the
 // database.
+//
+// HasPendingInvitation also locks the (merchant, email) pair until the
+// transaction ends, whatever it answers: a concurrent check of the same pair
+// waits, then sees what this transaction committed. So a false answer stays
+// true until the caller inserts its invitation and commits. It must run inside
+// the transaction that inserts.
 type InvitationPendingReader interface {
 	HasPendingInvitation(ctx context.Context, merchantID uuid.UUID, email string, now time.Time) (bool, error)
 }
@@ -109,7 +115,12 @@ type InvitationTx struct {
 
 // InvitationTransactor runs fn in one database transaction. It commits when
 // fn returns nil and rolls back otherwise. The conflict checks, the insert
-// and the audit row of an invitation all happen inside fn.
+// and the audit row of an invitation all happen inside fn. An invite takes its
+// locks in this order: the (merchant, email) pair (HasPendingInvitation, before
+// any other statement), the merchants row the insert references, then the audit
+// chain lock (AuditLog.Append, last). No other flow takes the pair lock, the
+// accept transaction included, so a holder of a row or audit lock never waits
+// for it.
 type InvitationTransactor interface {
 	InInvitationTx(ctx context.Context, fn func(ctx context.Context, tx InvitationTx) error) error
 }

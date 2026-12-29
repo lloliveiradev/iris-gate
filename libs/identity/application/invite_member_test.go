@@ -106,6 +106,35 @@ func TestInviteMember_Conflicts(t *testing.T) {
 	}
 }
 
+// An accept that commits between the two conflict reads moves the address from
+// "pending" to "active member". Reading the pending invitation first catches
+// it in one state or the other; the reverse order would miss both.
+func TestInviteMember_ConflictsWhenAnAcceptCommitsBetweenTheChecks(t *testing.T) {
+	t.Parallel()
+
+	merchantID := uuid.New()
+	invitee := mustUser(t, fixtureLoginEmail)
+	membership := mustMembership(t, merchantID, invitee.ID, domain.MembershipActive)
+	db := newInvitationDB()
+	db.addInvitation(mustInvitation(t, merchantID, fixtureLoginEmail, time.Time{}, false, false))
+	db.afterInviteRead = func(s *invitationSnapshot) {
+		if err := s.invitations[0].MarkAccepted(sessionNow); err != nil {
+			t.Errorf("MarkAccepted: %v", err)
+		}
+		s.users[strings.ToLower(invitee.Email)] = invitee
+		s.memberships[membershipKey{merchantID: merchantID, userID: invitee.ID}] = membership
+	}
+	h := newInviteHarness(t, db)
+
+	_, err := h.uc.Execute(t.Context(), h.input(merchantID, fixtureLoginEmail, domain.RoleAdmin))
+	if !errors.Is(err, application.ErrInvitationConflict) {
+		t.Fatalf("err = %v, want ErrInvitationConflict", err)
+	}
+	if db.commits.Load() != 0 || len(h.mail.Messages()) != 0 {
+		t.Fatalf("conflict wrote state: commits=%d mail=%d", db.commits.Load(), len(h.mail.Messages()))
+	}
+}
+
 func TestInviteMember_AllowsReinvite(t *testing.T) {
 	t.Parallel()
 

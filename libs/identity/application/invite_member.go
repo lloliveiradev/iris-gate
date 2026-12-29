@@ -196,11 +196,15 @@ func validateInviteMember(in InviteMemberInput) (actor.Actor, error) {
 	return acted, nil
 }
 
+// rejectInviteConflicts checks the pending invitation first: that check takes
+// the lock that serializes invitations of this address, and an accept turns a
+// pending invitation into a membership in one commit, so reading them in this
+// order cannot miss an accept that commits between the two reads.
 func rejectInviteConflicts(ctx context.Context, tx InvitationTx, merchantID uuid.UUID, email string, now time.Time) error {
-	if err := rejectActiveMember(ctx, tx, merchantID, email); err != nil {
+	if err := rejectPendingInvitation(ctx, tx, merchantID, email, now); err != nil {
 		return err
 	}
-	return rejectPendingInvitation(ctx, tx, merchantID, email, now)
+	return rejectActiveMember(ctx, tx, merchantID, email)
 }
 
 func rejectActiveMember(ctx context.Context, tx InvitationTx, merchantID uuid.UUID, email string) error {

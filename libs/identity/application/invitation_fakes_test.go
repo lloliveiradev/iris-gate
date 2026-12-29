@@ -82,6 +82,9 @@ type invitationDB struct {
 	// transaction becomes visible to the next READ COMMITTED statement.
 	afterClaim          func(*invitationSnapshot)
 	afterMembershipRead func(*invitationSnapshot)
+	// afterInviteRead does the same after the first conflict read of an invite
+	// transaction, whichever read that is.
+	afterInviteRead func(*invitationSnapshot)
 	// acceptSteps is the order in which the last accept transaction touched
 	// its rows, with consecutive repeats collapsed.
 	acceptSteps []string
@@ -220,6 +223,7 @@ func (db *invitationDB) invitation(id uuid.UUID) (domain.Invitation, bool) {
 
 func (db *invitationDB) InInvitationTx(ctx context.Context, fn func(context.Context, application.InvitationTx) error) error {
 	return db.inTransaction(ctx, func(snap *invitationSnapshot) error {
+		snap.afterInviteRead = db.afterInviteRead
 		return fn(ctx, application.InvitationTx{
 			Writer:      snap,
 			Pending:     snap,
@@ -324,6 +328,15 @@ type invitationSnapshot struct {
 	steps               []string
 	afterClaim          func(*invitationSnapshot)
 	afterMembershipRead func(*invitationSnapshot)
+	afterInviteRead     func(*invitationSnapshot)
+}
+
+// inviteReadDone runs afterInviteRead once.
+func (s *invitationSnapshot) inviteReadDone() {
+	if hook := s.afterInviteRead; hook != nil {
+		s.afterInviteRead = nil
+		hook(s)
+	}
 }
 
 // ClaimByTokenHash mirrors the conditional UPDATE: only a pending invitation
@@ -347,6 +360,7 @@ func (s *invitationSnapshot) ClaimByTokenHash(_ context.Context, tokenHash strin
 }
 
 func (s *invitationSnapshot) GetByEmail(_ context.Context, email string) (domain.User, error) {
+	defer s.inviteReadDone()
 	u, ok := s.users[strings.ToLower(email)]
 	if !ok {
 		return domain.User{}, domain.ErrUserNotFound
@@ -368,6 +382,7 @@ func (s *invitationSnapshot) Create(_ context.Context, inv domain.Invitation) er
 }
 
 func (s *invitationSnapshot) HasPendingInvitation(_ context.Context, merchantID uuid.UUID, email string, now time.Time) (bool, error) {
+	defer s.inviteReadDone()
 	for _, inv := range s.invitations {
 		if inv.MerchantID == merchantID && strings.EqualFold(inv.Email, email) && inv.Pending(now) {
 			return true, nil
