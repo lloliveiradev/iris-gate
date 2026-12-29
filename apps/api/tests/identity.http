@@ -1,13 +1,14 @@
 ### =============================================================
 ### Identity — HTTP test suite
-### Covers GET /v1/me, its auth gate, and the proof that the old
-### bootstrap routes are gone (phase 06, defect D8).
+### Covers GET /v1/me, its auth gate, and the proof that nobody can
+### bootstrap a merchant or an API key anonymously (defect D8).
 ###
 ### Endpoints under test:
 ###   GET  /v1/me                          (auth: Bearer irk_*.*)
 ###
-### Merchants and API keys are NOT managed over HTTP. Create them with
-### the operator CLI from the repo root:
+### Merchants are NOT created over HTTP, and creating an API key over
+### HTTP needs a user session. Create both with the operator CLI from
+### the repo root:
 ###
 ###   make irisctl ARGS="create-merchant --legal-name 'Acme' --document 12345678000100 --contact-email ops@acme.example.com"
 ###   make irisctl ARGS="issue-api-key --merchant-id <merchant id>"
@@ -91,9 +92,10 @@ PUT {{ base_url }}/v1/me
 Authorization: Bearer {{ api_key_token }}
 
 ### =============================================================
-### 4. REMOVED BOOTSTRAP ROUTES (AC6, defect D8)
-### These paths no longer exist. Every request below expects 404
-### (or 405) and must not create or revoke anything.
+### 4. NO OPEN BOOTSTRAP (AC6, defect D8)
+### The merchant routes do not exist (404 or 405). The API key routes
+### refuse an anonymous caller (401). No request below may create or
+### revoke anything.
 ### =============================================================
 
 ### 4.1 POST /v1/merchants (expect 404)
@@ -106,7 +108,7 @@ Content-Type: application/json
     "contact_email": "ops@acme.example.com"
 }
 
-### 4.2 POST /v1/api-keys (expect 404)
+### 4.2 POST /v1/api-keys without a credential (expect 401 missing_credentials)
 POST {{ base_url }}/v1/api-keys
 Content-Type: application/json
 
@@ -114,7 +116,7 @@ Content-Type: application/json
     "merchant_id": "{{ some_id }}"
 }
 
-### 4.3 POST /v1/api-keys/{id}/revoke (expect 404)
+### 4.3 POST /v1/api-keys/{id}/revoke without a credential (expect 401 missing_credentials)
 POST {{ base_url }}/v1/api-keys/{{ some_id }}/revoke
 
 ### 4.4 GET /v1/merchants (expect 404)

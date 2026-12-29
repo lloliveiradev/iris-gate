@@ -91,7 +91,7 @@ make irisctl ARGS="create-merchant --legal-name 'Acme Pagamentos LTDA' --documen
 make irisctl ARGS="issue-api-key --merchant-id <merchant id from the previous output>"
 ```
 
-`--active` is for local/dev onboarding; without it, new merchants start `pending` and payment routes return `403 merchant_not_active`. `issue-api-key` prints the secret once, on stdout. Copy it then; it is not stored. `make irisctl ARGS="revoke-api-key --id <key id>"` revokes a key. The API has no HTTP routes for these tasks.
+`--active` is for local/dev onboarding; without it, new merchants start `pending` and payment routes return `403 merchant_not_active`. `issue-api-key` prints the secret once, on stdout. Copy it then; it is not stored. `make irisctl ARGS="revoke-api-key --id <key id>"` revokes a key. The API has no HTTP route to create a merchant; a signed-in user manages the merchant's keys through `/v1/api-keys`.
 
 ### Calls worth trying
 

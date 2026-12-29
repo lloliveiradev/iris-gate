@@ -47,7 +47,7 @@ The table mirrors the route registry (`internal/httpapi/route_registry.go`), whi
 
 Payment routes need an `active` merchant: a `pending` or `suspended` one answers 403 `merchant_not_active`. `GET /v1/me` stays open to a `pending` merchant. `irisctl create-merchant` creates a `pending` merchant, and the route that approves it comes with the platform task of phase 08.
 
-Merchants and API keys are managed with `irisctl`, not over HTTP (`POST /v1/merchants`, `POST /v1/api-keys` and the revoke route answer 404). From the repo root:
+A merchant manages its own API keys over HTTP: `GET /v1/api-keys`, `POST /v1/api-keys`, `POST /v1/api-keys/{id}/roll` and `POST /v1/api-keys/{id}/revoke`. All four need `api_keys.manage` and stay open to a `pending` merchant. Create and roll also need step-up, so an API key cannot call them, and their answer is the only one that shows the new secret. An operator creates merchants (there is no HTTP route for it) and can issue or revoke any merchant's keys with `irisctl`. From the repo root:
 
 ```bash
 make irisctl ARGS="create-merchant --legal-name <name> --document <14 digits> --contact-email <email>"
@@ -59,7 +59,7 @@ Each command prints one JSON object on stdout. `issue-api-key` is the only one t
 
 `POST /v1/payment-intents` without `Idempotency-Key` returns 400. The same key and body replay the stored response and set `Idempotent-Replay`. The same key with a different body returns 409. Authorize and capture are idempotent in the domain: repeating the current status is a no-op. `pending → authorized → captured`, and `pending → failed`; any other transition is 409. An acquirer decline is persisted: the intent is saved `failed` with its `failure_code` and `payments.payment_intent.failed.v1` goes to the outbox in the same transaction; the authorize route still answers 200 with the `failed` intent. Get, authorize, and capture load by `(merchant_id, id)` and return 404 `payment_intent_not_found` for an intent owned by another merchant.
 
-REST Client files in `tests/` exercise this surface. Before running them, create a merchant and issue an API key from the repo root with `make irisctl` (`create-merchant`, then `issue-api-key`), paste the returned `secret` into `@api_key_token` in `tests/identity.http` and `tests/payment-intents.http` (and optionally a revoked key's secret into `@revoked_token` in `tests/identity.http`), then run the requests. `tests/identity.http` validates `GET /v1/me` (active, invalid, and revoked credentials) and confirms that the removed bootstrap routes (`POST /v1/merchants`, `POST /v1/api-keys`, `POST /v1/api-keys/{id}/revoke`, and `GET /v1/merchants`) return 404.
+REST Client files in `tests/` exercise this surface. Before running them, create a merchant and issue an API key from the repo root with `make irisctl` (`create-merchant`, then `issue-api-key`), paste the returned `secret` into `@api_key_token` in `tests/identity.http` and `tests/payment-intents.http` (and optionally a revoked key's secret into `@revoked_token` in `tests/identity.http`), then run the requests. `tests/identity.http` validates `GET /v1/me` (active, invalid, and revoked credentials) and confirms that nothing can be bootstrapped anonymously: `POST /v1/merchants` and `GET /v1/merchants` return 404, `POST /v1/api-keys` and `POST /v1/api-keys/{id}/revoke` return 401.
 
 ## Environment
 

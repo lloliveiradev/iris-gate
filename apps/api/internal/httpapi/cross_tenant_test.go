@@ -59,6 +59,14 @@ const (
 	inviteTokenFixture    = "fixture-cross-tenant-invite-token"
 	inviteAcceptURLBase   = "https://app.example.test/en/invitations"
 	inviteNotFoundCode    = "not_found"
+	managedKeyPrefixA     = "prefixmanageda00"
+	managedKeyPrefixB     = "prefixmanagedb00"
+	issuedKeyPrefix       = "prefixissued0000"
+	fakeKeyHash           = "fixture-key-hash"
+	createAPIKeyFields    = `"kind":"secret","name":"cross-tenant"}`
+	createAPIKeyBody      = `{` + createAPIKeyFields
+	apiKeyNotFoundCode    = "not_found"
+	reauthenticationCode  = "reauthentication_required"
 	crossTenantHelpMsg    = "tenant-scoped route %s has no cross-tenant case; add it to crossTenantProbes"
 )
 
@@ -104,6 +112,15 @@ const (
 	// merchant A's invitation as merchant B's owner and expects the same 404
 	// as for a missing id.
 	probeForeignInvitationRevoke
+	// probeAPIKeysRead calls GET /v1/api-keys as merchant B's owner and expects
+	// merchant B's key without merchant A's.
+	probeAPIKeysRead
+	// probeCreateAPIKey calls POST /v1/api-keys as merchant B's owner and
+	// expects the new key to belong to merchant B.
+	probeCreateAPIKey
+	// probeForeignAPIKey calls a POST /v1/api-keys/{id} action on merchant A's
+	// key as merchant B's owner and expects the same 404 as for a missing id.
+	probeForeignAPIKey
 	// probeCreate creates a resource with merchant A's idempotency key and
 	// expects it to belong to merchant B.
 	probeCreate
@@ -121,6 +138,10 @@ var crossTenantProbes = map[string]crossTenantProbe{
 	identityhttp.RouteListInvitations.Key():        probeInvitationsRead,
 	identityhttp.RouteCreateInvitation.Key():       probeCreateInvitation,
 	identityhttp.RouteRevokeInvitation.Key():       probeForeignInvitationRevoke,
+	identityhttp.RouteListAPIKeys.Key():            probeAPIKeysRead,
+	identityhttp.RouteCreateAPIKey.Key():           probeCreateAPIKey,
+	identityhttp.RouteRollAPIKey.Key():             probeForeignAPIKey,
+	identityhttp.RouteRevokeAPIKey.Key():           probeForeignAPIKey,
 	identityhttp.RouteListAuditEvents.Key():        probeAuditRead,
 	paymentshttp.RouteListPaymentIntents.Key():     probeTenantRead,
 	paymentshttp.RouteCreatePaymentIntent.Key():    probeCreate,
@@ -162,6 +183,8 @@ func (s merchantsByID) GetByID(_ context.Context, id uuid.UUID) (identitydomain.
 type acceptAnySecret struct{ identityapp.Hasher }
 
 func (acceptAnySecret) Verify(string, string) (bool, error) { return true, nil }
+
+func (acceptAnySecret) Hash(string) (string, error) { return fakeKeyHash, nil }
 
 type stubTokenVerifier map[identitydomain.Audience]map[string]identityapp.AccessTokenClaims
 
@@ -451,6 +474,82 @@ type staticInviteTokenGen struct{}
 
 func (staticInviteTokenGen) NewOpaqueToken() (string, error) { return inviteTokenFixture, nil }
 
+// memAPIKeys is an in-memory store of the API keys the management routes work
+// on, scoped to the merchant as the Postgres adapters are. The keys that
+// authenticate the suite's callers live in keysByPrefix.
+type memAPIKeys struct {
+	mu        sync.Mutex
+	byID      map[uuid.UUID]identitydomain.APIKey
+	merchants merchantsByID
+}
+
+func (r *memAPIKeys) snapshot() map[uuid.UUID]identitydomain.APIKey {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.byID)
+}
+
+func (r *memAPIKeys) GetByID(_ context.Context, merchantID, id uuid.UUID) (identitydomain.APIKey, error) {
+	k, ok := r.snapshot()[id]
+	if !ok || k.MerchantID != merchantID {
+		return identitydomain.APIKey{}, identitydomain.ErrAPIKeyNotFound
+	}
+	return k, nil
+}
+
+func (r *memAPIKeys) LockByID(ctx context.Context, merchantID, id uuid.UUID) (identitydomain.APIKey, error) {
+	return r.GetByID(ctx, merchantID, id)
+}
+
+func (r *memAPIKeys) ListByMerchant(_ context.Context, merchantID uuid.UUID) ([]identitydomain.APIKey, error) {
+	var out []identitydomain.APIKey
+	for _, k := range r.snapshot() {
+		if k.MerchantID == merchantID {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+func (r *memAPIKeys) Create(_ context.Context, k identitydomain.APIKey) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byID[k.ID] = k
+	return nil
+}
+
+func (r *memAPIKeys) SaveExpiry(ctx context.Context, merchantID, id uuid.UUID, expiresAt time.Time) error {
+	k, err := r.GetByID(ctx, merchantID, id)
+	if err != nil {
+		return err
+	}
+	k.ExpiresAt = &expiresAt
+	return r.Create(ctx, k)
+}
+
+func (r *memAPIKeys) Revoke(ctx context.Context, merchantID, id uuid.UUID, at time.Time) (identitydomain.APIKey, error) {
+	k, err := r.GetByID(ctx, merchantID, id)
+	if err != nil {
+		return identitydomain.APIKey{}, err
+	}
+	revoked, _ := k.Revoke(at)
+	return revoked, r.Create(ctx, revoked)
+}
+
+func (r *memAPIKeys) InIssueAPIKeyTx(ctx context.Context, fn func(context.Context, identityapp.IssueAPIKeyTx) error) error {
+	return fn(ctx, identityapp.IssueAPIKeyTx{Merchants: r.merchants, Keys: r})
+}
+
+func (r *memAPIKeys) InAPIKeyLifecycleTx(ctx context.Context, fn func(context.Context, identityapp.APIKeyLifecycleTx) error) error {
+	return fn(ctx, identityapp.APIKeyLifecycleTx{Keys: r})
+}
+
+type staticKeySecrets struct{}
+
+func (staticKeySecrets) NewToken() (string, string, error) {
+	return issuedKeyPrefix, fakeKeySecret, nil
+}
+
 // memAuditEvents is an in-memory AuditLog that mirrors AuditEventsRepo.ListByMerchant.
 type memAuditEvents struct {
 	mu     sync.Mutex
@@ -619,6 +718,7 @@ type tenantWorld struct {
 	audit         *memAuditEvents
 	members       *memMemberships
 	invitations   *memInvitations
+	apiKeys       *memAPIKeys
 	acquirer      *countingAcquirer
 	merchantA     uuid.UUID
 	merchantB     uuid.UUID
@@ -628,6 +728,8 @@ type tenantWorld struct {
 	ownerBID      uuid.UUID
 	invA          identitydomain.Invitation
 	invB          identitydomain.Invitation
+	keyA          identitydomain.APIKey
+	keyB          identitydomain.APIKey
 	tokenA        string
 	tokenB        string
 	pubTokenB     string
@@ -712,6 +814,17 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	}
 	invitations.byID[w.invA.ID] = w.invA
 	invitations.byID[w.invB.ID] = w.invB
+	managedKey := func(merchantID uuid.UUID, prefix string) identitydomain.APIKey {
+		return identitydomain.APIKey{
+			ID: uuid.New(), MerchantID: merchantID, Kind: identitydomain.APIKeySecret, Name: prefix, Prefix: prefix,
+			Hash: fakeKeyHash, Status: identitydomain.APIKeyActive, CreatedAt: now,
+		}
+	}
+	w.keyA, w.keyB = managedKey(w.merchantA, managedKeyPrefixA), managedKey(w.merchantB, managedKeyPrefixB)
+	w.apiKeys = &memAPIKeys{
+		byID:      map[uuid.UUID]identitydomain.APIKey{w.keyA.ID: w.keyA, w.keyB.ID: w.keyB},
+		merchants: merchants,
+	}
 	staff := stubStaffRepo{byUser: map[uuid.UUID]identitydomain.PlatformStaff{}}
 	verifier := stubTokenVerifier{
 		identitydomain.AudienceDashboard: {},
@@ -782,6 +895,12 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	if err != nil {
 		t.Fatalf("NewInviteMemberUseCase: %v", err)
 	}
+	createAPIKey, err := identityapp.NewIssueAPIKeyUseCase(identityapp.IssueAPIKeyDeps{
+		Tx: w.apiKeys, Audit: w.audit, Hasher: acceptAnySecret{}, Secrets: staticKeySecrets{}, Clock: clock, IDs: ids,
+	})
+	if err != nil {
+		t.Fatalf("NewIssueAPIKeyUseCase: %v", err)
+	}
 	w.router = mustRouter(t, httpapi.Mounters{
 		// The JWKS, credential, login, refresh, logout, re-authentication,
 		// switch-merchant and invitation-accept routes are not tenant-scoped;
@@ -817,7 +936,16 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 			}),
 			AcceptInvitation:   &identityapp.AcceptInvitationUseCase{},
 			InvitationSessions: identityhttp.NewInvitationSessionResolver(nil, nil),
-			ListAuditEvents:    identityapp.NewListAuditEventsUseCase(w.audit),
+			ListAPIKeys:        identityapp.NewListAPIKeysUseCase(w.apiKeys, clock),
+			CreateAPIKey:       createAPIKey,
+			RollAPIKey: identityapp.NewRollAPIKeyUseCase(identityapp.RollAPIKeyDeps{
+				Keys: w.apiKeys, Transactor: w.apiKeys, Audit: w.audit, Hasher: acceptAnySecret{},
+				Secrets: staticKeySecrets{}, IDs: ids, Clock: clock,
+			}),
+			RevokeAPIKey: identityapp.NewRevokeAPIKeyUseCase(identityapp.RevokeAPIKeyDeps{
+				Transactor: w.apiKeys, Audit: w.audit, IDs: ids, Clock: clock,
+			}),
+			ListAuditEvents: identityapp.NewListAuditEventsUseCase(w.audit),
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: paymentsapp.NewCreatePaymentIntentUseCase(w.intents, paymentsClock, paymentsIDs),
@@ -894,9 +1022,11 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 	before, writesBefore := world.intents.snapshot()
 	membersBefore := world.members.snapshot()
 	invitationsBefore := world.invitations.snapshot()
+	apiKeysBefore := world.apiKeys.snapshot()
 	auditBefore := len(world.audit.events)
 	createdByB := 0
 	invCreatedByB := 0
+	apiKeysCreatedByB := 0
 
 	probed := map[string]bool{}
 	for _, spec := range mustRegistry(t).Specs() {
@@ -936,6 +1066,13 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 			invCreatedByB++
 		case probeForeignInvitationRevoke:
 			world.probeForeignInvitationRevoke(t, spec)
+		case probeAPIKeysRead:
+			world.probeAPIKeysRead(t, spec)
+		case probeCreateAPIKey:
+			world.probeCreateAPIKey(t, spec)
+			apiKeysCreatedByB++
+		case probeForeignAPIKey:
+			world.probeForeignAPIKey(t, spec)
 		case probeCreate:
 			world.probeCreate(t, spec, intentA)
 			createdByB++
@@ -972,16 +1109,31 @@ func TestCrossTenant_EveryTenantRouteIsIsolated(t *testing.T) {
 		t.Errorf("merchant B's calls created %d invitations, want %d",
 			len(invAfter)-len(invitationsBefore), invCreatedByB)
 	}
-	if len(world.audit.events) != auditBefore+invCreatedByB {
-		t.Errorf("cross-tenant probes appended %d audit events, want %d", len(world.audit.events)-auditBefore, invCreatedByB)
+	apiKeysAfter := world.apiKeys.snapshot()
+	if !reflect.DeepEqual(apiKeysAfter[world.keyA.ID], apiKeysBefore[world.keyA.ID]) {
+		t.Errorf("merchant A's API key changed: %+v", apiKeysAfter[world.keyA.ID])
+	}
+	if len(apiKeysAfter) != len(apiKeysBefore)+apiKeysCreatedByB {
+		t.Errorf("merchant B's calls created %d API keys, want %d",
+			len(apiKeysAfter)-len(apiKeysBefore), apiKeysCreatedByB)
+	}
+	if wantAudits := invCreatedByB + apiKeysCreatedByB; len(world.audit.events) != auditBefore+wantAudits {
+		t.Errorf("cross-tenant probes appended %d audit events, want %d", len(world.audit.events)-auditBefore, wantAudits)
 	}
 	if world.acquirer.calls != 0 {
 		t.Errorf("the acquirer was called %d times on behalf of the wrong merchant", world.acquirer.calls)
 	}
 
 	// The probes above are meaningful: merchant A reaches its own intent, its
-	// own members, its own invitations and its own audit events, without seeing
-	// merchant B or platform rows.
+	// own members, its own invitations, its own API keys and its own audit
+	// events, without seeing merchant B or platform rows.
+	ownAPIKeys := world.do(http.MethodGet, identityhttp.RouteListAPIKeys.Pattern, world.userTokens["owner_a"], "", "")
+	if ownAPIKeys.Code != http.StatusOK || !strings.Contains(ownAPIKeys.Body.String(), world.keyA.ID.String()) {
+		t.Errorf("merchant A reading its own API keys: status %d body=%s", ownAPIKeys.Code, ownAPIKeys.Body)
+	}
+	if strings.Contains(ownAPIKeys.Body.String(), world.keyB.ID.String()) || strings.Contains(ownAPIKeys.Body.String(), issuedKeyPrefix) {
+		t.Errorf("merchant A API key listing leaked merchant B data: %s", ownAPIKeys.Body)
+	}
 	ownInvitations := world.do(http.MethodGet, identityhttp.RouteListInvitations.Pattern, world.userTokens["owner_a"], "", "")
 	if ownInvitations.Code != http.StatusOK || !strings.Contains(ownInvitations.Body.String(), world.invA.ID.String()) {
 		t.Errorf("merchant A reading its own invitations: status %d body=%s", ownInvitations.Code, ownInvitations.Body)
@@ -1351,6 +1503,123 @@ func TestCrossTenant_InvitationRoutesPermissions(t *testing.T) {
 		{"revoke secret key denied", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.tokenB, http.StatusForbidden, insufficientScopeCode},
 		{"revoke publishable key denied", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
 		{"revoke platform denied", http.MethodPost, strings.ReplaceAll(identityhttp.RouteRevokeInvitation.Pattern, idParam, uuid.NewString()), "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := w.do(tc.method, tc.path, tc.token, "", tc.body)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantCode, rec.Body)
+			}
+			if tc.wantTitle != "" && problemTitle(t, rec) != tc.wantTitle {
+				t.Fatalf("problem title = %q, want %q; body=%s", problemTitle(t, rec), tc.wantTitle, rec.Body)
+			}
+		})
+	}
+}
+
+// probeAPIKeysRead calls GET /v1/api-keys as merchant B's owner and verifies it
+// sees merchant B's key and never merchant A's.
+func (w *tenantWorld) probeAPIKeysRead(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	rec := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", "")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, w.keyB.ID.String()) {
+		t.Errorf("%s as merchant B owner: status %d body=%s, want 200 with key %s", spec.Key(), rec.Code, body, w.keyB.ID)
+	}
+	for name, leaked := range map[string]string{
+		"merchant A key id":     w.keyA.ID.String(),
+		"merchant A key prefix": managedKeyPrefixA,
+		"merchant A id":         w.merchantA.String(),
+		"a key hash":            fakeKeyHash,
+	} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("%s as merchant B owner leaked %s: %s", spec.Key(), name, body)
+		}
+	}
+}
+
+// probeCreateAPIKey calls POST /v1/api-keys as merchant B's owner, first naming
+// merchant A in the body, which is refused, and then without a merchant,
+// verifying that the created key belongs to merchant B.
+func (w *tenantWorld) probeCreateAPIKey(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	namingA := `{"merchant_id":"` + w.merchantA.String() + `",` + createAPIKeyFields
+	if rec := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", namingA); rec.Code != http.StatusBadRequest {
+		t.Errorf("%s naming merchant A: status %d body=%s, want 400", spec.Key(), rec.Code, rec.Body)
+	}
+	rec := w.do(spec.Method, spec.Pattern, w.userTokens["owner"], "", createAPIKeyBody)
+	if rec.Code != http.StatusCreated {
+		t.Errorf("%s as merchant B owner: status %d body=%s, want 201", spec.Key(), rec.Code, rec.Body)
+		return
+	}
+	var out struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode API key: %v body=%s", err, rec.Body)
+	}
+	if stored, ok := w.apiKeys.snapshot()[out.ID]; !ok || stored.MerchantID != w.merchantB {
+		t.Errorf("%s as merchant B owner stored key %s under merchant %s, want merchant B", spec.Key(), out.ID, stored.MerchantID)
+	}
+}
+
+// probeForeignAPIKey calls spec on merchant A's key as merchant B's owner and
+// expects the same 404 as for a missing id.
+func (w *tenantWorld) probeForeignAPIKey(t *testing.T, spec httproute.RouteSpec) {
+	t.Helper()
+	foreign := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, w.keyA.ID.String()), w.userTokens["owner"], "", "")
+	absent := w.do(spec.Method, strings.ReplaceAll(spec.Pattern, idParam, uuid.NewString()), w.userTokens["owner"], "", "")
+	if foreign.Code != http.StatusNotFound || problemTitle(t, foreign) != apiKeyNotFoundCode {
+		t.Errorf("%s on merchant A's key as merchant B owner: status %d body=%s, want 404 %s",
+			spec.Key(), foreign.Code, foreign.Body, apiKeyNotFoundCode)
+	}
+	if foreign.Code != absent.Code || foreign.Body.String() != absent.Body.String() {
+		t.Errorf("%s: the answer for merchant A's key differs from the answer for a missing key:\n%s\n%s",
+			spec.Key(), foreign.Body, absent.Body)
+	}
+}
+
+// REG1 + REG2 + KEY7: API key routes require api_keys.manage and stay open to
+// pending merchants. Create and roll require step-up, which no API key passes;
+// list and revoke do not.
+func TestCrossTenant_APIKeyRoutesPermissions(t *testing.T) {
+	t.Parallel()
+
+	w := newTenantWorld(t)
+	collection := identityhttp.RouteListAPIKeys.Pattern
+	roll := strings.ReplaceAll(identityhttp.RouteRollAPIKey.Pattern, idParam, uuid.NewString())
+	revoke := strings.ReplaceAll(identityhttp.RouteRevokeAPIKey.Pattern, idParam, uuid.NewString())
+	cases := []struct {
+		name      string
+		method    string
+		path      string
+		body      string
+		token     string
+		wantCode  int
+		wantTitle string
+	}{
+		{"list developer", http.MethodGet, collection, "", w.userTokens["developer"], http.StatusOK, ""},
+		{"list pending owner", http.MethodGet, collection, "", w.userTokens["pending_owner"], http.StatusOK, ""},
+		{"list stale auth_time allowed", http.MethodGet, collection, "", w.userTokens["owner_stale"], http.StatusOK, ""},
+		{"list viewer denied", http.MethodGet, collection, "", w.userTokens["viewer"], http.StatusForbidden, insufficientScopeCode},
+		{"list publishable key denied", http.MethodGet, collection, "", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"list platform denied", http.MethodGet, collection, "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+		{"create pending owner", http.MethodPost, collection, createAPIKeyBody, w.userTokens["pending_owner"], http.StatusCreated, ""},
+		{"create stale auth_time denied", http.MethodPost, collection, createAPIKeyBody, w.userTokens["owner_stale"], http.StatusForbidden, reauthenticationCode},
+		{"create secret key denied", http.MethodPost, collection, createAPIKeyBody, w.tokenB, http.StatusForbidden, reauthenticationCode},
+		{"create viewer denied", http.MethodPost, collection, createAPIKeyBody, w.userTokens["viewer"], http.StatusForbidden, insufficientScopeCode},
+		{"create publishable key denied", http.MethodPost, collection, createAPIKeyBody, w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"create platform denied", http.MethodPost, collection, createAPIKeyBody, w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+		{"roll recent auth_time reaches lookup", http.MethodPost, roll, "", w.userTokens["owner"], http.StatusNotFound, apiKeyNotFoundCode},
+		{"roll stale auth_time denied", http.MethodPost, roll, "", w.userTokens["owner_stale"], http.StatusForbidden, reauthenticationCode},
+		{"roll secret key denied", http.MethodPost, roll, "", w.tokenB, http.StatusForbidden, reauthenticationCode},
+		{"roll viewer denied", http.MethodPost, roll, "", w.userTokens["viewer"], http.StatusForbidden, insufficientScopeCode},
+		{"roll platform denied", http.MethodPost, roll, "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
+		{"revoke stale auth_time reaches lookup", http.MethodPost, revoke, "", w.userTokens["owner_stale"], http.StatusNotFound, apiKeyNotFoundCode},
+		{"revoke viewer denied", http.MethodPost, revoke, "", w.userTokens["viewer"], http.StatusForbidden, insufficientScopeCode},
+		{"revoke publishable key denied", http.MethodPost, revoke, "", w.pubTokenB, http.StatusForbidden, insufficientScopeCode},
+		{"revoke platform denied", http.MethodPost, revoke, "", w.userTokens["platform"], http.StatusForbidden, wrongAudienceCode},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
