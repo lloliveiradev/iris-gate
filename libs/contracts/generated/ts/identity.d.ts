@@ -294,7 +294,8 @@ export interface paths {
          * Transfer ownership to another active member
          * @description Only the current `owner` can call it, and it needs step-up
          *     (`403 reauthentication_required`). The current owner becomes `admin`.
-         *     There is exactly one owner per merchant.
+         *     There is exactly one owner per merchant; if the owner changed before the
+         *     transfer completed, the endpoint answers `409 owner_mismatch`.
          */
         post: operations["transferOwnership"];
         delete?: never;
@@ -328,7 +329,7 @@ export interface paths {
          * Change the role of a member
          * @description Requires `members.manage` and step-up (`403 reauthentication_required`).
          *     The role cannot be set to `owner` (use ownership transfer) and the owner
-         *     cannot be demoted.
+         *     cannot be demoted (`409 cannot_change_owner`).
          */
         patch: operations["changeMemberRole"];
         trace?: never;
@@ -863,9 +864,9 @@ export interface components {
             /**
              * @description Stable error code, for example `invalid_credentials`,
              *     `reauthentication_required`, `merchant_not_active`,
-             *     `concurrent_refresh`, `refresh_token_reused`, `cannot_remove_owner`,
-             *     `invitation_unavailable`, `invalid_status_transition`,
-             *     `rate_limited`, `validation_error`.
+             *     `concurrent_refresh`, `refresh_token_reused`, `cannot_change_owner`,
+             *     `cannot_remove_owner`, `owner_mismatch`, `invitation_unavailable`,
+             *     `invalid_status_transition`, `rate_limited`, `validation_error`.
              */
             code?: string;
         } & {
@@ -909,7 +910,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description State conflict (`concurrent_refresh`, `cannot_remove_owner`, `invalid_status_transition`, duplicate email or document). */
+        /** @description State conflict (`concurrent_refresh`, `cannot_change_owner`, `cannot_remove_owner`, `owner_mismatch`, `invalid_status_transition`, duplicate email or document). */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -1290,6 +1291,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -1314,6 +1316,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
