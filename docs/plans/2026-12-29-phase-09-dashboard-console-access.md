@@ -15,18 +15,18 @@ This plan schedules the work, fixes the interfaces between tasks, surfaces gaps 
 
 Read from the code at `b8dd68e` (`main`), plus the open phase 08 branches.
 
-| Fact                                                                                                                                                                                                                                      | Source                                                                                      |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| The session stores `apiKey` and `merchant { id, legalName, status }`; `status` is a snapshot taken at login, so an approval would not show until the next login                                                                           | `apps/web/src/lib/session.ts:6-13`                                                          |
-| The SDK has seven methods and one credential option, `apiKey`. Only `apps/web` consumes it                                                                                                                                                | `libs/sdk-web/src/client.ts`                                                                |
-| On `main`, `GET /v1/me` returns a bare `Merchant`. **08.13b (PR #114) changes it to `{ principal, merchant, permissions }`** (`CurrentPrincipal`). This phase builds on that shape, so **09.1 starts only after #114 merges**             | `libs/identity/infra/httpapi/handlers.go:297`; branch `feat/08.13b-rate-limit-wiring-and-me` |
-| `/v1/me` answers 403 `merchant_not_active` for a `suspended` merchant and 403 `wrong_audience` for a platform token                                                                                                                       | `libs/identity/infra/httpapi/middleware.go:205-275`                                         |
-| Refresh for a suspended merchant, a removed member or a disabled user revokes the family and answers 401 `invalid_token`                                                                                                                  | `libs/identity/application/refresh_session.go:161-165`, `auth_handlers.go:258`              |
-| Login picks the oldest active membership whose merchant is not suspended; with none it answers the generic 401 `invalid_credentials`                                                                                                      | `libs/identity/application/login.go:143-159`                                                |
-| Emails already link to `/en/verify-email/<token>`, `/en/password-reset/<token>` and `/en/invitations/<token>` under `PUBLIC_WEB_URL`. The page routes below must match these paths                                                        | `apps/api/cmd/api/access.go:23-27`                                                          |
-| `irisctl bootstrap-admin` prints a `password_setup` token, not a page URL. `POST /v1/auth/password-reset/confirm` accepts it, so `/en/password-reset/<token>` works for the first admin                                                    | `apps/api/cmd/irisctl/cli.go:38-41`, `confirm_password_reset.go:96-111`                     |
-| Step-up is required on four routes: create key, roll key, change role, transfer ownership                                                                                                                                                 | `api_key_handlers.go:44,53`, `member_handlers.go:37,54`                                     |
-| There is no dialog component in `src/components/ui/`, no unit test in `apps/web`, and `e2e/landing.spec.ts` asserts copy that no longer exists. CI runs typecheck, lint, test and build for the web app, not Playwright                    | `apps/web`, `.github/workflows/ci.yml:456-473`                                              |
+| Fact                                                                                                                                                                                                                          | Source                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| The session stores `apiKey` and `merchant { id, legalName, status }`; `status` is a snapshot taken at login, so an approval would not show until the next login                                                               | `apps/web/src/lib/session.ts:6-13`                                                           |
+| The SDK has seven methods and one credential option, `apiKey`. Only `apps/web` consumes it                                                                                                                                    | `libs/sdk-web/src/client.ts`                                                                 |
+| On `main`, `GET /v1/me` returns a bare `Merchant`. **08.13b (PR #114) changes it to `{ principal, merchant, permissions }`** (`CurrentPrincipal`). This phase builds on that shape, so **09.1 starts only after #114 merges** | `libs/identity/infra/httpapi/handlers.go:297`; branch `feat/08.13b-rate-limit-wiring-and-me` |
+| `/v1/me` answers 403 `merchant_not_active` for a `suspended` merchant and 403 `wrong_audience` for a platform token                                                                                                           | `libs/identity/infra/httpapi/middleware.go:205-275`                                          |
+| Refresh for a suspended merchant, a removed member or a disabled user revokes the family and answers 401 `invalid_token`                                                                                                      | `libs/identity/application/refresh_session.go:161-165`, `auth_handlers.go:258`               |
+| Login picks the oldest active membership whose merchant is not suspended; with none it answers the generic 401 `invalid_credentials`                                                                                          | `libs/identity/application/login.go:143-159`                                                 |
+| Emails already link to `/en/verify-email/<token>`, `/en/password-reset/<token>` and `/en/invitations/<token>` under `PUBLIC_WEB_URL`. The page routes below must match these paths                                            | `apps/api/cmd/api/access.go:23-27`                                                           |
+| `irisctl bootstrap-admin` prints a `password_setup` token, not a page URL. `POST /v1/auth/password-reset/confirm` accepts it, so `/en/password-reset/<token>` works for the first admin                                       | `apps/api/cmd/irisctl/cli.go:38-41`, `confirm_password_reset.go:96-111`                      |
+| Step-up is required on four routes: create key, roll key, change role, transfer ownership                                                                                                                                     | `api_key_handlers.go:44,53`, `member_handlers.go:37,54`                                      |
+| There is no dialog component in `src/components/ui/`, no unit test in `apps/web`, and `e2e/landing.spec.ts` asserts copy that no longer exists. CI runs typecheck, lint, test and build for the web app, not Playwright       | `apps/web`, `.github/workflows/ci.yml:456-473`                                               |
 
 ## 2. Delivery model
 
@@ -39,30 +39,30 @@ Read from the code at `b8dd68e` (`main`), plus the open phase 08 branches.
 
 ### Tasks, dependencies and parallelism
 
-| Task  | Slice                                               | Depends on            | Est. lines | Wave |
-| ----- | --------------------------------------------------- | --------------------- | ---------- | ---- |
-| 09.1  | SDK identity client and client-IP forwarding        | PR #114               | 600        | A    |
-| 09.2  | Session primitives (pure modules), message skeleton | PR #114               | 650        | A    |
-| 09.3  | API: `GET /v1/me/memberships`                       | PR #114, **Q1**       | 500        | A    |
-| 09.4  | API: `PATCH /v1/me`                                 | 09.3, **Q1**          | 450        | A    |
-| 09.5  | **Cutover:** user login, proxy refresh, suspended   | 09.1, 09.2            | 800        | B    |
-| 09.6  | Sign-up and verify email                            | 09.1, 09.2            | 600        | B    |
-| 09.7  | Forgot and reset password                           | 09.1, 09.2            | 450        | B    |
-| 09.8  | Permission-aware shell, pending banner, dialog      | 09.5                  | 650        | C    |
-| 09.9  | Accept invitation                                   | 09.5                  | 450        | C    |
-| 09.10 | Platform login and merchant list                    | 09.5                  | 700        | C    |
-| 09.11 | Step-up dialog and retry                            | 09.8                  | 450        | D    |
-| 09.12 | Team: list, invite, revoke invitation, remove       | 09.8                  | 750        | D    |
-| 09.13 | API keys: list, publishable key, revoke             | 09.8                  | 550        | D    |
-| 09.14 | Audit log                                           | 09.8                  | 450        | D    |
-| 09.15 | Profile: change password                            | 09.8                  | 400        | D    |
-| 09.16 | Platform: create, approve, suspend, reactivate      | 09.8, 09.10           | 650        | D    |
-| 09.17 | Merchant switcher                                   | 09.3, 09.8            | 500        | D    |
-| 09.18 | Team: change role                                   | 09.11, 09.12          | 350        | E    |
-| 09.19 | API keys: create and roll, secret shown once        | 09.11, 09.13          | 650        | E    |
-| 09.20 | Profile: change name                                | 09.4, 09.15           | 250        | E    |
-| 09.21 | Playwright acceptance suite                         | 09.5 to 09.19         | 700        | F    |
-| 09.22 | Phase verification and docs                         | all                   | 250        | F    |
+| Task  | Slice                                               | Depends on      | Est. lines | Wave |
+| ----- | --------------------------------------------------- | --------------- | ---------- | ---- |
+| 09.1  | SDK identity client and client-IP forwarding        | PR #114         | 600        | A    |
+| 09.2  | Session primitives (pure modules), message skeleton | PR #114         | 650        | A    |
+| 09.3  | API: `GET /v1/me/memberships`                       | PR #114, **Q1** | 500        | A    |
+| 09.4  | API: `PATCH /v1/me`                                 | 09.3, **Q1**    | 450        | A    |
+| 09.5  | **Cutover:** user login, proxy refresh, suspended   | 09.1, 09.2      | 800        | B    |
+| 09.6  | Sign-up and verify email                            | 09.1, 09.2      | 600        | B    |
+| 09.7  | Forgot and reset password                           | 09.1, 09.2      | 450        | B    |
+| 09.8  | Permission-aware shell, pending banner, dialog      | 09.5            | 650        | C    |
+| 09.9  | Accept invitation                                   | 09.5            | 450        | C    |
+| 09.10 | Platform login and merchant list                    | 09.5            | 700        | C    |
+| 09.11 | Step-up dialog and retry                            | 09.8            | 450        | D    |
+| 09.12 | Team: list, invite, revoke invitation, remove       | 09.8            | 750        | D    |
+| 09.13 | API keys: list, publishable key, revoke             | 09.8            | 550        | D    |
+| 09.14 | Audit log                                           | 09.8            | 450        | D    |
+| 09.15 | Profile: change password                            | 09.8            | 400        | D    |
+| 09.16 | Platform: create, approve, suspend, reactivate      | 09.8, 09.10     | 650        | D    |
+| 09.17 | Merchant switcher                                   | 09.3, 09.8      | 500        | D    |
+| 09.18 | Team: change role                                   | 09.11, 09.12    | 350        | E    |
+| 09.19 | API keys: create and roll, secret shown once        | 09.11, 09.13    | 650        | E    |
+| 09.20 | Profile: change name                                | 09.4, 09.15     | 250        | E    |
+| 09.21 | Playwright acceptance suite                         | 09.5 to 09.19   | 700        | F    |
+| 09.22 | Phase verification and docs                         | all             | 250        | F    |
 
 - **Disjoint, safe to run in parallel:** `09.1 | 09.2 | 09.3`; then `09.5 | 09.6 | 09.7`; then `09.8 | 09.9 | 09.10`; then `09.11 | 09.12 | 09.13 | 09.14 | 09.15 | 09.16 | 09.17`; then `09.18 | 09.19 | 09.20`.
 - **Must be serial:** 09.3 then 09.4 (same contract file and `Routes()`); 09.5 then 09.10 (both edit `src/proxy.ts` and `session.ts`).
@@ -71,16 +71,16 @@ Read from the code at `b8dd68e` (`main`), plus the open phase 08 branches.
 
 ### Shared files
 
-| File                                           | Edited by                                     | Rule that keeps merges clean                                                                                                                                                                          |
-| ---------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/messages/{en,pt,es}.json`            | every web task                                | 09.2 creates one multi-line namespace per task, each with a `title` key in all three locales. A task edits only its own namespace, so two tasks never touch adjacent lines                              |
-| `apps/web/src/components/dashboard/nav-items.ts` | 09.12 to 09.15                              | 09.8 creates it. One array entry per task; a conflict here is a trivial keep-both                                                                                                                     |
-| `src/components/dashboard/sidebar.tsx` | 09.8, then 09.15 (footer) and 09.17 (header) | Different blocks of the file; 09.8 leaves both slots in place |
-| `apps/web/src/proxy.ts`, `src/lib/session.ts`  | 09.5, then 09.10                              | Serial                                                                                                                                                                                                |
-| `apps/web/src/lib/api-client.ts`               | 09.1 (`publicClient`), 09.5, 09.10            | Serial by dependency                                                                                                                                                                                  |
-| `libs/sdk-web/src/client.ts`                   | 09.1; one method each in 09.17 and 09.20      | 09.1 ships every phase 08 operation at once                                                                                                                                                           |
-| `libs/contracts/http/identity.openapi.yaml`    | 09.3, then 09.4                               | Serial                                                                                                                                                                                                |
-| `AGENTS.md`, `README.md`, `apps/web/README.md` | 09.5 (login and session), 09.22 (the rest)    | Both land after #114 and #115                                                                                                                                                                         |
+| File                                             | Edited by                                    | Rule that keeps merges clean                                                                                                                                               |
+| ------------------------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/messages/{en,pt,es}.json`              | every web task                               | 09.2 creates one multi-line namespace per task, each with a `title` key in all three locales. A task edits only its own namespace, so two tasks never touch adjacent lines |
+| `apps/web/src/components/dashboard/nav-items.ts` | 09.12 to 09.15                               | 09.8 creates it. One array entry per task; a conflict here is a trivial keep-both                                                                                          |
+| `src/components/dashboard/sidebar.tsx`           | 09.8, then 09.15 (footer) and 09.17 (header) | Different blocks of the file; 09.8 leaves both slots in place                                                                                                              |
+| `apps/web/src/proxy.ts`, `src/lib/session.ts`    | 09.5, then 09.10                             | Serial                                                                                                                                                                     |
+| `apps/web/src/lib/api-client.ts`                 | 09.1 (`publicClient`), 09.5, 09.10           | Serial by dependency                                                                                                                                                       |
+| `libs/sdk-web/src/client.ts`                     | 09.1; one method each in 09.17 and 09.20     | 09.1 ships every phase 08 operation at once                                                                                                                                |
+| `libs/contracts/http/identity.openapi.yaml`      | 09.3, then 09.4                              | Serial                                                                                                                                                                     |
+| `AGENTS.md`, `README.md`, `apps/web/README.md`   | 09.5 (login and session), 09.22 (the rest)   | Both land after #114 and #115                                                                                                                                              |
 
 ## 3. Design decisions
 
@@ -90,11 +90,11 @@ Read from the code at `b8dd68e` (`main`), plus the open phase 08 branches.
 
 **D2. A refresh has three outcomes, not two.**
 
-| Outcome     | When                                                             | What the proxy does                                                                                                                                                                       |
-| ----------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refreshed` | 200                                                              | Writes the new pair to the request and the response                                                                                                                                       |
-| `rejected`  | 401 (`invalid_token`, `refresh_token_reused`), 400               | Deletes the cookie. A page request is redirected to login with `next`. A Server Action request (`next-action` header) passes through without a session, and the action itself redirects    |
-| `transient` | 409 `concurrent_refresh`, 429, 5xx, network error, 5 s timeout   | Keeps the cookie and passes through. If the access token still works, nothing is visible; if it has expired, the page shows "temporarily unavailable, try again"                         |
+| Outcome     | When                                                           | What the proxy does                                                                                                                                                                     |
+| ----------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refreshed` | 200                                                            | Writes the new pair to the request and the response                                                                                                                                     |
+| `rejected`  | 401 (`invalid_token`, `refresh_token_reused`), 400             | Deletes the cookie. A page request is redirected to login with `next`. A Server Action request (`next-action` header) passes through without a session, and the action itself redirects |
+| `transient` | 409 `concurrent_refresh`, 429, 5xx, network error, 5 s timeout | Keeps the cookie and passes through. If the access token still works, nothing is visible; if it has expired, the page shows "temporarily unavailable, try again"                        |
 
 An API restart must not sign everyone out, and a 409 must never be retried in a loop: past the grace window the same retry becomes token reuse.
 
@@ -110,15 +110,15 @@ An API restart must not sign everyone out, and a 409 must never be retried in a 
 
 **Decision: keep the API as it is and handle the state in the BFF.** `/v1/me` keeps answering 403 `merchant_not_active` for a suspended merchant. Spec 08 opens `/v1/me` to `pending` only and requires a suspended merchant to stop working within one access-token lifetime, and #114 documents that answer in `AGENTS.md`. `/v1/me` allows pending merchants, so on this route the code can only mean "suspended". Payment routes return the same code for pending merchants, so **no other route may drive this state**.
 
-| Moment                                                            | API answer                                       | What the user sees                                                                                                                                                                                 |
-| ----------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Next page load while the access token is valid                    | `/v1/me` 403 `merchant_not_active`               | A full-page "This merchant is suspended" screen with a support hint and Sign out. No sidebar, no payment call, no redirect, HTTP 200                                                               |
-| A Server Action sent from a page opened before the suspension     | 403 `merchant_not_active`                        | The action returns the code, the client calls `router.refresh()`, and the screen above appears                                                                                                     |
-| The access token expires (15 minutes at most)                     | refresh 401 `invalid_token`, family revoked      | Cookie cleared, login page with "Your session ended"                                                                                                                                               |
-| Login again, every membership suspended                           | 401 `invalid_credentials`                        | The generic login error. Its copy always adds "If your access was suspended, contact support", for every failure, so it reveals nothing about the account                                           |
-| Login again, another usable membership exists                     | 200, scoped to that merchant                     | The other merchant's dashboard                                                                                                                                                                     |
-| Suspended, but the user belongs to other merchants (after 09.17)  | `/v1/me/memberships` 200 (`ScopeSelf`)           | The suspended screen also offers "Switch merchant"                                                                                                                                                 |
-| Reactivated before the access token expires                       | `/v1/me` 200                                     | A reload brings the dashboard back                                                                                                                                                                 |
+| Moment                                                           | API answer                                  | What the user sees                                                                                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Next page load while the access token is valid                   | `/v1/me` 403 `merchant_not_active`          | A full-page "This merchant is suspended" screen with a support hint and Sign out. No sidebar, no payment call, no redirect, HTTP 200                      |
+| A Server Action sent from a page opened before the suspension    | 403 `merchant_not_active`                   | The action returns the code, the client calls `router.refresh()`, and the screen above appears                                                            |
+| The access token expires (15 minutes at most)                    | refresh 401 `invalid_token`, family revoked | Cookie cleared, login page with "Your session ended"                                                                                                      |
+| Login again, every membership suspended                          | 401 `invalid_credentials`                   | The generic login error. Its copy always adds "If your access was suspended, contact support", for every failure, so it reveals nothing about the account |
+| Login again, another usable membership exists                    | 200, scoped to that merchant                | The other merchant's dashboard                                                                                                                            |
+| Suspended, but the user belongs to other merchants (after 09.17) | `/v1/me/memberships` 200 (`ScopeSelf`)      | The suspended screen also offers "Switch merchant"                                                                                                        |
+| Reactivated before the access token expires                      | `/v1/me` 200                                | A reload brings the dashboard back                                                                                                                        |
 
 Owned by **09.5** (screen and states), **09.17** (switch from the screen) and **09.21** (end-to-end). The alternative, answering 200 with `merchant.status = suspended`, would open an authenticated route to a suspended tenant and needs a spec change; see Q2.
 
@@ -162,14 +162,20 @@ All web paths are relative to `apps/web/`. Unit tests are Vitest `*.test.ts` fil
   }
   export function parsePlatformSession(raw: unknown): PlatformSession | null;
   export function parseDashboardSession(raw: unknown): DashboardSession | null;
-  export function withTokenPair<S extends PlatformSession>(session: S, pair: TokenPair, now: number): S;
-  export function withAccessToken<S extends PlatformSession>(session: S, token: AccessToken, now: number): S;
+  export function withTokenPair<S extends PlatformSession>(
+    session: S,
+    pair: TokenPair,
+    now: number,
+  ): S;
+  export function withAccessToken<S extends PlatformSession>(
+    session: S,
+    token: AccessToken,
+    now: number,
+  ): S;
   export function needsRefresh(session: PlatformSession, now: number): boolean; // 60 s before expiry
 
   export type RefreshOutcome =
-    | { kind: 'refreshed'; pair: TokenPair }
-    | { kind: 'rejected' }
-    | { kind: 'transient' };
+    { kind: 'refreshed'; pair: TokenPair } | { kind: 'rejected' } | { kind: 'transient' };
   export function createRefresher(
     call: (refreshToken: string) => Promise<TokenPair>,
   ): (refreshToken: string) => Promise<RefreshOutcome>;
@@ -177,8 +183,7 @@ All web paths are relative to `apps/web/`. Unit tests are Vitest `*.test.ts` fil
   export function safeNext(raw: string | null | undefined, fallback: string): string;
 
   export type ActionResult<T = undefined> =
-    | { ok: true; data: T }
-    | { ok: false; code: string; retryAfterSeconds?: number };
+    { ok: true; data: T } | { ok: false; code: string; retryAfterSeconds?: number };
   export function isSessionEnded(err: unknown): boolean;
   export function toFailure(err: unknown): { ok: false; code: string; retryAfterSeconds?: number };
   ```
@@ -223,9 +228,7 @@ All web paths are relative to `apps/web/`. Unit tests are Vitest `*.test.ts` fil
 
   ```ts
   // src/lib/auth/current-user.ts, server-only
-  export type DashboardAccess =
-    | { kind: 'ready'; me: CurrentPrincipal }
-    | { kind: 'suspended' };
+  export type DashboardAccess = { kind: 'ready'; me: CurrentPrincipal } | { kind: 'suspended' };
   export const loadDashboardAccess: () => Promise<DashboardAccess>; // React cache(): one /v1/me per request
   export function requireDashboardUser(): Promise<CurrentPrincipal>; // for pages; throws or redirects otherwise
   export function can(me: CurrentPrincipal, permission: string): boolean;
@@ -285,7 +288,12 @@ All web paths are relative to `apps/web/`. Unit tests are Vitest `*.test.ts` fil
 - **Produces:**
 
   ```ts
-  export interface NavEntry { href: string; labelKey: string; icon: LucideIcon; permission?: string }
+  export interface NavEntry {
+    href: string;
+    labelKey: string;
+    icon: LucideIcon;
+    permission?: string;
+  }
   export const navEntries: readonly NavEntry[];
   // Runs a mutation against the merchant the page was rendered for.
   export function runMerchantAction<T>(
@@ -463,98 +471,98 @@ It is February and the phase had to be rolled back. The six questions of `docs/s
 
 ### Top risks
 
-| #   | What went wrong                                                                                                                           | Likelihood / impact | Mitigation                                                                                      | Test                     |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------ |
-| 1   | A refresh during render rotated the token and lost it. Users were signed out about every 15 minutes, only with real traffic                | High / high         | D1: refresh only in the proxy, write request and response cookies                               | `PRX2`, `PRX7`, `E2E3`   |
-| 2   | Login and dashboard redirected to each other for a refused or suspended session                                                            | High / high         | Login redirects only after `/v1/me` succeeds; suspended is a screen, not a redirect             | `ACC1`, `SUS1`, `E2E4`   |
-| 3   | An API restart signed everyone out                                                                                                        | Medium / high       | D2: `transient` keeps the session                                                               | `REF2`, `PRX5`           |
-| 4   | Every user shared one rate limit, because the API saw only the BFF's address. Ten bad logins a minute locked everyone out                  | High / high         | Forward the client address, configured on both sides                                            | `IP1`, plus Section 7    |
-| 5   | Passwords appeared in development logs                                                                                                    | Certain / medium    | `logging.serverFunctions: false`                                                                | manual check in 09.2     |
-| 6   | An API key survived in old cookies                                                                                                        | Medium / high       | D4: allow-list parsing, proxy deletes unknown shapes                                            | `SES1`, `PRX6`, `D9G`    |
-| 7   | A key was created on the wrong merchant after switching in another tab                                                                    | Medium / high       | `expectedMerchantId` in every mutation                                                          | `ACT1`                   |
-| 8   | The switcher and the name form were built against routes that do not exist                                                                | Certain / medium    | Q1 gates four tasks; the rest does not wait                                                     | n/a                      |
+| #   | What went wrong                                                                                                             | Likelihood / impact | Mitigation                                                                          | Test                   |
+| --- | --------------------------------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------- | ---------------------- |
+| 1   | A refresh during render rotated the token and lost it. Users were signed out about every 15 minutes, only with real traffic | High / high         | D1: refresh only in the proxy, write request and response cookies                   | `PRX2`, `PRX7`, `E2E3` |
+| 2   | Login and dashboard redirected to each other for a refused or suspended session                                             | High / high         | Login redirects only after `/v1/me` succeeds; suspended is a screen, not a redirect | `ACC1`, `SUS1`, `E2E4` |
+| 3   | An API restart signed everyone out                                                                                          | Medium / high       | D2: `transient` keeps the session                                                   | `REF2`, `PRX5`         |
+| 4   | Every user shared one rate limit, because the API saw only the BFF's address. Ten bad logins a minute locked everyone out   | High / high         | Forward the client address, configured on both sides                                | `IP1`, plus Section 7  |
+| 5   | Passwords appeared in development logs                                                                                      | Certain / medium    | `logging.serverFunctions: false`                                                    | manual check in 09.2   |
+| 6   | An API key survived in old cookies                                                                                          | Medium / high       | D4: allow-list parsing, proxy deletes unknown shapes                                | `SES1`, `PRX6`, `D9G`  |
+| 7   | A key was created on the wrong merchant after switching in another tab                                                      | Medium / high       | `expectedMerchantId` in every mutation                                              | `ACT1`                 |
+| 8   | The switcher and the name form were built against routes that do not exist                                                  | Certain / medium    | Q1 gates four tasks; the rest does not wait                                         | n/a                    |
 
 ### 5.1 State transitions, including repeats
 
-| Flow            | Transition or repeat                                                                | Expected behavior                                                                        | Test             |
-| --------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------- |
-| Session         | none → signed in → refreshed → expired → signed in; logout twice; back after logout | Logout always clears the cookie; a second logout goes to login; pages are not cached     | `LOG3`, `PRX3`   |
-| Merchant status | `pending` → `active` while the user is signed in                                    | The next page load drops the banner, because status is read per request                  | `E2E1`           |
-| Merchant status | `active` → `suspended` → `active`                                                   | The table in Section 3                                                                   | `SUS1`, `E2E4`   |
-| Verify link     | Opened twice, confirmed twice, opened by a scanner                                  | Opening has no effect; the second confirm answers 410                                    | `VER1`, `VER2`   |
-| Invitation      | Accept, then open again; accept while signed in as someone else                     | 410; the current session survives a refused accept                                       | `INV2`, `INV3`   |
-| API key         | Create, roll, roll again, revoke, revoke again                                      | 409 on rolling a revoked or expired key; a second revoke succeeds unchanged              | `CRT5`, `KEY2`   |
-| Role            | Changed for yourself or for someone with an open page                               | Navigation follows on the next load; the API refuses at once                             | `ROL1`, `ACT3`   |
-| Merchant        | Switch A → B → A                                                                    | Each switch replaces the pair and the merchant together                                  | `SWT1`           |
-| Console         | Approve twice, or two admins at once                                                | 409 `invalid_status_transition`, shown as "already changed"                              | `PLT1`           |
+| Flow            | Transition or repeat                                                                | Expected behavior                                                                    | Test           |
+| --------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------- |
+| Session         | none → signed in → refreshed → expired → signed in; logout twice; back after logout | Logout always clears the cookie; a second logout goes to login; pages are not cached | `LOG3`, `PRX3` |
+| Merchant status | `pending` → `active` while the user is signed in                                    | The next page load drops the banner, because status is read per request              | `E2E1`         |
+| Merchant status | `active` → `suspended` → `active`                                                   | The table in Section 3                                                               | `SUS1`, `E2E4` |
+| Verify link     | Opened twice, confirmed twice, opened by a scanner                                  | Opening has no effect; the second confirm answers 410                                | `VER1`, `VER2` |
+| Invitation      | Accept, then open again; accept while signed in as someone else                     | 410; the current session survives a refused accept                                   | `INV2`, `INV3` |
+| API key         | Create, roll, roll again, revoke, revoke again                                      | 409 on rolling a revoked or expired key; a second revoke succeeds unchanged          | `CRT5`, `KEY2` |
+| Role            | Changed for yourself or for someone with an open page                               | Navigation follows on the next load; the API refuses at once                         | `ROL1`, `ACT3` |
+| Merchant        | Switch A → B → A                                                                    | Each switch replaces the pair and the merchant together                              | `SWT1`         |
+| Console         | Approve twice, or two admins at once                                                | 409 `invalid_status_transition`, shown as "already changed"                          | `PLT1`         |
 
 ### 5.2 Concurrency
 
-| Concurrent operation                                             | Protection                                                                                                                                                                                                                                   | Test            |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| Parallel requests with one expired token, same Next process      | Single-flight in `createRefresher`                                                                                                                                                                                                           | `REF1`, `E2E3`  |
-| The same, across Next processes                                  | The API's row lock, single-flight and 10 s grace window (ADR-0005)                                                                                                                                                                            | `E2E3`          |
-| The browser aborts the response that carries the new cookie      | The result is kept 60 s in the BFF; authenticated links do not prefetch. After 60 s the family is revoked and the user signs in again: accepted                                                                                               | `REF3`          |
+| Concurrent operation                                                  | Protection                                                                                                                                                                                                                                            | Test                   |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| Parallel requests with one expired token, same Next process           | Single-flight in `createRefresher`                                                                                                                                                                                                                    | `REF1`, `E2E3`         |
+| The same, across Next processes                                       | The API's row lock, single-flight and 10 s grace window (ADR-0005)                                                                                                                                                                                    | `E2E3`                 |
+| The browser aborts the response that carries the new cookie           | The result is kept 60 s in the BFF; authenticated links do not prefetch. After 60 s the family is revoked and the user signs in again: accepted                                                                                                       | `REF3`                 |
 | A refresh finishes after a switch, step-up or logout wrote the cookie | The last response wins. After a switch or a logout the old family is already revoked, so the effect ends within one access-token lifetime; after a step-up the user is asked for the password again. Accepted, because a lock would need shared state | documented in ADR-0007 |
-| Two tabs, different active merchants                             | `expectedMerchantId`                                                                                                                                                                                                                         | `ACT1`          |
-| Double submit on key creation                                    | Button disabled while pending; no automatic retry                                                                                                                                                                                            | `CRT3`, `CRT4`  |
-| Layout and page both ask for the current user                    | React `cache()`: one `/v1/me` per request                                                                                                                                                                                                     | `ACC1`          |
+| Two tabs, different active merchants                                  | `expectedMerchantId`                                                                                                                                                                                                                                  | `ACT1`                 |
+| Double submit on key creation                                         | Button disabled while pending; no automatic retry                                                                                                                                                                                                     | `CRT3`, `CRT4`         |
+| Layout and page both ask for the current user                         | React `cache()`: one `/v1/me` per request                                                                                                                                                                                                             | `ACC1`                 |
 
 ### 5.3 Config defaults (read from the code)
 
-| Setting                                                 | Default                                               | Source                                    | Effect on this phase                                                                                          |
-| ------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `JWT_SIGNING_KEYS`, `JWT_ACTIVE_KID`                    | empty                                                 | `apps/api/.env.example:58-60`             | **With the defaults no user can sign in.** Today's API-key login hides this. README in 09.5                   |
-| `IRIS_SESSION_PASSWORD`                                 | a public development value, also used in production   | `apps/web/src/lib/env.ts:9-12`            | Now protects refresh tokens. Refused in production (`ENV1`)                                                    |
-| Cookie flags                                            | `httpOnly`, `sameSite=lax`, `secure` in production, `/` | `apps/web/src/lib/session.ts:15-24`     | Kept. `lax` is required: `strict` would drop the session when the user arrives from an email link             |
-| iron-session TTL                                        | 14 days                                               | iron-session 9.0.1                        | Set to 7 days, the refresh-token lifetime                                                                     |
-| `REFRESH_TOKEN_TTL`, `REFRESH_GRACE_WINDOW`             | `168h`, `10s`                                         | `apps/api/internal/config/config.go:87-88` | Unchanged                                                                                                    |
-| Access-token lifetime                                   | 15 minutes, a constant                                | `libs/identity/infra/tokens/eddsa.go:24`  | Tests re-seal the cookie instead of waiting                                                                    |
-| `TRUSTED_PROXIES`                                       | empty                                                 | `config.go:279`                           | The API ignores `X-Forwarded-For` until it is set                                                             |
-| `RATE_LIMIT_LOGIN_PER_MIN`, `RATE_LIMIT_SIGNUP_PER_MIN` | 10, 5 per address (PR #114)                           | branch `feat/08.13b`                      | Raised for Playwright runs                                                                                     |
-| `PUBLIC_WEB_URL`                                        | `http://localhost:3000`                               | `config.go:89`                            | Email links use `/en`; the page keeps the token when the user changes the language                             |
-| `logging.serverFunctions`                               | `true` in development                                 | Next 16.4.6                               | Turned off in 09.2                                                                                             |
+| Setting                                                 | Default                                                 | Source                                     | Effect on this phase                                                                              |
+| ------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `JWT_SIGNING_KEYS`, `JWT_ACTIVE_KID`                    | empty                                                   | `apps/api/.env.example:58-60`              | **With the defaults no user can sign in.** Today's API-key login hides this. README in 09.5       |
+| `IRIS_SESSION_PASSWORD`                                 | a public development value, also used in production     | `apps/web/src/lib/env.ts:9-12`             | Now protects refresh tokens. Refused in production (`ENV1`)                                       |
+| Cookie flags                                            | `httpOnly`, `sameSite=lax`, `secure` in production, `/` | `apps/web/src/lib/session.ts:15-24`        | Kept. `lax` is required: `strict` would drop the session when the user arrives from an email link |
+| iron-session TTL                                        | 14 days                                                 | iron-session 9.0.1                         | Set to 7 days, the refresh-token lifetime                                                         |
+| `REFRESH_TOKEN_TTL`, `REFRESH_GRACE_WINDOW`             | `168h`, `10s`                                           | `apps/api/internal/config/config.go:87-88` | Unchanged                                                                                         |
+| Access-token lifetime                                   | 15 minutes, a constant                                  | `libs/identity/infra/tokens/eddsa.go:24`   | Tests re-seal the cookie instead of waiting                                                       |
+| `TRUSTED_PROXIES`                                       | empty                                                   | `config.go:279`                            | The API ignores `X-Forwarded-For` until it is set                                                 |
+| `RATE_LIMIT_LOGIN_PER_MIN`, `RATE_LIMIT_SIGNUP_PER_MIN` | 10, 5 per address (PR #114)                             | branch `feat/08.13b`                       | Raised for Playwright runs                                                                        |
+| `PUBLIC_WEB_URL`                                        | `http://localhost:3000`                                 | `config.go:89`                             | Email links use `/en`; the page keeps the token when the user changes the language                |
+| `logging.serverFunctions`                               | `true` in development                                   | Next 16.4.6                                | Turned off in 09.2                                                                                |
 
 New settings: `IRIS_ADMIN_SESSION_COOKIE` (`iris_admin_session`) and `IRIS_TRUST_FORWARDED_FOR` (`false`). There is no feature flag: two login systems at once would keep D9 open.
 
 ### 5.4 Side effects before and after commit
 
-| Flow                     | Order                                                    | When the second step fails                                                                                  | Test    |
-| ------------------------ | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------- |
-| Refresh                  | API rotates, then the browser stores the cookie          | Section 5.2, third row                                                                                      | `REF3`  |
-| Login                    | API opens the session, then `/v1/me`, then the cookie    | No cookie is written; the unused family expires. The user tries again                                       | `LOG1`  |
-| Invitation accept        | API joins the merchant, then the BFF writes the session  | The membership exists. Opening the link again answers 410 and points to sign in                             | `INV3`  |
-| Create or roll a key     | API creates, then the browser shows the secret           | The key exists, the secret is lost. The message asks to revoke it                                           | `CRT4`  |
-| Password change or reset | API revokes every family, then the cookie is cleared     | The next refresh is rejected and clears it                                                                  | `PRO1`  |
-| Invitation email         | API commits, then sends mail                             | The invitation exists. Copy says "created"; revoke and invite again                                         | `TEAM1` |
+| Flow                     | Order                                                   | When the second step fails                                                      | Test    |
+| ------------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------- | ------- |
+| Refresh                  | API rotates, then the browser stores the cookie         | Section 5.2, third row                                                          | `REF3`  |
+| Login                    | API opens the session, then `/v1/me`, then the cookie   | No cookie is written; the unused family expires. The user tries again           | `LOG1`  |
+| Invitation accept        | API joins the merchant, then the BFF writes the session | The membership exists. Opening the link again answers 410 and points to sign in | `INV3`  |
+| Create or roll a key     | API creates, then the browser shows the secret          | The key exists, the secret is lost. The message asks to revoke it               | `CRT4`  |
+| Password change or reset | API revokes every family, then the cookie is cleared    | The next refresh is rejected and clears it                                      | `PRO1`  |
+| Invitation email         | API commits, then sends mail                            | The invitation exists. Copy says "created"; revoke and invite again             | `TEAM1` |
 
 ### 5.5 Permission and principal combinations
 
-| Caller                                   | Dashboard pages                                       | Team              | API keys                | Audit log         | `/admin`                           |
-| ---------------------------------------- | ----------------------------------------------------- | ----------------- | ----------------------- | ----------------- | ---------------------------------- |
-| Anonymous                                | login with `next`                                     | same              | same                    | same              | admin login                        |
-| `owner`, `admin`                         | all                                                   | all; not on owner | all                     | read              | generic login error                |
-| `developer`                              | all, no capture                                       | `NoAccess`        | all                     | read              | generic login error                |
-| `operations`                             | all                                                   | `NoAccess`        | `NoAccess`              | `NoAccess`        | generic login error                |
-| `risk_analyst`, `viewer`                 | read only                                             | `NoAccess`        | `NoAccess`              | `NoAccess`        | generic login error                |
-| Any role, `pending` merchant             | banner, no payment call                               | as the role       | as the role             | as the role       | generic login error                |
-| Any role, `suspended` merchant           | suspended screen                                      | suspended screen  | suspended screen        | suspended screen  | generic login error                |
-| Platform admin with no membership        | generic login error                                   | n/a               | n/a                     | n/a               | all                                |
-| Person with both                         | dashboard cookie                                      | as the role       | as the role             | as the role       | admin cookie, independent          |
-| Direct Server Action without permission  | n/a                                                   | 403 from the API  | 403 from the API        | n/a               | 401 or 403 from the API            |
+| Caller                                  | Dashboard pages         | Team              | API keys         | Audit log        | `/admin`                  |
+| --------------------------------------- | ----------------------- | ----------------- | ---------------- | ---------------- | ------------------------- |
+| Anonymous                               | login with `next`       | same              | same             | same             | admin login               |
+| `owner`, `admin`                        | all                     | all; not on owner | all              | read             | generic login error       |
+| `developer`                             | all, no capture         | `NoAccess`        | all              | read             | generic login error       |
+| `operations`                            | all                     | `NoAccess`        | `NoAccess`       | `NoAccess`       | generic login error       |
+| `risk_analyst`, `viewer`                | read only               | `NoAccess`        | `NoAccess`       | `NoAccess`       | generic login error       |
+| Any role, `pending` merchant            | banner, no payment call | as the role       | as the role      | as the role      | generic login error       |
+| Any role, `suspended` merchant          | suspended screen        | suspended screen  | suspended screen | suspended screen | generic login error       |
+| Platform admin with no membership       | generic login error     | n/a               | n/a              | n/a              | all                       |
+| Person with both                        | dashboard cookie        | as the role       | as the role      | as the role      | admin cookie, independent |
+| Direct Server Action without permission | n/a                     | 403 from the API  | 403 from the API | n/a              | 401 or 403 from the API   |
 
 The rows come from the matrix in `libs/identity/domain/rbac.go`; the web app must not copy it. Tests use permission lists, not role names: `NAV1`, `TEAM2`, `KEY3`, `AUL3`, `ADM2`, `E2E2`. API keys no longer reach the web app at all.
 
 ### 5.6 What the phase removes
 
-| Removed                                                                 | Where                                                  | Task  |
-| ----------------------------------------------------------------------- | ------------------------------------------------------ | ----- |
-| `session.apiKey`, `session.merchant`, `requireSession`                  | `apps/web/src/lib/session.ts`                          | 09.5  |
-| API-key form, its action and the `login.errors.prefix` style messages   | `src/app/[locale]/login/`, `messages/*.json`           | 09.5  |
-| SDK `apiKey` option and `withApiKey`                                    | `libs/sdk-web/src/client.ts`                           | 09.5  |
-| The `.catch(() => [])` that hides API failures on the overview          | `src/app/[locale]/dashboard/page.tsx:21`               | 09.5  |
+| Removed                                                                 | Where                                                    | Task |
+| ----------------------------------------------------------------------- | -------------------------------------------------------- | ---- |
+| `session.apiKey`, `session.merchant`, `requireSession`                  | `apps/web/src/lib/session.ts`                            | 09.5 |
+| API-key form, its action and the `login.errors.prefix` style messages   | `src/app/[locale]/login/`, `messages/*.json`             | 09.5 |
+| SDK `apiKey` option and `withApiKey`                                    | `libs/sdk-web/src/client.ts`                             | 09.5 |
+| The `.catch(() => [])` that hides API failures on the overview          | `src/app/[locale]/dashboard/page.tsx:21`                 | 09.5 |
 | README steps that sign in with an `irk_` key; two outdated e2e checks   | `README.md`, `apps/web/README.md`, `e2e/landing.spec.ts` | 09.5 |
-| The `AGENTS.md` bullet "The dashboard posts the key to a server action" | `AGENTS.md`                                            | 09.5  |
+| The `AGENTS.md` bullet "The dashboard posts the key to a server action" | `AGENTS.md`                                              | 09.5 |
 
 API keys themselves, `irisctl` and the bearer routes stay.
 
@@ -573,23 +581,23 @@ Reviewers check every web PR against this list.
 
 ## 6. Acceptance criteria to task map
 
-| AC  | Criterion                                                                                          | Tasks                              | Tests                             |
-| --- | -------------------------------------------------------------------------------------------------- | ---------------------------------- | --------------------------------- |
-| 1   | No API key secret is read or stored for authentication                                              | 09.5                               | `D9G`, `SES1`, `PRX6`             |
-| 2   | Sign up, verify through Mailpit, pending banner, approval, secret key seen once                     | 09.6, 09.8, 09.10, 09.16, 09.19    | `E2E1`, `CRT2`                    |
-| 3   | A viewer accepts an invitation, sees no controls, and a direct call is refused by the API           | 09.8, 09.9, 09.12, 09.13           | `E2E2`, `ACT3`                    |
-| 4   | Two tabs with an expired access token do not log the user out                                       | 09.2, 09.5                         | `E2E3`, `REF1`, `PRX2`            |
-| 5   | Every page renders in `/en`, `/pt` and `/es`; typecheck and tests pass                              | all web tasks                      | `E2E5`, `I18N1`, CI job `web`     |
+| AC  | Criterion                                                                                 | Tasks                           | Tests                         |
+| --- | ----------------------------------------------------------------------------------------- | ------------------------------- | ----------------------------- |
+| 1   | No API key secret is read or stored for authentication                                    | 09.5                            | `D9G`, `SES1`, `PRX6`         |
+| 2   | Sign up, verify through Mailpit, pending banner, approval, secret key seen once           | 09.6, 09.8, 09.10, 09.16, 09.19 | `E2E1`, `CRT2`                |
+| 3   | A viewer accepts an invitation, sees no controls, and a direct call is refused by the API | 09.8, 09.9, 09.12, 09.13        | `E2E2`, `ACT3`                |
+| 4   | Two tabs with an expired access token do not log the user out                             | 09.2, 09.5                      | `E2E3`, `REF1`, `PRX2`        |
+| 5   | Every page renders in `/en`, `/pt` and `/es`; typecheck and tests pass                    | all web tasks                   | `E2E5`, `I18N1`, CI job `web` |
 
-| Spec scope item             | Tasks                                                                                  |
-| --------------------------- | -------------------------------------------------------------------------------------- |
-| 1 Session in the BFF        | 09.2, 09.5                                                                             |
-| 2 Token refresh             | 09.2, 09.5                                                                             |
-| 3 Pages                     | 09.5 to 09.9, 09.12 to 09.15, 09.17 to 09.20 (switcher and name wait for Q1)           |
-| 4 Platform console          | 09.10, 09.16                                                                           |
-| 5 Permission-aware UI       | 09.8 and every page task                                                               |
-| 6 Step-up flow              | 09.11, used by 09.18 and 09.19                                                         |
-| Phase 08 follow-up: suspended | 09.5, 09.17, 09.21                                                                   |
+| Spec scope item               | Tasks                                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| 1 Session in the BFF          | 09.2, 09.5                                                                   |
+| 2 Token refresh               | 09.2, 09.5                                                                   |
+| 3 Pages                       | 09.5 to 09.9, 09.12 to 09.15, 09.17 to 09.20 (switcher and name wait for Q1) |
+| 4 Platform console            | 09.10, 09.16                                                                 |
+| 5 Permission-aware UI         | 09.8 and every page task                                                     |
+| 6 Step-up flow                | 09.11, used by 09.18 and 09.19                                               |
+| Phase 08 follow-up: suspended | 09.5, 09.17, 09.21                                                           |
 
 ## 7. Rollback
 
