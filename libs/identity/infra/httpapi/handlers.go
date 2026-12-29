@@ -52,6 +52,10 @@ func Routes() []httproute.RouteSpec {
 		RouteCreateInvitation,
 		RouteRevokeInvitation,
 		RouteAcceptInvitation,
+		RouteListAPIKeys,
+		RouteCreateAPIKey,
+		RouteRollAPIKey,
+		RouteRevokeAPIKey,
 		RouteListAuditEvents,
 		RouteListPlatformMerchants,
 		RouteCreatePlatformMerchant,
@@ -61,8 +65,8 @@ func Routes() []httproute.RouteSpec {
 	}
 }
 
-// Deps groups what the handlers consume. API key management is an operator
-// task (apps/api/cmd/irisctl), not an HTTP route.
+// Deps groups what the handlers consume. The operator CLI (apps/api/cmd/irisctl)
+// remains for out-of-band merchant creation and API key management.
 type Deps struct {
 	// RequireAccess builds the access middleware of a route from its
 	// declaration (Authenticator.RequireAccess in production).
@@ -122,6 +126,17 @@ type Deps struct {
 	AcceptInvitation *application.AcceptInvitationUseCase
 	// InvitationSessions reads the optional bearer token of an accept request.
 	InvitationSessions *InvitationSessionResolver
+	// ListAPIKeys serves GET /v1/api-keys. Without it the route is not mounted.
+	ListAPIKeys *application.ListAPIKeysUseCase
+	// CreateAPIKey serves POST /v1/api-keys. Without it the route is not
+	// mounted.
+	CreateAPIKey *application.IssueAPIKeyUseCase
+	// RollAPIKey serves POST /v1/api-keys/{id}/roll. Without it the route is
+	// not mounted.
+	RollAPIKey *application.RollAPIKeyUseCase
+	// RevokeAPIKey serves POST /v1/api-keys/{id}/revoke. Without it the route
+	// is not mounted.
+	RevokeAPIKey *application.RevokeAPIKeyUseCase
 	// ListAuditEvents serves GET /v1/audit-events. Without it the route is not
 	// mounted.
 	ListAuditEvents *application.ListAuditEventsUseCase
@@ -140,16 +155,16 @@ type Deps struct {
 	// ReactivateMerchant serves POST /v1/platform/merchants/{id}/reactivate.
 	// Without it the route is not mounted.
 	ReactivateMerchant *application.ReactivateMerchantUseCase
-	// Clock tells the JWKS handler which keys have expired. A nil clock falls
-	// back to the system clock.
+	// Clock tells the JWKS and API key handlers which keys have expired. A nil
+	// clock falls back to the system clock.
 	Clock application.Clock
 }
 
 // Mount registers the Identity routes on r, each behind the access middleware
 // of its declaration.
 //
-// Only platform staff create merchants over HTTP. There is no route to issue or
-// revoke API keys (D8).
+// Only platform staff create merchants over HTTP. Merchants manage their own
+// API keys through /v1/api-keys.
 func Mount(r chi.Router, d Deps) {
 	// No-op when nothing is wired. apps/api refuses to start with a declared
 	// route that is not mounted, so this never drops a route silently.
@@ -231,6 +246,22 @@ func Mount(r chi.Router, d Deps) {
 	if d.AcceptInvitation != nil && d.InvitationSessions != nil {
 		r.With(d.RequireAccess(RouteAcceptInvitation)).
 			Method(RouteAcceptInvitation.Method, RouteAcceptInvitation.Pattern, handleAcceptInvitation(d.AcceptInvitation, d.InvitationSessions))
+	}
+	if d.ListAPIKeys != nil {
+		r.With(d.RequireAccess(RouteListAPIKeys)).
+			Method(RouteListAPIKeys.Method, RouteListAPIKeys.Pattern, handleListAPIKeys(d.ListAPIKeys))
+	}
+	if d.CreateAPIKey != nil {
+		r.With(d.RequireAccess(RouteCreateAPIKey)).
+			Method(RouteCreateAPIKey.Method, RouteCreateAPIKey.Pattern, handleCreateAPIKey(d.CreateAPIKey, clock))
+	}
+	if d.RollAPIKey != nil {
+		r.With(d.RequireAccess(RouteRollAPIKey)).
+			Method(RouteRollAPIKey.Method, RouteRollAPIKey.Pattern, handleRollAPIKey(d.RollAPIKey, clock))
+	}
+	if d.RevokeAPIKey != nil {
+		r.With(d.RequireAccess(RouteRevokeAPIKey)).
+			Method(RouteRevokeAPIKey.Method, RouteRevokeAPIKey.Pattern, handleRevokeAPIKey(d.RevokeAPIKey, clock))
 	}
 	if d.ListAuditEvents != nil {
 		r.With(d.RequireAccess(RouteListAuditEvents)).

@@ -148,6 +148,7 @@ func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
 		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil || deps.SwitchMerchant == nil ||
 		deps.ListInvitations == nil || deps.CreateInvitation == nil || deps.RevokeInvitation == nil ||
 		deps.AcceptInvitation == nil || deps.InvitationSessions == nil ||
+		deps.ListAPIKeys == nil || deps.CreateAPIKey == nil || deps.RollAPIKey == nil || deps.RevokeAPIKey == nil ||
 		deps.ListPlatformMerchants == nil || deps.CreatePlatformMerchant == nil || deps.ApproveMerchant == nil ||
 		deps.SuspendMerchant == nil || deps.ReactivateMerchant == nil {
 		t.Fatalf("identity use cases not all wired: %+v", deps)

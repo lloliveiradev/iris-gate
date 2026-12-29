@@ -70,6 +70,10 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 			RevokeInvitation:       &identityapp.RevokeInvitationUseCase{},
 			AcceptInvitation:       &identityapp.AcceptInvitationUseCase{},
 			InvitationSessions:     identityhttp.NewInvitationSessionResolver(nil, nil),
+			ListAPIKeys:            &identityapp.ListAPIKeysUseCase{},
+			CreateAPIKey:           &identityapp.IssueAPIKeyUseCase{},
+			RollAPIKey:             &identityapp.RollAPIKeyUseCase{},
+			RevokeAPIKey:           &identityapp.RevokeAPIKeyUseCase{},
 			ListAuditEvents:        &identityapp.ListAuditEventsUseCase{},
 			ListPlatformMerchants:  &identityapp.ListPlatformMerchantsUseCase{},
 			CreatePlatformMerchant: &identityapp.CreatePlatformMerchantUseCase{},
@@ -265,6 +269,10 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				"POST /v1/invitations",
 				"POST /v1/invitations/{id}/revoke",
 				"POST /v1/invitations/{token}/accept",
+				"GET /v1/api-keys",
+				"POST /v1/api-keys",
+				"POST /v1/api-keys/{id}/roll",
+				"POST /v1/api-keys/{id}/revoke",
 				"GET /v1/audit-events",
 				"GET /v1/platform/merchants",
 				"POST /v1/platform/merchants",
@@ -432,6 +440,38 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/invitations/{token}/accept"},
+		},
+		"list api keys not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ListAPIKeys = nil
+				return m
+			}(),
+			missing: []string{"GET /v1/api-keys"},
+		},
+		"create api key not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.CreateAPIKey = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/api-keys"},
+		},
+		"roll api key not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.RollAPIKey = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/api-keys/{id}/roll"},
+		},
+		"revoke api key not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.RevokeAPIKey = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/api-keys/{id}/revoke"},
 		},
 		"list audit events not wired": {
 			mounters: func() httpapi.Mounters {

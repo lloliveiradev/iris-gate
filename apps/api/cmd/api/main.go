@@ -60,7 +60,7 @@ func main() {
 	defer platformPool.Close()
 
 	// Identity wiring: one access middleware for every protected route, and the
-	// identity routes. API keys are managed by cmd/irisctl, not HTTP.
+	// identity routes.
 	identityDeps, err := newIdentityDeps(cfg, pool, platformPool)
 	if err != nil {
 		slog.Error("access middleware", "err", err)
