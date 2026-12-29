@@ -4,7 +4,7 @@ This is the security baseline of Iris Gate: the controls a payment gateway needs
 
 Iris Gate never runs in production and accepts only test card numbers. The controls are still built as a real gateway would need them, because demonstrating them is the point of the project.
 
-**Status values:** `implemented` (in the code today), `phase NN` (specified in [`specs/`](specs/README.md), not built yet), `later` (in [`roadmap.md`](roadmap.md) without a spec). Do not describe a control as present before its status says so. Status as of 2026-11-28 (phase 07 closure PR).
+**Status values:** `implemented` (in the code today), `phase NN` (specified in [`specs/`](specs/README.md), not built yet), `later` (in [`roadmap.md`](roadmap.md) without a spec). Do not describe a control as present before its status says so. Status as of 2026-12-29 (phase 08 close-out PR).
 
 ## 1. Principles
 
@@ -23,10 +23,10 @@ Iris Gate never runs in production and accepts only test card numbers. The contr
 | API keys         | Argon2id hashing, secret shown once, prefix lookup                 | implemented                                                                                 |
 | API keys         | Key kinds (secret, restricted, publishable), roll with overlap     | implemented                                                                                 |
 | API keys         | Key management over HTTP needs `api_keys.manage`, step-up to issue | implemented (`/v1/api-keys`; create and roll need step-up; HTTP bootstrap routes removed)   |
-| Users            | Accounts, Argon2id passwords, JWT with rotating refresh tokens     | phase 8                                                                                     |
-| Users            | Dashboard stops using the merchant API key                         | phase 9 (defect D9 today)                                                                   |
-| Users            | MFA                                                                | later                                                                                       |
-| Authorization    | Role-based permissions, route registry test                        | phase 8                                                                                     |
+| Users            | Accounts, Argon2id passwords, JWT with rotating refresh tokens     | implemented (EdDSA JWT + JWKS, Postgres opaque refresh tokens + grace cache per ADR-0005, step-up via `POST /v1/auth/reauthenticate`) |
+| Users            | Dashboard stops using the merchant API key                         | phase 9 (defect D9 today)                                                                                                              |
+| Users            | MFA                                                                | later                                                                                                                                  |
+| Authorization    | Role-based permissions, route registry test                        | implemented (`libs/identity/domain/rbac.go`, `RequireAccess(spec)`, `RouteRegistry()` and `route_registry_test.go`)                    |
 | Tenant isolation | Merchant check on every by-id route                                | implemented                                                                                 |
 | Tenant isolation | Postgres row-level security on payments tables                     | implemented (migration `0005`, `pgtenant.WithMerchant`)                                     |
 | Tenant isolation | Cross-tenant test suite                                            | implemented (`apps/api/internal/httpapi/cross_tenant_test.go` and `route_registry_test.go`) |
@@ -39,10 +39,10 @@ Iris Gate never runs in production and accepts only test card numbers. The contr
 | Service auth     | Service token on the risk endpoint                                 | implemented (anti-fraud internal listener and Go `riskclient`; confirm wiring in phase 11)  |
 | Fraud            | Deterministic test hooks gated off by default (`FRAUD_TEST_HOOKS`) | implemented (code default `false`; enabled in local `.env.example` and Compose)             |
 | Service auth     | mTLS between apps/api and the vault                                | phase 14                                                                                    |
-| Audit            | Append-only, hash-chained audit log                                | phase 8                                                                                     |
-| Webhooks         | HMAC signatures, SSRF protection                                   | phase 16                                                                                    |
-| Logging          | Denylist enforced by a log-scan test                               | phase 14 (today the rule exists only in `AGENTS.md`)                                        |
-| Rate limiting    | Login, sign-up and tokenization endpoints                          | phases 8 and 14                                                                             |
+| Audit            | Append-only, hash-chained audit log                                | implemented (migration `0009`, advisory-lock hash chain, `UPDATE`/`DELETE` revoked from `iris_app` and `iris_worker`, `GET /v1/audit-events`) |
+| Webhooks         | HMAC signatures, SSRF protection                                   | phase 16                                                                                                                                      |
+| Logging          | Denylist enforced by a log-scan test                               | phase 14 (today the rule exists only in `AGENTS.md`)                                                                                          |
+| Rate limiting    | Login, sign-up and tokenization endpoints                          | implemented (phase 8: limiter/middleware in PR #113, credential routes wired in PR #114); phase 14 (vault tokenization)                       |
 | Rate limiting    | Per API key on the whole API                                       | later (phase 20)                                                                            |
 | HTTP             | Security headers and strict CSP                                    | later (phase 20); hosted checkout CSP in phase 15                                           |
 | Supply chain     | gitleaks in pre-commit and CI                                      | implemented                                                                                 |
@@ -69,20 +69,21 @@ Details: [`design/to-be.md`](design/to-be.md) section 10 and [phase 14](specs/ph
 - **Format (implemented):** `irk_<prefix>.<secret>`; prefix 16 hex characters (8 bytes), secret 32 base64url characters (24 bytes), from `crypto/rand`.
 - **Storage (implemented):** Argon2id PHC string (`m=64 MiB, t=1, p=4`); only the hash is stored; the secret is returned once. Lookup by prefix, then constant-time verification.
 - **Responses (implemented):** missing or invalid key 401, revoked key 403.
-- **Kinds (phase 8):** `irk_` secret, `irr_` restricted (subset of permissions), `ipk_` publishable (public, browser side, tokenization and checkout only).
-- **Lifecycle (phase 8):** named keys, `last_used_at`, roll with an overlap window (default 24 h, max 7 days), revoke; creating and rolling require re-authentication; every change goes to the audit log.
+- **Kinds (implemented):** `irk_` secret, `irr_` restricted (subset of permissions), `ipk_` publishable (public, browser side, tokenization and checkout only).
+- **Lifecycle (implemented):** named keys, `last_used_at`, roll with an overlap window (default 24 h, max 7 days), revoke; creating and rolling require re-authentication; every change goes to the audit log.
 
 ## 5. Users, sessions and authorization
 
-Phases 8 and 9. Details in [`design/to-be.md`](design/to-be.md) section 4.
+Phase 8 API controls are implemented; the Next.js BFF cookie session is phase 9. Details in [`design/to-be.md`](design/to-be.md) section 4.
 
-- **Passwords:** Argon2id, 12 to 128 characters. Login returns the same error for unknown email and wrong password, in about the same time, and is rate limited per email and per IP.
-- **Tokens:** access JWT signed with Ed25519 (`EdDSA`), 15 minutes, audience `iris-dashboard` or `iris-platform`, public keys at `/.well-known/jwks.json`. Refresh tokens are opaque, hashed, rotated on every use; reuse of a rotated token revokes the family.
-- **Backend for frontend:** Next.js keeps the tokens in the encrypted `httpOnly` iron-session cookie (`SameSite=Lax`, `Secure` outside local development). Browser JavaScript never sees a token or an API key.
-- **Step-up:** creating or rolling API keys and changing member roles require a password re-check within 5 minutes (`auth_time`).
-- **One-time links** (email verification, invitation, password reset) are single-use, hashed and short-lived.
-- **Permissions:** roles map to permissions in code; handlers check permissions; a route registry test fails if a route has no declared permission. The UI only hides controls; the API enforces.
+- **Passwords (implemented):** Argon2id (`m=64 MiB, t=1, p=4`), 12 to 128 characters. Login returns one generic 401 `invalid_credentials` for unknown email, wrong password and ineligible accounts, in about the same time, and is rate limited per IP and per HMAC-SHA256 email subject.
+- **Tokens (implemented):** access JWT signed with Ed25519 (`EdDSA`, ADR-0006), 15 minutes, audience `iris-dashboard` or `iris-platform`, public keys at `GET /.well-known/jwks.json` (never exposing `d`). Refresh tokens are opaque, SHA-256 hashed, stored in Postgres (`refresh_tokens`), and rotated on every use with a process-local grace cache (`REFRESH_TOKEN_TTL` default `168h`, `REFRESH_GRACE_WINDOW` default `10s`, ADR-0005); reuse outside the grace window revokes the family.
+- **Backend for frontend (phase 9):** Next.js keeps the tokens in the encrypted `httpOnly` iron-session cookie (`SameSite=Lax`, `Secure` outside local development). Browser JavaScript never sees a token or an API key.
+- **Step-up (implemented):** creating or rolling API keys and changing member roles require a password re-check within 5 minutes (`auth_time`). `POST /v1/auth/reauthenticate` re-checks the current user's password and issues a fresh access token with `auth_time = now`; API keys never satisfy step-up.
+- **One-time links (implemented):** email verification, invitation (72 h), password reset and password setup are single-use, SHA-256 hashed and short-lived.
+- **Permissions (implemented):** roles map to permissions in code (`libs/identity/domain/rbac.go`), resolved per request rather than stored in JWT claims; `RequireAccess(spec)` enforces them; `apps/api/internal/httpapi/route_registry_test.go` fails if any mounted route is missing from `RouteRegistry()`. The UI only hides controls (phase 9); the API enforces.
 - **Platform staff (implemented):** their tokens work on `/v1/platform/*` and never on a merchant route; merchant tokens never work on `/v1/platform/*` (403 `wrong_audience` both ways).
+- **Rate limiting (implemented; credential routes wired in PR #114):** an in-memory token-bucket `RateLimiter` (`libs/identity/infra/ratelimit`, PR #113 / `08.13a`) guards credential routes (`login`, `signup`, `refresh`, `password-reset`, `reauthenticate`, `password-change`). Rules run per client IP (from `r.RemoteAddr` unless `TRUSTED_PROXIES` is configured; IPv6 grouped by `/64`) before per-email (HMAC-SHA256 under a random per-process salt), answering `429 rate_limited` with `Retry-After`.
 
 ## 6. Tenant isolation
 
@@ -160,7 +161,7 @@ CORS uses an explicit allowlist; `*` is never allowed. The vault's tokenization 
 - One database per service: `iris`, `antifraud`, `vault`. App roles cannot connect to another service's database (implemented by `REVOKE CONNECT ... FROM PUBLIC` and per-role `GRANT CONNECT`; vault in phase 14).
 - Migrator roles own the schema and are the only ones that run DDL, through `make migrate`; app roles have DML only (default privileges on the migrator's tables) and no `BYPASSRLS`, `TRUNCATE` or `TEMPORARY`; worker and platform roles are separate, with `BYPASSRLS` for the row-level security of phase 7 (implemented).
 - No service role can write the migration bookkeeping tables (`schema_migrations`, `_prisma_migrations`), so none can mark a migration as applied (implemented).
-- Append-only tables (`audit_events`, `payment_intent_events`) grant `INSERT` and `SELECT` only.
+- Append-only tables (`audit_events`, `payment_intent_events`) grant `INSERT` and `SELECT` only (implemented for `audit_events` in migration `0009`; `UPDATE` and `DELETE` revoked from `iris_app` and `iris_worker`).
 - TLS, backups, point-in-time recovery and encryption at rest belong to the cloud deployment (later).
 
 ## 14. Supply chain
