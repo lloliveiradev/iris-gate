@@ -55,11 +55,11 @@ Each service connects with its own least-privilege Postgres role ([to-be section
 | `iris`      | `iris_migrator`      | `make migrate` (`apps/api/cmd/migrate`)  | owns the schema, DDL  |
 | `iris`      | `iris_app`           | API request handlers, `irisctl`          | DML only              |
 | `iris`      | `iris_worker`        | outbox relay                             | DML, `BYPASSRLS`      |
-| `iris`      | `iris_platform`      | platform routes (phase 8)                | `SELECT`, `BYPASSRLS` |
+| `iris`      | `iris_platform`      | `GET /v1/platform/merchants`             | `SELECT`, `BYPASSRLS` |
 | `antifraud` | `antifraud_migrator` | `make migrate` (`prisma migrate deploy`) | owns the schema, DDL  |
 | `antifraud` | `antifraud_app`      | anti-fraud runtime                       | DML only              |
 
-A role connects only to its own database. The bootstrap superuser (`POSTGRES_USER`) is left to the init scripts and `make psql`. Passwords are local placeholders in `infra/docker/.env`; the services read one URL per role (`IRIS_APP_DATABASE_URL`, `IRIS_WORKER_DATABASE_URL`, `IRIS_MIGRATOR_DATABASE_URL` in `apps/api`; `DATABASE_URL` and `ANTIFRAUD_MIGRATOR_DATABASE_URL` in `apps/anti-fraud`), whose defaults match those placeholders.
+A role connects only to its own database. The bootstrap superuser (`POSTGRES_USER`) is left to the init scripts and `make psql`. Passwords are local placeholders in `infra/docker/.env`; the services read one URL per role (`IRIS_APP_DATABASE_URL`, `IRIS_WORKER_DATABASE_URL`, `IRIS_PLATFORM_DATABASE_URL`, `IRIS_MIGRATOR_DATABASE_URL` in `apps/api`; `DATABASE_URL` and `ANTIFRAUD_MIGRATOR_DATABASE_URL` in `apps/anti-fraud`), whose defaults match those placeholders.
 
 The roles exist only on a volume created after this script. To recreate the stack from scratch, or after changing a password in `infra/docker/.env`:
 

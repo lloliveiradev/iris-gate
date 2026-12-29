@@ -57,11 +57,16 @@ func Routes() []httproute.RouteSpec {
 		RouteRollAPIKey,
 		RouteRevokeAPIKey,
 		RouteListAuditEvents,
+		RouteListPlatformMerchants,
+		RouteCreatePlatformMerchant,
+		RouteApproveMerchant,
+		RouteSuspendMerchant,
+		RouteReactivateMerchant,
 	}
 }
 
-// Deps groups what the handlers consume. Creating a merchant is an operator
-// task (apps/api/cmd/irisctl), not an HTTP route.
+// Deps groups what the handlers consume. The operator CLI (apps/api/cmd/irisctl)
+// remains for out-of-band merchant creation and API key management.
 type Deps struct {
 	// RequireAccess builds the access middleware of a route from its
 	// declaration (Authenticator.RequireAccess in production).
@@ -135,6 +140,21 @@ type Deps struct {
 	// ListAuditEvents serves GET /v1/audit-events. Without it the route is not
 	// mounted.
 	ListAuditEvents *application.ListAuditEventsUseCase
+	// ListPlatformMerchants serves GET /v1/platform/merchants. Without it the
+	// route is not mounted.
+	ListPlatformMerchants *application.ListPlatformMerchantsUseCase
+	// CreatePlatformMerchant serves POST /v1/platform/merchants. Without it the
+	// route is not mounted.
+	CreatePlatformMerchant *application.CreatePlatformMerchantUseCase
+	// ApproveMerchant serves POST /v1/platform/merchants/{id}/approve. Without
+	// it the route is not mounted.
+	ApproveMerchant *application.ApproveMerchantUseCase
+	// SuspendMerchant serves POST /v1/platform/merchants/{id}/suspend. Without
+	// it the route is not mounted.
+	SuspendMerchant *application.SuspendMerchantUseCase
+	// ReactivateMerchant serves POST /v1/platform/merchants/{id}/reactivate.
+	// Without it the route is not mounted.
+	ReactivateMerchant *application.ReactivateMerchantUseCase
 	// Clock tells the JWKS and API key handlers which keys have expired. A nil
 	// clock falls back to the system clock.
 	Clock application.Clock
@@ -143,7 +163,8 @@ type Deps struct {
 // Mount registers the Identity routes on r, each behind the access middleware
 // of its declaration.
 //
-// There is no route to create merchants (D8).
+// Only platform staff create merchants over HTTP. Merchants manage their own
+// API keys through /v1/api-keys.
 func Mount(r chi.Router, d Deps) {
 	// No-op when nothing is wired. apps/api refuses to start with a declared
 	// route that is not mounted, so this never drops a route silently.
@@ -245,6 +266,31 @@ func Mount(r chi.Router, d Deps) {
 	if d.ListAuditEvents != nil {
 		r.With(d.RequireAccess(RouteListAuditEvents)).
 			Method(RouteListAuditEvents.Method, RouteListAuditEvents.Pattern, handleListAuditEvents(d.ListAuditEvents))
+	}
+	mountPlatformMerchants(r, d)
+}
+
+// mountPlatformMerchants registers the platform console routes over merchants.
+func mountPlatformMerchants(r chi.Router, d Deps) {
+	if d.ListPlatformMerchants != nil {
+		r.With(d.RequireAccess(RouteListPlatformMerchants)).
+			Method(RouteListPlatformMerchants.Method, RouteListPlatformMerchants.Pattern, handleListPlatformMerchants(d.ListPlatformMerchants))
+	}
+	if d.CreatePlatformMerchant != nil {
+		r.With(d.RequireAccess(RouteCreatePlatformMerchant)).
+			Method(RouteCreatePlatformMerchant.Method, RouteCreatePlatformMerchant.Pattern, handleCreatePlatformMerchant(d.CreatePlatformMerchant))
+	}
+	if d.ApproveMerchant != nil {
+		r.With(d.RequireAccess(RouteApproveMerchant)).
+			Method(RouteApproveMerchant.Method, RouteApproveMerchant.Pattern, handleApproveMerchant(d.ApproveMerchant))
+	}
+	if d.SuspendMerchant != nil {
+		r.With(d.RequireAccess(RouteSuspendMerchant)).
+			Method(RouteSuspendMerchant.Method, RouteSuspendMerchant.Pattern, handleSuspendMerchant(d.SuspendMerchant))
+	}
+	if d.ReactivateMerchant != nil {
+		r.With(d.RequireAccess(RouteReactivateMerchant)).
+			Method(RouteReactivateMerchant.Method, RouteReactivateMerchant.Pattern, handleReactivateMerchant(d.ReactivateMerchant))
 	}
 }
 

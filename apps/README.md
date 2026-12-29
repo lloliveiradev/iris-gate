@@ -32,7 +32,7 @@ With an empty `ACQUIRER_URL`, the process uses the in-memory fake acquirer. The 
 | Image         | `apps/api/Dockerfile` (`make -C apps/api docker-build`) |
 | HTTP examples | `apps/api/tests/*.http`                                 |
 
-Defaults, overridable by env: `HTTP_ADDR=:8080`, `IRIS_APP_DATABASE_URL` (`iris_app`) and `IRIS_WORKER_DATABASE_URL` (`iris_worker`, outbox relay) on `localhost:15432/iris`, `KAFKA_BROKER=localhost:19092`, `ENV=dev`, `RELAY_ENABLED=true`. `cmd/migrate` alone reads `IRIS_MIGRATOR_DATABASE_URL` (`iris_migrator`).
+Defaults, overridable by env: `HTTP_ADDR=:8080`, `IRIS_APP_DATABASE_URL` (`iris_app`), `IRIS_WORKER_DATABASE_URL` (`iris_worker`, outbox relay) and `IRIS_PLATFORM_DATABASE_URL` (`iris_platform`, platform merchant listing) on `localhost:15432/iris`, `KAFKA_BROKER=localhost:19092`, `ENV=dev`, `RELAY_ENABLED=true`. `cmd/migrate` alone reads `IRIS_MIGRATOR_DATABASE_URL` (`iris_migrator`).
 
 Routes this process exposes:
 

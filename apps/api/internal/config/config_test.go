@@ -23,9 +23,11 @@ const (
 	overrideURL            = "postgres://override@db.test:5432/iris?sslmode=disable"
 	testAppDBPassword      = "app-db-test-secret"
 	testWorkerDBPassword   = "worker-db-test-secret"
+	testPlatformDBPassword = "platform-db-test-secret"
 	testMigratorDBPassword = "migrator-db-test-secret"
 	testAppDBURL           = "postgres://iris_app:" + testAppDBPassword + "@db.test:5432/iris?sslmode=disable"
 	testWorkerDBURL        = "postgres://iris_worker:" + testWorkerDBPassword + "@db.test:5432/iris?sslmode=disable"
+	testPlatformDBURL      = "postgres://iris_platform:" + testPlatformDBPassword + "@db.test:5432/iris?sslmode=disable"
 	testMigratorDBURL      = "postgres://iris_migrator:" + testMigratorDBPassword + "@db.test:5432/iris?sslmode=disable"
 	testAcquirerToken      = "acq-test-bearer-secret"
 	expectedMailerHost     = "localhost"
@@ -48,22 +50,29 @@ const (
 
 func TestLoad_DatabaseURLs(t *testing.T) {
 	tests := []struct {
-		name       string
-		env        map[string]string
-		wantApp    string
-		wantWorker string
-		wantErr    error
+		name         string
+		env          map[string]string
+		wantApp      string
+		wantWorker   string
+		wantPlatform string
+		wantErr      error
 	}{
 		{
-			name:       "defaults use the local app and worker roles",
-			wantApp:    "postgres://iris_app:iris_app@localhost:15432/iris?sslmode=disable",
-			wantWorker: "postgres://iris_worker:iris_worker@localhost:15432/iris?sslmode=disable",
+			name:         "defaults use the local app, worker and platform roles",
+			wantApp:      "postgres://iris_app:iris_app@localhost:15432/iris?sslmode=disable",
+			wantWorker:   "postgres://iris_worker:iris_worker@localhost:15432/iris?sslmode=disable",
+			wantPlatform: "postgres://iris_platform:iris_platform@localhost:15432/iris?sslmode=disable",
 		},
 		{
-			name:       "environment overrides each role",
-			env:        map[string]string{config.EnvAppDatabaseURL: overrideURL, config.EnvWorkerDatabaseURL: overrideURL},
-			wantApp:    overrideURL,
-			wantWorker: overrideURL,
+			name: "environment overrides each role",
+			env: map[string]string{
+				config.EnvAppDatabaseURL:      testAppDBURL,
+				config.EnvWorkerDatabaseURL:   testWorkerDBURL,
+				config.EnvPlatformDatabaseURL: testPlatformDBURL,
+			},
+			wantApp:      testAppDBURL,
+			wantWorker:   testWorkerDBURL,
+			wantPlatform: testPlatformDBURL,
 		},
 		{
 			name:    "empty app URL fails",
@@ -73,6 +82,11 @@ func TestLoad_DatabaseURLs(t *testing.T) {
 		{
 			name:    "empty worker URL fails",
 			env:     map[string]string{config.EnvWorkerDatabaseURL: ""},
+			wantErr: config.ErrEmptyDatabaseURL,
+		},
+		{
+			name:    "empty platform URL fails",
+			env:     map[string]string{config.EnvPlatformDatabaseURL: ""},
 			wantErr: config.ErrEmptyDatabaseURL,
 		},
 	}
@@ -93,6 +107,9 @@ func TestLoad_DatabaseURLs(t *testing.T) {
 			}
 			if string(cfg.WorkerDatabaseURL) != tt.wantWorker {
 				t.Errorf("WorkerDatabaseURL = %q, want %q", string(cfg.WorkerDatabaseURL), tt.wantWorker)
+			}
+			if string(cfg.PlatformDatabaseURL) != tt.wantPlatform {
+				t.Errorf("PlatformDatabaseURL = %q, want %q", string(cfg.PlatformDatabaseURL), tt.wantPlatform)
 			}
 		})
 	}
@@ -290,7 +307,8 @@ func TestLoad_IgnoresMigratorURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(cfg.AppDatabaseURL) == overrideURL || string(cfg.WorkerDatabaseURL) == overrideURL {
+	if string(cfg.AppDatabaseURL) == overrideURL || string(cfg.WorkerDatabaseURL) == overrideURL ||
+		string(cfg.PlatformDatabaseURL) == overrideURL {
 		t.Fatalf("API config uses the migrator URL: %+v", cfg)
 	}
 }
@@ -301,6 +319,7 @@ func setEnv(t *testing.T, env map[string]string) {
 	vars := []string{
 		config.EnvAppDatabaseURL,
 		config.EnvWorkerDatabaseURL,
+		config.EnvPlatformDatabaseURL,
 		config.EnvMigratorDatabaseURL,
 		config.EnvAcquirerToken,
 		config.EnvMailerHost,
@@ -481,13 +500,14 @@ func TestLoad_JWTKeysNeverAppearInJSONOrStructLogs(t *testing.T) {
 func TestConfig_RedactsAllSecrets(t *testing.T) {
 	validJWT, jwtSecret := jwtKeysJSON(t, testJWTKID, nil)
 	setEnv(t, map[string]string{
-		config.EnvAppDatabaseURL:    testAppDBURL,
-		config.EnvWorkerDatabaseURL: testWorkerDBURL,
-		config.EnvAcquirerToken:     testAcquirerToken,
-		config.EnvMailerUsername:    overrideMailerUser,
-		config.EnvMailerPassword:    overrideMailerSecret,
-		config.EnvJWTSigningKeys:    validJWT,
-		config.EnvJWTActiveKID:      testJWTKID,
+		config.EnvAppDatabaseURL:      testAppDBURL,
+		config.EnvWorkerDatabaseURL:   testWorkerDBURL,
+		config.EnvPlatformDatabaseURL: testPlatformDBURL,
+		config.EnvAcquirerToken:       testAcquirerToken,
+		config.EnvMailerUsername:      overrideMailerUser,
+		config.EnvMailerPassword:      overrideMailerSecret,
+		config.EnvJWTSigningKeys:      validJWT,
+		config.EnvJWTActiveKID:        testJWTKID,
 	})
 
 	cfg, err := config.Load()
@@ -501,6 +521,9 @@ func TestConfig_RedactsAllSecrets(t *testing.T) {
 	}
 	if string(cfg.WorkerDatabaseURL) != testWorkerDBURL {
 		t.Fatalf("WorkerDatabaseURL did not load expected value")
+	}
+	if string(cfg.PlatformDatabaseURL) != testPlatformDBURL {
+		t.Fatalf("PlatformDatabaseURL did not load expected value")
 	}
 	if string(cfg.AcquirerToken) != testAcquirerToken {
 		t.Fatalf("AcquirerToken did not load expected value")
@@ -520,6 +543,8 @@ func TestConfig_RedactsAllSecrets(t *testing.T) {
 		{"AppDatabaseURL password", testAppDBPassword},
 		{"WorkerDatabaseURL", testWorkerDBURL},
 		{"WorkerDatabaseURL password", testWorkerDBPassword},
+		{"PlatformDatabaseURL", testPlatformDBURL},
+		{"PlatformDatabaseURL password", testPlatformDBPassword},
 		{"AcquirerToken", testAcquirerToken},
 		{"Mailer.Password", overrideMailerSecret},
 		{"JWTSigningKeys", validJWT},
@@ -545,11 +570,12 @@ func TestConfig_RedactsAllSecrets(t *testing.T) {
 
 	// Verify each secret JSON field is explicitly replaced with [REDACTED].
 	type configJSONShape struct {
-		AppDatabaseURL    string
-		WorkerDatabaseURL string
-		AcquirerToken     string
-		JWTSigningKeys    string
-		Mailer            struct {
+		AppDatabaseURL      string
+		WorkerDatabaseURL   string
+		PlatformDatabaseURL string
+		AcquirerToken       string
+		JWTSigningKeys      string
+		Mailer              struct {
 			Password string
 		}
 	}
@@ -562,11 +588,12 @@ func TestConfig_RedactsAllSecrets(t *testing.T) {
 			t.Fatalf("unmarshal %s: %v", label, err)
 		}
 		for field, got := range map[string]string{
-			"AppDatabaseURL":    decoded.AppDatabaseURL,
-			"WorkerDatabaseURL": decoded.WorkerDatabaseURL,
-			"AcquirerToken":     decoded.AcquirerToken,
-			"JWTSigningKeys":    decoded.JWTSigningKeys,
-			"Mailer.Password":   decoded.Mailer.Password,
+			"AppDatabaseURL":      decoded.AppDatabaseURL,
+			"WorkerDatabaseURL":   decoded.WorkerDatabaseURL,
+			"PlatformDatabaseURL": decoded.PlatformDatabaseURL,
+			"AcquirerToken":       decoded.AcquirerToken,
+			"JWTSigningKeys":      decoded.JWTSigningKeys,
+			"Mailer.Password":     decoded.Mailer.Password,
 		} {
 			if got != redactedMarker {
 				t.Errorf("%s field %s = %q, want %q", label, field, got, redactedMarker)
@@ -575,11 +602,12 @@ func TestConfig_RedactsAllSecrets(t *testing.T) {
 	}
 
 	for name, field := range map[string]config.SecretString{
-		"AppDatabaseURL":    cfg.AppDatabaseURL,
-		"WorkerDatabaseURL": cfg.WorkerDatabaseURL,
-		"AcquirerToken":     cfg.AcquirerToken,
-		"Mailer.Password":   cfg.Mailer.Password,
-		"JWTSigningKeys":    cfg.JWTSigningKeys,
+		"AppDatabaseURL":      cfg.AppDatabaseURL,
+		"WorkerDatabaseURL":   cfg.WorkerDatabaseURL,
+		"PlatformDatabaseURL": cfg.PlatformDatabaseURL,
+		"AcquirerToken":       cfg.AcquirerToken,
+		"Mailer.Password":     cfg.Mailer.Password,
+		"JWTSigningKeys":      cfg.JWTSigningKeys,
 	} {
 		text, err := field.MarshalText()
 		if err != nil {
@@ -602,6 +630,7 @@ func TestConfig_RedactsAllSecrets(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&jsonFields, nil)).Info("startup",
 		"app_db", cfg.AppDatabaseURL,
 		"worker_db", cfg.WorkerDatabaseURL,
+		"platform_db", cfg.PlatformDatabaseURL,
 		"acquirer_token", cfg.AcquirerToken,
 		"mailer_password", cfg.Mailer.Password,
 		"jwt_keys", cfg.JWTSigningKeys,
@@ -612,6 +641,7 @@ func TestConfig_RedactsAllSecrets(t *testing.T) {
 	slog.New(slog.NewTextHandler(&textFields, nil)).Info("startup",
 		"app_db", cfg.AppDatabaseURL,
 		"worker_db", cfg.WorkerDatabaseURL,
+		"platform_db", cfg.PlatformDatabaseURL,
 		"acquirer_token", cfg.AcquirerToken,
 		"mailer_password", cfg.Mailer.Password,
 		"jwt_keys", cfg.JWTSigningKeys,
@@ -733,13 +763,14 @@ func TestLoad_ValidationErrorsNeverEchoSecrets(t *testing.T) {
 	validJWT, jwtSecret := jwtKeysJSON(t, testJWTKID, nil)
 	baseEnv := func(overrides map[string]string) map[string]string {
 		env := map[string]string{
-			config.EnvAppDatabaseURL:    testAppDBURL,
-			config.EnvWorkerDatabaseURL: testWorkerDBURL,
-			config.EnvAcquirerToken:     testAcquirerToken,
-			config.EnvMailerUsername:    overrideMailerUser,
-			config.EnvMailerPassword:    overrideMailerSecret,
-			config.EnvJWTSigningKeys:    validJWT,
-			config.EnvJWTActiveKID:      testJWTKID,
+			config.EnvAppDatabaseURL:      testAppDBURL,
+			config.EnvWorkerDatabaseURL:   testWorkerDBURL,
+			config.EnvPlatformDatabaseURL: testPlatformDBURL,
+			config.EnvAcquirerToken:       testAcquirerToken,
+			config.EnvMailerUsername:      overrideMailerUser,
+			config.EnvMailerPassword:      overrideMailerSecret,
+			config.EnvJWTSigningKeys:      validJWT,
+			config.EnvJWTActiveKID:        testJWTKID,
 		}
 		for k, v := range overrides {
 			env[k] = v
@@ -752,6 +783,8 @@ func TestLoad_ValidationErrorsNeverEchoSecrets(t *testing.T) {
 		testAppDBPassword,
 		testWorkerDBURL,
 		testWorkerDBPassword,
+		testPlatformDBURL,
+		testPlatformDBPassword,
 		testAcquirerToken,
 		overrideMailerSecret,
 		validJWT,
@@ -771,6 +804,11 @@ func TestLoad_ValidationErrorsNeverEchoSecrets(t *testing.T) {
 		{
 			name:      "empty worker database URL",
 			overrides: map[string]string{config.EnvWorkerDatabaseURL: ""},
+			wantErr:   config.ErrEmptyDatabaseURL,
+		},
+		{
+			name:      "empty platform database URL",
+			overrides: map[string]string{config.EnvPlatformDatabaseURL: ""},
 			wantErr:   config.ErrEmptyDatabaseURL,
 		},
 		{
