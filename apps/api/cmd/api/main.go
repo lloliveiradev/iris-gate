@@ -50,10 +50,18 @@ func main() {
 	}
 	defer pool.Close()
 
-	// Identity wiring: one access middleware for every protected route, the
-	// JWKS and re-authentication. Merchants and API keys are managed by
-	// cmd/irisctl, not HTTP.
-	identityDeps, err := newIdentityDeps(cfg, pool)
+	// The platform console reads across tenants as iris_platform, which has
+	// SELECT only (to-be section 9.2).
+	platformPool, err := pgxpool.New(rootCtx, string(cfg.PlatformDatabaseURL))
+	if err != nil {
+		slog.Error("pg connect", "role", "platform", "err", err)
+		os.Exit(1)
+	}
+	defer platformPool.Close()
+
+	// Identity wiring: one access middleware for every protected route, and the
+	// identity routes. API keys are managed by cmd/irisctl, not HTTP.
+	identityDeps, err := newIdentityDeps(cfg, pool, platformPool)
 	if err != nil {
 		slog.Error("access middleware", "err", err)
 		os.Exit(1)

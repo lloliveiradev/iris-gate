@@ -1,8 +1,9 @@
 // Package config reads the apps/api commands' settings from the environment.
 //
 // Each database role has its own connection URL (to-be section 9.2): request
-// handlers use iris_app, the outbox relay uses iris_worker and cmd/migrate
-// uses iris_migrator. The API process never reads the migrator URL.
+// handlers use iris_app, the platform merchant listing uses the read-only
+// iris_platform, the outbox relay uses iris_worker and cmd/migrate uses
+// iris_migrator. The API process never reads the migrator URL.
 package config
 
 import (
@@ -26,6 +27,7 @@ import (
 const (
 	EnvAppDatabaseURL      = "IRIS_APP_DATABASE_URL"
 	EnvWorkerDatabaseURL   = "IRIS_WORKER_DATABASE_URL"
+	EnvPlatformDatabaseURL = "IRIS_PLATFORM_DATABASE_URL"
 	EnvMigratorDatabaseURL = "IRIS_MIGRATOR_DATABASE_URL"
 )
 
@@ -67,6 +69,7 @@ const redactedValue = "[REDACTED]"
 const (
 	defaultAppDatabaseURL      = "postgres://iris_app:iris_app@localhost:15432/iris?sslmode=disable"
 	defaultWorkerDatabaseURL   = "postgres://iris_worker:iris_worker@localhost:15432/iris?sslmode=disable"
+	defaultPlatformDatabaseURL = "postgres://iris_platform:iris_platform@localhost:15432/iris?sslmode=disable"
 	defaultMigratorDatabaseURL = "postgres://iris_migrator:iris_migrator@localhost:15432/iris?sslmode=disable"
 
 	defaultMailerHost    = "localhost"
@@ -193,8 +196,11 @@ type Config struct {
 	AppDatabaseURL SecretString
 	// WorkerDatabaseURL connects as iris_worker, for the outbox relay.
 	WorkerDatabaseURL SecretString
-	KafkaBroker       string
-	Env               string
+	// PlatformDatabaseURL connects as iris_platform: SELECT across every
+	// tenant, for the platform console reads. Platform writes use iris_app.
+	PlatformDatabaseURL SecretString
+	KafkaBroker         string
+	Env                 string
 
 	// AcquirerURL empty selects FakeAcquirer (dev and CI).
 	// Point it at a sandbox when a real acquirer integration lands.
@@ -263,6 +269,7 @@ func Load() (Config, error) {
 		HTTPAddr:              env("HTTP_ADDR", ":8080"),
 		AppDatabaseURL:        SecretString(env(EnvAppDatabaseURL, defaultAppDatabaseURL)),
 		WorkerDatabaseURL:     SecretString(env(EnvWorkerDatabaseURL, defaultWorkerDatabaseURL)),
+		PlatformDatabaseURL:   SecretString(env(EnvPlatformDatabaseURL, defaultPlatformDatabaseURL)),
 		KafkaBroker:           env("KAFKA_BROKER", "localhost:19092"),
 		Env:                   env("ENV", "dev"),
 		AcquirerURL:           env("ACQUIRER_URL", ""),
@@ -283,6 +290,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := requireURL(EnvWorkerDatabaseURL, cfg.WorkerDatabaseURL); err != nil {
+		return Config{}, err
+	}
+	if err := requireURL(EnvPlatformDatabaseURL, cfg.PlatformDatabaseURL); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

@@ -34,7 +34,9 @@ const (
 //
 // Identity tables have no row-level security (phase 08 plan, Option B), so
 // the identity repositories read through the iris_app pool directly.
-func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, error) {
+// platformPool runs as iris_platform, which holds SELECT only: it backs the
+// platform merchant listing, and platform writes stay on pool.
+func newIdentityDeps(cfg config.Config, pool, platformPool *pgxpool.Pool) (identityhttp.Deps, error) {
 	merchants, keys := identitypg.New(pool).Repos()
 	users := identitypg.NewUsersRepo(pool)
 	memberships := identitypg.NewMembershipsRepo(pool)
@@ -241,30 +243,68 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		return identityhttp.Deps{}, fmt.Errorf("accept invitation use case: %w", err)
 	}
 	listAuditEvents := identityapp.NewListAuditEventsUseCase(auditEvents)
+	createPlatformMerchant, err := identityapp.NewCreatePlatformMerchantUseCase(identityapp.CreatePlatformMerchantDeps{
+		Transactor:    identitypg.NewPlatformMerchantCreateTransactor(pool),
+		Audit:         auditEvents,
+		Mail:          smtpMailer,
+		Tokens:        opaqueTokens,
+		IDs:           ids,
+		Clock:         clock,
+		Render:        mailer.InvitationMessage,
+		AcceptURLBase: invitationMailURLBase(cfg.PublicWebURL),
+		Logger:        slog.Default(),
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("create platform merchant use case: %w", err)
+	}
+	merchantTransitionTx := identitypg.NewPlatformMerchantTransitionTransactor(pool)
+	approveMerchant := identityapp.NewApproveMerchantUseCase(identityapp.ApproveMerchantDeps{
+		Transactor: merchantTransitionTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
+	suspendMerchant := identityapp.NewSuspendMerchantUseCase(identityapp.SuspendMerchantDeps{
+		Transactor: merchantTransitionTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
+	reactivateMerchant := identityapp.NewReactivateMerchantUseCase(identityapp.ReactivateMerchantDeps{
+		Transactor: merchantTransitionTx,
+		Audit:      auditEvents,
+		IDs:        ids,
+		Clock:      clock,
+	})
 	return identityhttp.Deps{
-		RequireAccess:        auth.RequireAccess,
-		JWKS:                 jwksPublisher(keySet),
-		SignUp:               signUp,
-		VerifyEmail:          verifyEmail,
-		Login:                login,
-		RefreshSession:       refreshSession,
-		Logout:               logout,
-		RequestPasswordReset: requestPasswordReset,
-		ConfirmPasswordReset: confirmPasswordReset,
-		ChangePassword:       changePassword,
-		Reauthenticate:       reauthenticate,
-		SwitchMerchant:       switchMerchant,
-		ListMembers:          listMembers,
-		ChangeMemberRole:     changeMemberRole,
-		RemoveMember:         removeMember,
-		TransferOwnership:    transferOwnership,
-		ListInvitations:      listInvitations,
-		CreateInvitation:     createInvitation,
-		RevokeInvitation:     revokeInvitation,
-		AcceptInvitation:     acceptInvitation,
-		InvitationSessions:   identityhttp.NewInvitationSessionResolver(accessTokens, users),
-		ListAuditEvents:      listAuditEvents,
-		Clock:                clock,
+		RequireAccess:          auth.RequireAccess,
+		JWKS:                   jwksPublisher(keySet),
+		SignUp:                 signUp,
+		VerifyEmail:            verifyEmail,
+		Login:                  login,
+		RefreshSession:         refreshSession,
+		Logout:                 logout,
+		RequestPasswordReset:   requestPasswordReset,
+		ConfirmPasswordReset:   confirmPasswordReset,
+		ChangePassword:         changePassword,
+		Reauthenticate:         reauthenticate,
+		SwitchMerchant:         switchMerchant,
+		ListMembers:            listMembers,
+		ChangeMemberRole:       changeMemberRole,
+		RemoveMember:           removeMember,
+		TransferOwnership:      transferOwnership,
+		ListInvitations:        listInvitations,
+		CreateInvitation:       createInvitation,
+		RevokeInvitation:       revokeInvitation,
+		AcceptInvitation:       acceptInvitation,
+		InvitationSessions:     identityhttp.NewInvitationSessionResolver(accessTokens, users),
+		ListAuditEvents:        listAuditEvents,
+		ListPlatformMerchants:  identityapp.NewListPlatformMerchantsUseCase(identitypg.NewPlatformMerchantsLister(platformPool)),
+		CreatePlatformMerchant: createPlatformMerchant,
+		ApproveMerchant:        approveMerchant,
+		SuspendMerchant:        suspendMerchant,
+		ReactivateMerchant:     reactivateMerchant,
+		Clock:                  clock,
 	}, nil
 }
 

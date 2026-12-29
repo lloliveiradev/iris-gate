@@ -49,28 +49,33 @@ func nopHandler(http.ResponseWriter, *http.Request) {}
 func fullMounters(guard httproute.Guard) httpapi.Mounters {
 	return httpapi.Mounters{
 		Identity: identityhttp.Deps{
-			RequireAccess:        guard,
-			JWKS:                 &tokens.KeySet{},
-			SignUp:               &identityapp.SignUpUseCase{},
-			VerifyEmail:          &identityapp.VerifyEmailUseCase{},
-			Login:                &identityapp.LoginUseCase{},
-			RefreshSession:       &identityapp.RefreshSessionUseCase{},
-			Logout:               &identityapp.LogoutUseCase{},
-			RequestPasswordReset: &identityapp.RequestPasswordResetUseCase{},
-			ConfirmPasswordReset: &identityapp.ConfirmPasswordResetUseCase{},
-			ChangePassword:       &identityapp.ChangePasswordUseCase{},
-			Reauthenticate:       &identityapp.ReauthenticateUseCase{},
-			SwitchMerchant:       &identityapp.SwitchMerchantUseCase{},
-			ListMembers:          &identityapp.ListMembersUseCase{},
-			ChangeMemberRole:     &identityapp.ChangeMemberRoleUseCase{},
-			RemoveMember:         &identityapp.RemoveMemberUseCase{},
-			TransferOwnership:    &identityapp.TransferOwnershipUseCase{},
-			ListInvitations:      &identityapp.ListInvitationsUseCase{},
-			CreateInvitation:     &identityapp.InviteMemberUseCase{},
-			RevokeInvitation:     &identityapp.RevokeInvitationUseCase{},
-			AcceptInvitation:     &identityapp.AcceptInvitationUseCase{},
-			InvitationSessions:   identityhttp.NewInvitationSessionResolver(nil, nil),
-			ListAuditEvents:      &identityapp.ListAuditEventsUseCase{},
+			RequireAccess:          guard,
+			JWKS:                   &tokens.KeySet{},
+			SignUp:                 &identityapp.SignUpUseCase{},
+			VerifyEmail:            &identityapp.VerifyEmailUseCase{},
+			Login:                  &identityapp.LoginUseCase{},
+			RefreshSession:         &identityapp.RefreshSessionUseCase{},
+			Logout:                 &identityapp.LogoutUseCase{},
+			RequestPasswordReset:   &identityapp.RequestPasswordResetUseCase{},
+			ConfirmPasswordReset:   &identityapp.ConfirmPasswordResetUseCase{},
+			ChangePassword:         &identityapp.ChangePasswordUseCase{},
+			Reauthenticate:         &identityapp.ReauthenticateUseCase{},
+			SwitchMerchant:         &identityapp.SwitchMerchantUseCase{},
+			ListMembers:            &identityapp.ListMembersUseCase{},
+			ChangeMemberRole:       &identityapp.ChangeMemberRoleUseCase{},
+			RemoveMember:           &identityapp.RemoveMemberUseCase{},
+			TransferOwnership:      &identityapp.TransferOwnershipUseCase{},
+			ListInvitations:        &identityapp.ListInvitationsUseCase{},
+			CreateInvitation:       &identityapp.InviteMemberUseCase{},
+			RevokeInvitation:       &identityapp.RevokeInvitationUseCase{},
+			AcceptInvitation:       &identityapp.AcceptInvitationUseCase{},
+			InvitationSessions:     identityhttp.NewInvitationSessionResolver(nil, nil),
+			ListAuditEvents:        &identityapp.ListAuditEventsUseCase{},
+			ListPlatformMerchants:  &identityapp.ListPlatformMerchantsUseCase{},
+			CreatePlatformMerchant: &identityapp.CreatePlatformMerchantUseCase{},
+			ApproveMerchant:        &identityapp.ApproveMerchantUseCase{},
+			SuspendMerchant:        &identityapp.SuspendMerchantUseCase{},
+			ReactivateMerchant:     &identityapp.ReactivateMerchantUseCase{},
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: &paymentsapp.CreatePaymentIntentUseCase{},
@@ -261,6 +266,11 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				"POST /v1/invitations/{id}/revoke",
 				"POST /v1/invitations/{token}/accept",
 				"GET /v1/audit-events",
+				"GET /v1/platform/merchants",
+				"POST /v1/platform/merchants",
+				"POST /v1/platform/merchants/{id}/approve",
+				"POST /v1/platform/merchants/{id}/suspend",
+				"POST /v1/platform/merchants/{id}/reactivate",
 			},
 		},
 		"jwks not wired": {
@@ -430,6 +440,46 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"GET /v1/audit-events"},
+		},
+		"list platform merchants not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ListPlatformMerchants = nil
+				return m
+			}(),
+			missing: []string{"GET /v1/platform/merchants"},
+		},
+		"create platform merchant not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.CreatePlatformMerchant = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/platform/merchants"},
+		},
+		"approve merchant not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ApproveMerchant = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/platform/merchants/{id}/approve"},
+		},
+		"suspend merchant not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.SuspendMerchant = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/platform/merchants/{id}/suspend"},
+		},
+		"reactivate merchant not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ReactivateMerchant = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/platform/merchants/{id}/reactivate"},
 		},
 		"payments repository not wired": {
 			mounters: func() httpapi.Mounters {

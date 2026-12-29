@@ -784,9 +784,9 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	}
 	w.router = mustRouter(t, httpapi.Mounters{
 		// The JWKS, credential, login, refresh, logout, re-authentication,
-		// switch-merchant and invitation-accept routes are not tenant-scoped;
-		// they are wired only because the router refuses a declared route that
-		// is not mounted.
+		// switch-merchant, invitation-accept and platform merchant routes are not
+		// tenant-scoped; they are wired only because the router refuses a declared
+		// route that is not mounted.
 		Identity: identityhttp.Deps{
 			RequireAccess:        auth.RequireAccess,
 			JWKS:                 &tokens.KeySet{},
@@ -815,9 +815,14 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 			RevokeInvitation: identityapp.NewRevokeInvitationUseCase(identityapp.RevokeInvitationDeps{
 				Transactor: invitations, Audit: w.audit, IDs: ids, Clock: clock,
 			}),
-			AcceptInvitation:   &identityapp.AcceptInvitationUseCase{},
-			InvitationSessions: identityhttp.NewInvitationSessionResolver(nil, nil),
-			ListAuditEvents:    identityapp.NewListAuditEventsUseCase(w.audit),
+			AcceptInvitation:       &identityapp.AcceptInvitationUseCase{},
+			InvitationSessions:     identityhttp.NewInvitationSessionResolver(nil, nil),
+			ListAuditEvents:        identityapp.NewListAuditEventsUseCase(w.audit),
+			ListPlatformMerchants:  &identityapp.ListPlatformMerchantsUseCase{},
+			CreatePlatformMerchant: &identityapp.CreatePlatformMerchantUseCase{},
+			ApproveMerchant:        &identityapp.ApproveMerchantUseCase{},
+			SuspendMerchant:        &identityapp.SuspendMerchantUseCase{},
+			ReactivateMerchant:     &identityapp.ReactivateMerchantUseCase{},
 		},
 		Payments: paymentshttp.Deps{
 			CreatePaymentIntent: paymentsapp.NewCreatePaymentIntentUseCase(w.intents, paymentsClock, paymentsIDs),
