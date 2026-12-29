@@ -21,8 +21,8 @@ Iris Gate never runs in production and accepts only test card numbers. The contr
 | Card data        | PAN never reaches apps/api or apps/web                             | phase 14 (today the dashboard sends an opaque `card_token` typed by hand)                   |
 | Card data        | Own vault with envelope encryption under a key manager             | phase 14                                                                                    |
 | API keys         | Argon2id hashing, secret shown once, prefix lookup                 | implemented                                                                                 |
-| API keys         | Key kinds (secret, restricted, publishable), roll with overlap     | phase 8                                                                                     |
-| API keys         | Key issuance and revocation not reachable over public HTTP         | implemented (operator CLI `apps/api/cmd/irisctl`; HTTP bootstrap routes removed)            |
+| API keys         | Key kinds (secret, restricted, publishable), roll with overlap     | implemented                                                                                 |
+| API keys         | Key management over HTTP needs `api_keys.manage`, step-up to issue | implemented (`/v1/api-keys`; create and roll need step-up; HTTP bootstrap routes removed)   |
 | Users            | Accounts, Argon2id passwords, JWT with rotating refresh tokens     | phase 8                                                                                     |
 | Users            | Dashboard stops using the merchant API key                         | phase 9 (defect D9 today)                                                                   |
 | Users            | MFA                                                                | later                                                                                       |
