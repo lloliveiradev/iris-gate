@@ -246,10 +246,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Issue an access token for another membership
-         * @description The user must have an active membership in the target merchant. A
-         *     merchant the user does not belong to answers 404, so existence is not
-         *     leaked. `auth_time` is preserved.
+         * Move the session to another active membership
+         * @description Issues a new access token and refresh-token family bound to the target
+         *     merchant and revokes the previous refresh-token family. The caller must
+         *     have an active membership in the target merchant; pending merchants are
+         *     allowed, suspended merchants answer `403 merchant_not_active`, and a
+         *     merchant the caller does not belong to answers `404`, so existence is
+         *     not leaked. `auth_time` and the session expiry are preserved.
          */
         post: operations["switchMerchant"];
         delete?: never;
@@ -1230,15 +1233,16 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Access token for the target merchant. */
+            /** @description New session tokens for the target merchant. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AccessToken"];
+                    "application/json": components["schemas"]["TokenPair"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

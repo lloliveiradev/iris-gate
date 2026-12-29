@@ -79,6 +79,18 @@ var RouteReauthenticate = httproute.RouteSpec{
 	Access:      httproute.Authenticated(),
 }
 
+// RouteSwitchMerchant declares POST /v1/auth/switch-merchant: a signed-in
+// dashboard user moving the current session to another active membership.
+// API keys are refused by the ScopeSelf rule; platform tokens are rejected
+// with 403 wrong_audience in the handler.
+var RouteSwitchMerchant = httproute.RouteSpec{
+	Method:      http.MethodPost,
+	Pattern:     "/v1/auth/switch-merchant",
+	TenantScope: httproute.ScopeSelf,
+	ScopeReason: selfScopeReason,
+	Access:      httproute.Authenticated(),
+}
+
 // JWKSPublisher renders the public JWK set at now, leaving out expired keys.
 // *tokens.KeySet implements it.
 type JWKSPublisher interface {
@@ -87,17 +99,19 @@ type JWKSPublisher interface {
 
 // Problem codes, fixed details and input bounds of the auth handlers.
 const (
-	codeInvalidBody               = "invalid_body"
-	codeRefreshTokenReused        = "refresh_token_reused"
-	codeConcurrentRefresh         = "concurrent_refresh"
-	detailInvalidBody             = "the body must be a JSON object with a password of at most 128 characters"
-	detailWrongPassword           = "the password is not valid"
-	detailInvalidLoginBody        = "the body must be a JSON object with a valid email, password, optional audience and optional merchant_id"
-	detailInvalidLoginCredentials = "email or password is not valid"
-	detailInvalidRefreshBody      = "the body must be a JSON object with a refresh_token between 16 and 512 characters"
-	detailInvalidRefreshToken     = "the refresh token is not valid"
-	detailRefreshTokenReused      = "the refresh token was already used or revoked"
-	detailConcurrentRefresh       = "a refresh for this token is already complete; retry with the current session"
+	codeInvalidBody                 = "invalid_body"
+	codeRefreshTokenReused          = "refresh_token_reused"
+	codeConcurrentRefresh           = "concurrent_refresh"
+	detailInvalidBody               = "the body must be a JSON object with a password of at most 128 characters"
+	detailWrongPassword             = "the password is not valid"
+	detailInvalidLoginBody          = "the body must be a JSON object with a valid email, password, optional audience and optional merchant_id"
+	detailInvalidLoginCredentials   = "email or password is not valid"
+	detailInvalidRefreshBody        = "the body must be a JSON object with a refresh_token between 16 and 512 characters"
+	detailInvalidRefreshToken       = "the refresh token is not valid"
+	detailRefreshTokenReused        = "the refresh token was already used or revoked"
+	detailConcurrentRefresh         = "a refresh for this token is already complete; retry with the current session"
+	detailInvalidSwitchMerchantBody = "the body must be a JSON object with a valid target_merchant_id different from the current merchant"
+	detailSwitchMerchantNotFound    = "merchant not found"
 	// maxPasswordLength mirrors LoginRequest.password and ReauthenticateRequest.password maxLength.
 	maxPasswordLength = 128
 	// maxEmailLength bounds email inputs per RFC 5321.
@@ -105,7 +119,7 @@ const (
 	// minRefreshTokenLength and maxRefreshTokenLength mirror RefreshRequest.refresh_token bounds.
 	minRefreshTokenLength = 16
 	maxRefreshTokenLength = 512
-	// maxAuthBodyBytes bounds login, refresh and reauthenticate bodies before decoding.
+	// maxAuthBodyBytes bounds auth request bodies before decoding.
 	maxAuthBodyBytes = 4 << 10
 	// jwksCacheControl is the Cache-Control of a JWKS document that lists keys (ADR-0006 §4).
 	jwksCacheControl = "public, max-age=300"
@@ -282,6 +296,58 @@ func handleLogout(uc *application.LogoutUseCase) http.HandlerFunc {
 	}
 }
 
+// handleSwitchMerchant moves a live dashboard session to another active
+// membership of the caller, revoking the old refresh-token family and issuing
+// a new TokenPair bound to the target merchant.
+func handleSwitchMerchant(uc *application.SwitchMerchantUseCase) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := PrincipalFromContext(r.Context())
+		if !ok {
+			problem(w, r, http.StatusUnauthorized, codeNoPrincipal, detailNoPrincipal)
+			return
+		}
+		if principal.IsPlatform() {
+			problem(w, r, http.StatusForbidden, codeWrongAudience, detailWrongAudience)
+			return
+		}
+		targetMerchantID, ok := decodeSwitchMerchantInput(w, r)
+		if !ok {
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidSwitchMerchantBody)
+			return
+		}
+
+		out, err := uc.Execute(r.Context(), application.SwitchMerchantInput{
+			Principal:        principal,
+			TargetMerchantID: targetMerchantID,
+		})
+		switch {
+		case errors.Is(err, domain.ErrValidation):
+			problem(w, r, http.StatusBadRequest, codeValidationError, detailInvalidSwitchMerchantBody)
+			return
+		case errors.Is(err, domain.ErrAccessTokenInvalid):
+			problem(w, r, http.StatusUnauthorized, codeInvalidToken, detailInvalidToken)
+			return
+		case errors.Is(err, domain.ErrMembershipNotFound):
+			problem(w, r, http.StatusNotFound, codeNotFound, detailSwitchMerchantNotFound)
+			return
+		case errors.Is(err, application.ErrMerchantNotActive):
+			problem(w, r, http.StatusForbidden, codeMerchantNotActive, detailMerchantNotActive)
+			return
+		case err != nil:
+			slog.LogAttrs(r.Context(), slog.LevelError, "auth.switch_merchant", slog.Any("err", err))
+			problem(w, r, http.StatusInternalServerError, codeInternal, detailInternal)
+			return
+		}
+
+		writeTokenPair(w, application.SessionTokens{
+			AccessToken:          out.AccessToken,
+			AccessTokenExpiresIn: out.ExpiresIn,
+			AuthTime:             out.AuthTime,
+			RefreshToken:         out.RefreshToken,
+		})
+	}
+}
+
 func writeTokenPair(w http.ResponseWriter, out application.SessionTokens) {
 	// A token answer must not be cached (RFC 6749 section 5.1).
 	w.Header().Set("Cache-Control", "no-store")
@@ -359,6 +425,18 @@ func decodeRefreshInput(w http.ResponseWriter, r *http.Request) (application.Ref
 		return application.RefreshSessionInput{}, false
 	}
 	return application.RefreshSessionInput{RefreshToken: body.RefreshToken}, true
+}
+
+func decodeSwitchMerchantInput(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	var body contracts.SwitchMerchantRequest
+	if !decodeStrictJSON(w, r, &body) {
+		return uuid.Nil, false
+	}
+	targetID := uuid.UUID(body.TargetMerchantId)
+	if targetID == uuid.Nil {
+		return uuid.Nil, false
+	}
+	return targetID, true
 }
 
 func isValidLoginEmail(email string) bool {

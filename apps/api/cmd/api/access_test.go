@@ -132,8 +132,8 @@ func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
 		t.Fatalf("newIdentityDeps: %v", err)
 	}
 	if deps.SignUp == nil || deps.VerifyEmail == nil || deps.RequestPasswordReset == nil ||
-		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil {
-		t.Fatalf("credential use cases not all wired: %+v", deps)
+		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil || deps.SwitchMerchant == nil {
+		t.Fatalf("identity use cases not all wired: %+v", deps)
 	}
 }
 

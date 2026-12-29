@@ -73,8 +73,9 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 	if err != nil {
 		return identityhttp.Deps{}, fmt.Errorf("login use case: %w", err)
 	}
+	sessionTx := identitypg.NewSessionTransactor(pool)
 	refreshSession, err := identityapp.NewRefreshSessionUseCase(identityapp.RefreshSessionDeps{
-		Transactor:      identitypg.NewSessionTransactor(pool),
+		Transactor:      sessionTx,
 		Issuer:          tokenIssuer,
 		Tokens:          opaqueTokens,
 		IDs:             ids,
@@ -88,6 +89,13 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		return identityhttp.Deps{}, fmt.Errorf("refresh session use case: %w", err)
 	}
 	logout := identityapp.NewLogoutUseCase(refreshTokens, clock)
+	switchMerchant := identityapp.NewSwitchMerchantUseCase(identityapp.SwitchMerchantDeps{
+		Transactor: sessionTx,
+		Issuer:     tokenIssuer,
+		Tokens:     opaqueTokens,
+		IDs:        ids,
+		Clock:      clock,
+	})
 
 	smtpMailer, err := mailer.NewSMTP(mailer.Config{
 		Host:     cfg.Mailer.Host,
@@ -205,6 +213,7 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		ConfirmPasswordReset: confirmPasswordReset,
 		ChangePassword:       changePassword,
 		Reauthenticate:       reauthenticate,
+		SwitchMerchant:       switchMerchant,
 		ListMembers:          listMembers,
 		ChangeMemberRole:     changeMemberRole,
 		RemoveMember:         removeMember,
