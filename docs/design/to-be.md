@@ -1216,23 +1216,23 @@ The specification pattern, weights and thresholds from `libs/fraud` stay. Rules 
 
 ### 12.1 Identity
 
-| Method            | Path                                                                                  | Caller                 | Notes                                                          |
-| ----------------- | ------------------------------------------------------------------------------------- | ---------------------- | -------------------------------------------------------------- |
-| `POST`            | `/v1/auth/signup`                                                                     | public                 | creates user, pending merchant, owner membership; rate limited |
-| `POST`            | `/v1/auth/login`                                                                      | public                 | returns access and refresh tokens; rate limited                |
-| `POST`            | `/v1/auth/refresh`                                                                    | refresh token          | rotation with reuse detection                                  |
-| `POST`            | `/v1/auth/logout`                                                                     | user                   | revokes the refresh family                                     |
-| `POST`            | `/v1/auth/verify-email`, `/v1/auth/password-reset`, `/v1/auth/password-reset/confirm` | public                 | single-use tokens                                              |
-| `POST`            | `/v1/auth/reauthenticate`                                                             | user                   | step-up for sensitive actions                                  |
-| `POST`            | `/v1/auth/switch-merchant`                                                            | user                   | new access token for another membership                        |
-| `GET`             | `/v1/me`                                                                              | user or key            | principal, merchant, permissions                               |
-| `GET`, `POST`     | `/v1/members`, `/v1/invitations`                                                      | user `members.manage`  | list, invite                                                   |
-| `PATCH`, `DELETE` | `/v1/members/{user_id}`                                                               | user `members.manage`  | role change needs step-up                                      |
-| `POST`            | `/v1/invitations/{token}/accept`                                                      | public (token)         |                                                                |
-| `GET`, `POST`     | `/v1/api-keys`                                                                        | user `api_keys.manage` | create needs step-up; secret shown once                        |
-| `POST`            | `/v1/api-keys/{id}/roll`, `/v1/api-keys/{id}/revoke`                                  | user `api_keys.manage` |                                                                |
-| `GET`             | `/v1/audit-events`                                                                    | user `logs.read`       |                                                                |
-| `GET`             | `/.well-known/jwks.json`                                                              | public                 |                                                                |
+| Method            | Path                                                                                  | Caller                 | Notes                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------- |
+| `POST`            | `/v1/auth/signup`                                                                     | public                 | creates user, pending merchant, owner membership; rate limited                           |
+| `POST`            | `/v1/auth/login`                                                                      | public                 | returns access and refresh tokens; rate limited                                          |
+| `POST`            | `/v1/auth/refresh`                                                                    | refresh token          | rotation with reuse detection                                                            |
+| `POST`            | `/v1/auth/logout`                                                                     | user                   | revokes the refresh family                                                               |
+| `POST`            | `/v1/auth/verify-email`, `/v1/auth/password-reset`, `/v1/auth/password-reset/confirm` | public                 | single-use tokens                                                                        |
+| `POST`            | `/v1/auth/reauthenticate`                                                             | user                   | step-up for sensitive actions                                                            |
+| `POST`            | `/v1/auth/switch-merchant`                                                            | user                   | new token pair and refresh-token family for another membership (revokes previous family) |
+| `GET`             | `/v1/me`                                                                              | user or key            | principal, merchant, permissions                                                         |
+| `GET`, `POST`     | `/v1/members`, `/v1/invitations`                                                      | user `members.manage`  | list, invite                                                                             |
+| `PATCH`, `DELETE` | `/v1/members/{user_id}`                                                               | user `members.manage`  | role change needs step-up                                                                |
+| `POST`            | `/v1/invitations/{token}/accept`                                                      | public (token)         |                                                                                          |
+| `GET`, `POST`     | `/v1/api-keys`                                                                        | user `api_keys.manage` | create needs step-up; secret shown once                                                  |
+| `POST`            | `/v1/api-keys/{id}/roll`, `/v1/api-keys/{id}/revoke`                                  | user `api_keys.manage` |                                                                                          |
+| `GET`             | `/v1/audit-events`                                                                    | user `logs.read`       |                                                                                          |
+| `GET`             | `/.well-known/jwks.json`                                                              | public                 |                                                                                          |
 
 ### 12.2 Platform
 
