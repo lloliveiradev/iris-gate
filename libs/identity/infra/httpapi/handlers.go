@@ -51,6 +51,7 @@ func Routes() []httproute.RouteSpec {
 		RouteListInvitations,
 		RouteCreateInvitation,
 		RouteRevokeInvitation,
+		RouteAcceptInvitation,
 		RouteListAuditEvents,
 	}
 }
@@ -111,6 +112,11 @@ type Deps struct {
 	// RevokeInvitation serves POST /v1/invitations/{id}/revoke. Without it the
 	// route is not mounted.
 	RevokeInvitation *application.RevokeInvitationUseCase
+	// AcceptInvitation serves POST /v1/invitations/{token}/accept. Without it,
+	// or without InvitationSessions, the route is not mounted.
+	AcceptInvitation *application.AcceptInvitationUseCase
+	// InvitationSessions reads the optional bearer token of an accept request.
+	InvitationSessions *InvitationSessionResolver
 	// ListAuditEvents serves GET /v1/audit-events. Without it the route is not
 	// mounted.
 	ListAuditEvents *application.ListAuditEventsUseCase
@@ -200,6 +206,10 @@ func Mount(r chi.Router, d Deps) {
 	if d.RevokeInvitation != nil {
 		r.With(d.RequireAccess(RouteRevokeInvitation)).
 			Method(RouteRevokeInvitation.Method, RouteRevokeInvitation.Pattern, handleRevokeInvitation(d.RevokeInvitation))
+	}
+	if d.AcceptInvitation != nil && d.InvitationSessions != nil {
+		r.With(d.RequireAccess(RouteAcceptInvitation)).
+			Method(RouteAcceptInvitation.Method, RouteAcceptInvitation.Pattern, handleAcceptInvitation(d.AcceptInvitation, d.InvitationSessions))
 	}
 	if d.ListAuditEvents != nil {
 		r.With(d.RequireAccess(RouteListAuditEvents)).

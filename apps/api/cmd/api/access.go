@@ -224,6 +224,22 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		IDs:        ids,
 		Clock:      clock,
 	})
+	acceptInvitation, err := identityapp.NewAcceptInvitationUseCase(identityapp.AcceptInvitationDeps{
+		Invitations:     invitationsRepo,
+		Users:           users,
+		Merchants:       merchants,
+		Transactor:      invitationTx,
+		Audit:           auditEvents,
+		Hasher:          hasher,
+		Issuer:          tokenIssuer,
+		Tokens:          opaqueTokens,
+		IDs:             ids,
+		Clock:           clock,
+		RefreshTokenTTL: cfg.RefreshTokenTTL,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("accept invitation use case: %w", err)
+	}
 	listAuditEvents := identityapp.NewListAuditEventsUseCase(auditEvents)
 	return identityhttp.Deps{
 		RequireAccess:        auth.RequireAccess,
@@ -245,6 +261,8 @@ func newIdentityDeps(cfg config.Config, pool *pgxpool.Pool) (identityhttp.Deps, 
 		ListInvitations:      listInvitations,
 		CreateInvitation:     createInvitation,
 		RevokeInvitation:     revokeInvitation,
+		AcceptInvitation:     acceptInvitation,
+		InvitationSessions:   identityhttp.NewInvitationSessionResolver(accessTokens, users),
 		ListAuditEvents:      listAuditEvents,
 		Clock:                clock,
 	}, nil
