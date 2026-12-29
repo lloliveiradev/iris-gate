@@ -621,10 +621,17 @@ make -C apps/web e2e
 
 ## 9. Open questions for the owner
 
-1. **Two missing routes (blocks 09.3, 09.4, 09.17 and 09.20).** The spec asks for a merchant switcher and a profile name "using the phase 08 API", but no route lists the caller's memberships or changes the name. **Recommendation:** approve `GET /v1/me/memberships` and `PATCH /v1/me`, both `ScopeSelf` and additive, and record them in to-be section 12.1. Alternative: move the switcher and the name to a later phase.
-2. **Suspended merchants (does not block).** This plan keeps `/v1/me` at 403 `merchant_not_active` and renders a screen in the BFF (Section 3). **Recommendation:** confirm. Alternative: `/v1/me` answers 200 with `status = suspended`, which needs a change to spec 08.
-3. **Creating restricted keys in the dashboard (does not block).** The API refuses the scopes only people may hold and does not publish the allowed list, so a scope picker would either offer choices that fail or copy the matrix, which the spec forbids. **Recommendation:** ship `secret` and `publishable` now and leave restricted keys to `irisctl` until the API lists the grantable scopes.
-4. **No way to resend a verification email (does not block).** A user whose 24-hour link expired cannot verify, sign in, or sign up again with the same email. **Recommendation:** a small phase 08 follow-up route that always answers 202.
+**Owner decisions (2026-12-29): all four recommendations approved.**
+
+1. **Q1:** approved. Add `GET /v1/me/memberships` and `PATCH /v1/me`, both `ScopeSelf` and additive, and record them in to-be section 12.1. Tasks 09.3, 09.4, 09.17 and 09.20 are unblocked.
+2. **Q2:** approved. `/v1/me` keeps answering 403 `merchant_not_active` for a suspended merchant, and the BFF renders the suspended screen (Section 3).
+3. **Q3:** approved. The dashboard ships `secret` and `publishable` keys only; restricted keys stay with `irisctl`.
+4. **Q4:** approved. A phase 08 follow-up route resends the verification email and always answers 202.
+
+5. **Two missing routes (blocks 09.3, 09.4, 09.17 and 09.20).** The spec asks for a merchant switcher and a profile name "using the phase 08 API", but no route lists the caller's memberships or changes the name. **Recommendation:** approve `GET /v1/me/memberships` and `PATCH /v1/me`, both `ScopeSelf` and additive, and record them in to-be section 12.1. Alternative: move the switcher and the name to a later phase.
+6. **Suspended merchants (does not block).** This plan keeps `/v1/me` at 403 `merchant_not_active` and renders a screen in the BFF (Section 3). **Recommendation:** confirm. Alternative: `/v1/me` answers 200 with `status = suspended`, which needs a change to spec 08.
+7. **Creating restricted keys in the dashboard (does not block).** The API refuses the scopes only people may hold and does not publish the allowed list, so a scope picker would either offer choices that fail or copy the matrix, which the spec forbids. **Recommendation:** ship `secret` and `publishable` now and leave restricted keys to `irisctl` until the API lists the grantable scopes.
+8. **No way to resend a verification email (does not block).** A user whose 24-hour link expired cannot verify, sign in, or sign up again with the same email. **Recommendation:** a small phase 08 follow-up route that always answers 202.
 
 ## 10. Assumptions
 
