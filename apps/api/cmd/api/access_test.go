@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -97,6 +102,11 @@ const (
 	credentialTestMailerHost   = "localhost"
 	credentialTestMailerPort   = 11025
 	credentialTestMailerFrom   = "no-reply@iris-gate.local"
+
+	rateLimitTestLoginPerMinute  = 3
+	rateLimitTestSignUpPerMinute = 2
+	rateLimitTestPeer            = "10.0.0.5:41000"
+	rateLimitTestInvitationToken = "fixture-invitation-token-0001"
 )
 
 func credentialValidConfig() config.Config {
@@ -110,6 +120,8 @@ func credentialValidConfig() config.Config {
 		PublicWebURL:       credentialTestPublicWebURL,
 		RefreshTokenTTL:    7 * 24 * time.Hour,
 		RefreshGraceWindow: 10 * time.Second,
+		LoginPerMinute:     rateLimitTestLoginPerMinute,
+		SignUpPerMinute:    rateLimitTestSignUpPerMinute,
 	}
 }
 
@@ -152,6 +164,88 @@ func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
 		deps.ListPlatformMerchants == nil || deps.CreatePlatformMerchant == nil || deps.ApproveMerchant == nil ||
 		deps.SuspendMerchant == nil || deps.ReactivateMerchant == nil {
 		t.Fatalf("identity use cases not all wired: %+v", deps)
+	}
+}
+
+// rateLimitedRouter serves the identity routes with the production wiring and
+// no database: the requests of these tests carry no body, so an allowed one
+// answers 400 before it needs a connection.
+func rateLimitedRouter(t *testing.T, trustedProxies ...netip.Prefix) http.Handler {
+	t.Helper()
+	cfg := credentialValidConfig()
+	cfg.TrustedProxies = trustedProxies
+	deps, err := newIdentityDeps(cfg, nil, nil)
+	if err != nil {
+		t.Fatalf("newIdentityDeps: %v", err)
+	}
+	r := chi.NewRouter()
+	identityhttp.Mount(r, deps)
+	return r
+}
+
+func postEmpty(router http.Handler, path, forwardedFor string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, http.NoBody)
+	req.RemoteAddr = rateLimitTestPeer
+	req.Header.Set("X-Forwarded-For", forwardedFor)
+	req.Header.Set("X-Real-IP", forwardedFor)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// RL2: with TRUSTED_PROXIES empty, a new X-Forwarded-For on each request does
+// not open a new allowance on any public credential route, and the refusal says
+// when to retry.
+func TestNewIdentityDeps_RL2_SpoofedForwardedForDoesNotBypassTheLimit(t *testing.T) {
+	t.Parallel()
+	router := rateLimitedRouter(t)
+
+	for path, limit := range map[string]int{
+		identityhttp.RouteSignUp.Pattern:                              rateLimitTestSignUpPerMinute,
+		identityhttp.RouteLogin.Pattern:                               rateLimitTestLoginPerMinute,
+		identityhttp.RouteRequestPasswordReset.Pattern:                5,
+		identityhttp.RouteConfirmPasswordReset.Pattern:                10,
+		"/v1/invitations/" + rateLimitTestInvitationToken + "/accept": 10,
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			for attempt := range limit {
+				if rec := postEmpty(router, path, fmt.Sprintf("198.51.100.%d", attempt+1)); rec.Code != http.StatusBadRequest {
+					t.Fatalf("attempt %d: status %d body=%s, want 400 from the handler", attempt+1, rec.Code, rec.Body)
+				}
+			}
+			rec := postEmpty(router, path, "198.51.100.250")
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+				t.Fatalf("attempt %d: status %d Retry-After %q body=%s, want 429", limit+1, rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+			}
+		})
+	}
+}
+
+// Behind a configured proxy each forwarded client has its own allowance.
+func TestNewIdentityDeps_TrustedProxiesSeparateTheClients(t *testing.T) {
+	t.Parallel()
+	router := rateLimitedRouter(t, netip.MustParsePrefix("10.0.0.0/24"))
+	const clientA, clientB = "203.0.113.7", "203.0.113.8"
+
+	for range rateLimitTestLoginPerMinute {
+		postEmpty(router, identityhttp.RouteLogin.Pattern, clientA)
+	}
+	if rec := postEmpty(router, identityhttp.RouteLogin.Pattern, clientA); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("client A: status %d, want 429", rec.Code)
+	}
+	if rec := postEmpty(router, identityhttp.RouteLogin.Pattern, clientB); rec.Code != http.StatusBadRequest {
+		t.Fatalf("client B: status %d, want 400 from the handler", rec.Code)
+	}
+}
+
+func TestNewIdentityDeps_RejectsAnInvalidRateLimit(t *testing.T) {
+	t.Parallel()
+	cfg := credentialValidConfig()
+	cfg.LoginPerMinute = 0
+
+	if _, err := newIdentityDeps(cfg, nil, nil); !errors.Is(err, identityapp.ErrInvalidRateLimit) {
+		t.Fatalf("err = %v, want ErrInvalidRateLimit", err)
 	}
 }
 

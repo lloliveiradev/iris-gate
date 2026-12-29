@@ -71,6 +71,9 @@ type Deps struct {
 	// RequireAccess builds the access middleware of a route from its
 	// declaration (Authenticator.RequireAccess in production).
 	RequireAccess httproute.Guard
+	// RateLimits slows down guessing on the credential routes (NewRateLimits in
+	// production). A route it names is not mounted while its limit is nil.
+	RateLimits RateLimits
 	// JWKS publishes the public signing keys (*tokens.KeySet in production).
 	// Without it GET /.well-known/jwks.json is not mounted.
 	JWKS JWKSPublisher
@@ -180,14 +183,14 @@ func Mount(r chi.Router, d Deps) {
 	if d.JWKS != nil {
 		r.With(d.RequireAccess(RouteJWKS)).Method(RouteJWKS.Method, RouteJWKS.Pattern, handleJWKS(d.JWKS, clock))
 	}
-	if d.SignUp != nil {
-		r.With(d.RequireAccess(RouteSignUp)).Method(RouteSignUp.Method, RouteSignUp.Pattern, handleSignUp(d.SignUp))
+	if d.SignUp != nil && d.RateLimits.SignUp != nil {
+		r.With(d.RequireAccess(RouteSignUp), d.RateLimits.SignUp).Method(RouteSignUp.Method, RouteSignUp.Pattern, handleSignUp(d.SignUp))
 	}
 	if d.VerifyEmail != nil {
 		r.With(d.RequireAccess(RouteVerifyEmail)).Method(RouteVerifyEmail.Method, RouteVerifyEmail.Pattern, handleVerifyEmail(d.VerifyEmail))
 	}
-	if d.Login != nil {
-		r.With(d.RequireAccess(RouteLogin)).Method(RouteLogin.Method, RouteLogin.Pattern, handleLogin(d.Login))
+	if d.Login != nil && d.RateLimits.Login != nil {
+		r.With(d.RequireAccess(RouteLogin), d.RateLimits.Login).Method(RouteLogin.Method, RouteLogin.Pattern, handleLogin(d.Login))
 	}
 	if d.RefreshSession != nil {
 		r.With(d.RequireAccess(RouteRefresh)).Method(RouteRefresh.Method, RouteRefresh.Pattern, handleRefresh(d.RefreshSession))
@@ -195,20 +198,20 @@ func Mount(r chi.Router, d Deps) {
 	if d.Logout != nil {
 		r.With(d.RequireAccess(RouteLogout)).Method(RouteLogout.Method, RouteLogout.Pattern, handleLogout(d.Logout))
 	}
-	if d.RequestPasswordReset != nil {
-		r.With(d.RequireAccess(RouteRequestPasswordReset)).
+	if d.RequestPasswordReset != nil && d.RateLimits.RequestPasswordReset != nil {
+		r.With(d.RequireAccess(RouteRequestPasswordReset), d.RateLimits.RequestPasswordReset).
 			Method(RouteRequestPasswordReset.Method, RouteRequestPasswordReset.Pattern, handleRequestPasswordReset(d.RequestPasswordReset))
 	}
-	if d.ConfirmPasswordReset != nil {
-		r.With(d.RequireAccess(RouteConfirmPasswordReset)).
+	if d.ConfirmPasswordReset != nil && d.RateLimits.ConfirmPasswordReset != nil {
+		r.With(d.RequireAccess(RouteConfirmPasswordReset), d.RateLimits.ConfirmPasswordReset).
 			Method(RouteConfirmPasswordReset.Method, RouteConfirmPasswordReset.Pattern, handleConfirmPasswordReset(d.ConfirmPasswordReset))
 	}
-	if d.ChangePassword != nil {
-		r.With(d.RequireAccess(RouteChangePassword)).
+	if d.ChangePassword != nil && d.RateLimits.ChangePassword != nil {
+		r.With(d.RequireAccess(RouteChangePassword), d.RateLimits.ChangePassword).
 			Method(RouteChangePassword.Method, RouteChangePassword.Pattern, handleChangePassword(d.ChangePassword))
 	}
-	if d.Reauthenticate != nil {
-		r.With(d.RequireAccess(RouteReauthenticate)).
+	if d.Reauthenticate != nil && d.RateLimits.Reauthenticate != nil {
+		r.With(d.RequireAccess(RouteReauthenticate), d.RateLimits.Reauthenticate).
 			Method(RouteReauthenticate.Method, RouteReauthenticate.Pattern, handleReauthenticate(d.Reauthenticate))
 	}
 	if d.SwitchMerchant != nil {
@@ -243,8 +246,8 @@ func Mount(r chi.Router, d Deps) {
 		r.With(d.RequireAccess(RouteRevokeInvitation)).
 			Method(RouteRevokeInvitation.Method, RouteRevokeInvitation.Pattern, handleRevokeInvitation(d.RevokeInvitation))
 	}
-	if d.AcceptInvitation != nil && d.InvitationSessions != nil {
-		r.With(d.RequireAccess(RouteAcceptInvitation)).
+	if d.AcceptInvitation != nil && d.InvitationSessions != nil && d.RateLimits.AcceptInvitation != nil {
+		r.With(d.RequireAccess(RouteAcceptInvitation), d.RateLimits.AcceptInvitation).
 			Method(RouteAcceptInvitation.Method, RouteAcceptInvitation.Pattern, handleAcceptInvitation(d.AcceptInvitation, d.InvitationSessions))
 	}
 	if d.ListAPIKeys != nil {
@@ -295,15 +298,48 @@ func mountPlatformMerchants(r chi.Router, d Deps) {
 }
 
 func handleMe(w http.ResponseWriter, r *http.Request) {
-	m, ok := MerchantFromContext(r.Context())
-	if !ok {
+	p, okPrincipal := PrincipalFromContext(r.Context())
+	m, okMerchant := MerchantFromContext(r.Context())
+	if !okPrincipal || !okMerchant {
 		problem(w, r, http.StatusUnauthorized, codeNoPrincipal, detailNoPrincipal)
 		return
 	}
-	writeJSON(w, http.StatusOK, toContractMerchant(m))
+	profile, _ := r.Context().Value(ctxProfile).(principalProfile)
+	writeJSON(w, http.StatusOK, contracts.CurrentPrincipal{
+		Principal:   toContractPrincipal(p, profile),
+		Merchant:    toContractMerchant(m),
+		Permissions: toContractPermissions(p.Permissions),
+	})
 }
 
 // ---------- DTO mapping ----------
+
+// toContractPrincipal leaves out what the principal does not have: a key has no
+// email and no audience, and a user may have no name yet.
+func toContractPrincipal(p domain.Principal, profile principalProfile) contracts.Principal {
+	out := contracts.Principal{Type: contracts.PrincipalType(p.Type), Id: openapi_types.UUID(p.ID)}
+	if profile.name != "" {
+		out.Name = &profile.name
+	}
+	if profile.email != "" {
+		email := openapi_types.Email(profile.email)
+		out.Email = &email
+	}
+	if p.Audience != "" {
+		audience := contracts.TokenAudience(p.Audience)
+		out.Audience = &audience
+	}
+	return out
+}
+
+// toContractPermissions never returns nil, which would encode as null.
+func toContractPermissions(permissions []domain.Permission) []contracts.Permission {
+	out := make([]contracts.Permission, 0, len(permissions))
+	for _, p := range permissions {
+		out = append(out, contracts.Permission(p))
+	}
+	return out
+}
 
 func toContractMerchant(m domain.Merchant) contracts.Merchant {
 	return contracts.Merchant{

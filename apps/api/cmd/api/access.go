@@ -15,6 +15,7 @@ import (
 	identityhttp "github.com/iris-gate/iris-gate/libs/identity/infra/httpapi"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/mailer"
 	identitypg "github.com/iris-gate/iris-gate/libs/identity/infra/pgstore"
+	"github.com/iris-gate/iris-gate/libs/identity/infra/ratelimit"
 	"github.com/iris-gate/iris-gate/libs/identity/infra/tokens"
 )
 
@@ -182,6 +183,15 @@ func newIdentityDeps(cfg config.Config, pool, platformPool *pgxpool.Pool) (ident
 		)
 	}
 	auth := identityhttp.NewAuthenticator(apiKeys, accessTokens, clock)
+	rateLimits, err := identityhttp.NewRateLimits(identityhttp.RateLimitsConfig{
+		NewLimiter:      func() identityapp.RateLimiter { return ratelimit.NewMemory(clock, ratelimit.DefaultMaxKeys) },
+		ClientIP:        ratelimit.NewClientIPResolver(cfg.TrustedProxies),
+		LoginPerMinute:  cfg.LoginPerMinute,
+		SignUpPerMinute: cfg.SignUpPerMinute,
+	})
+	if err != nil {
+		return identityhttp.Deps{}, fmt.Errorf("rate limits: %w", err)
+	}
 	auditEvents := identitypg.NewAuditEventsRepo(pool)
 	membershipTx := identitypg.NewMembershipTransactor(pool)
 	listMembers := identityapp.NewListMembersUseCase(memberships, users)
@@ -306,6 +316,7 @@ func newIdentityDeps(cfg config.Config, pool, platformPool *pgxpool.Pool) (ident
 	})
 	return identityhttp.Deps{
 		RequireAccess:          auth.RequireAccess,
+		RateLimits:             rateLimits,
 		JWKS:                   jwksPublisher(keySet),
 		SignUp:                 signUp,
 		VerifyEmail:            verifyEmail,
@@ -325,7 +336,7 @@ func newIdentityDeps(cfg config.Config, pool, platformPool *pgxpool.Pool) (ident
 		CreateInvitation:       createInvitation,
 		RevokeInvitation:       revokeInvitation,
 		AcceptInvitation:       acceptInvitation,
-		InvitationSessions:     identityhttp.NewInvitationSessionResolver(accessTokens, users),
+		InvitationSessions:     identityhttp.NewInvitationSessionResolver(accessTokens),
 		ListAPIKeys:            identityapp.NewListAPIKeysUseCase(keys, clock),
 		CreateAPIKey:           createAPIKey,
 		RollAPIKey:             rollAPIKey,

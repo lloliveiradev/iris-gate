@@ -26,7 +26,9 @@ The process listens on `http://localhost:8080` and logs JSON to stdout. `SIGINT`
 6. Idempotency middleware only on `POST /v1/payment-intents`.
 7. The payments outbox relay, unless `RELAY_ENABLED=false`, on its own pool from `IRIS_WORKER_DATABASE_URL` (`iris_worker`). It polls every 250 ms, batches of 100, and publishes whatever topic is stored on the outbox row: `payments.payment_intent.created.v1`, `authorized.v1`, `captured.v1`, and `failed.v1`. It does not publish `fraud.assessment.requested.v1`.
 
-chi adds request id, real IP, recover, and a 30 second timeout. `ReadHeaderTimeout` on the server is 5 seconds.
+chi adds request id, recover, and a 30 second timeout. `ReadHeaderTimeout` on the server is 5 seconds.
+
+Signup, login, password reset (request and confirm), invitation accept, password change and re-authentication are rate limited per client IP and, when the request names an account, per email, invitation or user. Password change and re-authentication share one limit. An exceeded limit answers 429 `rate_limited` with `Retry-After`. Counters live in process memory, so each replica counts on its own. The client IP is the connection's peer address; `X-Forwarded-For` is read only when that peer is in `TRUSTED_PROXIES`. Behind a proxy that is not listed there, every client shares one allowance.
 
 `/healthz` returns `{"status":"ok"}`. `/readyz` returns `{"status":"ready"}`. Readiness does not check Postgres or Kafka.
 
@@ -37,7 +39,7 @@ Errors use `application/problem+json`. Contracts are `libs/contracts/http/identi
 | Method        | Path                                                             | Access                                 |
 | ------------- | ---------------------------------------------------------------- | -------------------------------------- |
 | `GET`         | `/healthz`, `/readyz`                                            | public                                 |
-| `GET`         | `/v1/me`                                                         | any merchant principal                 |
+| `GET`         | `/v1/me` (principal, merchant and permissions)                   | any merchant principal                 |
 | `GET`         | `/v1/payment-intents`, `/v1/payment-intents/{id}`                | `payments.read`                        |
 | `POST`        | `/v1/payment-intents`                                            | `payments.write` and `Idempotency-Key` |
 | `POST`        | `/v1/payment-intents/{id}/authorize`                             | `payments.write`                       |
@@ -77,6 +79,9 @@ REST Client files in `tests/` exercise this surface. Before running them, create
 | `ACQUIRER_URL`               | empty, which selects the fake acquirer                                                                    |
 | `ACQUIRER_TOKEN`             | empty, sent only with the HTTP acquirer                                                                   |
 | `RELAY_ENABLED`              | `true`                                                                                                    |
+| `TRUSTED_PROXIES`            | empty: forwarding headers are ignored                                                                     |
+| `RATE_LIMIT_LOGIN_PER_MIN`   | `10` per client IP; twice as many per email                                                               |
+| `RATE_LIMIT_SIGNUP_PER_MIN`  | `5` per client IP; twice as many per email                                                                |
 
 A database URL variable that is set but empty stops the process: pgx would otherwise connect with libpq defaults as another role.
 

@@ -378,12 +378,22 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return errors.Is(decoder.Decode(&trailing), io.EOF)
 }
 
+// loginRequestBody mirrors contracts.LoginRequest with a raw string Email
+// field: openapi_types.Email would strip a display name, so the handler would
+// sign in to another email than the one EmailSubject counted.
+type loginRequestBody struct {
+	Audience   *contracts.TokenAudience `json:"audience,omitempty"`
+	Email      string                   `json:"email"`
+	MerchantID *uuid.UUID               `json:"merchant_id,omitempty"`
+	Password   *string                  `json:"password,omitempty"`
+}
+
 func decodeLoginInput(w http.ResponseWriter, r *http.Request) (application.LoginInput, bool) {
-	var body contracts.LoginRequest
+	var body loginRequestBody
 	if !decodeStrictJSON(w, r, &body) {
 		return application.LoginInput{}, false
 	}
-	email := strings.TrimSpace(string(body.Email))
+	email := strings.TrimSpace(body.Email)
 	if !isValidLoginEmail(email) {
 		return application.LoginInput{}, false
 	}
@@ -398,8 +408,8 @@ func decodeLoginInput(w http.ResponseWriter, r *http.Request) (application.Login
 		audience = domain.Audience(*body.Audience)
 	}
 	var merchantID uuid.UUID
-	if body.MerchantId != nil {
-		merchantID = uuid.UUID(*body.MerchantId)
+	if body.MerchantID != nil {
+		merchantID = *body.MerchantID
 		if merchantID == uuid.Nil {
 			return application.LoginInput{}, false
 		}

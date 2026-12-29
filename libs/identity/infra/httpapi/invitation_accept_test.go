@@ -272,8 +272,9 @@ func acceptRouteNewWorld(t *testing.T, opts ...acceptRouteOption) *acceptRouteWo
 	r.Use(middleware.RequestID)
 	httpapi.Mount(r, httpapi.Deps{
 		RequireAccess:      httpapi.NewAuthenticator(nil, accessTokens, clock).RequireAccess,
+		RateLimits:         unlimitedRateLimits(),
 		AcceptInvitation:   accept,
-		InvitationSessions: httpapi.NewInvitationSessionResolver(accessTokens, users),
+		InvitationSessions: httpapi.NewInvitationSessionResolver(accessTokens),
 		Clock:              clock,
 	})
 	w.router = r
@@ -702,7 +703,7 @@ func TestAcceptInvitation_LogsAndProblemsNeverContainSecrets(t *testing.T) {
 	}
 }
 
-func TestInvitationSessionResolver_UserGoneAfterAuthenticationIsNoSession(t *testing.T) {
+func TestInvitationSessionResolver_SessionOfAGoneUserIsNoSession(t *testing.T) {
 	t.Parallel()
 	w := acceptRouteNewWorld(t)
 	id := w.invite(acceptRouteUserEmail)
@@ -718,8 +719,8 @@ func TestMount_AcceptRouteNeedsBothDependencies(t *testing.T) {
 
 	guard := httpapi.NewAuthenticator(nil, nil, nil).RequireAccess
 	for name, deps := range map[string]httpapi.Deps{
-		"no session resolver": {RequireAccess: guard, AcceptInvitation: &application.AcceptInvitationUseCase{}},
-		"no use case":         {RequireAccess: guard, InvitationSessions: httpapi.NewInvitationSessionResolver(nil, nil)},
+		"no session resolver": {RequireAccess: guard, RateLimits: unlimitedRateLimits(), AcceptInvitation: &application.AcceptInvitationUseCase{}},
+		"no use case":         {RequireAccess: guard, RateLimits: unlimitedRateLimits(), InvitationSessions: httpapi.NewInvitationSessionResolver(nil)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

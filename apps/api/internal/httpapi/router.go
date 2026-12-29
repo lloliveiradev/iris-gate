@@ -38,8 +38,11 @@ func NewRouter(m Mounters) (http.Handler, error) {
 	}
 
 	r := chi.NewRouter()
-	// No client-IP middleware: nothing reads the client address, and chi's
-	// RealIP trusts spoofable forwarding headers (deprecated since chi v5.5.0).
+	// No client-IP middleware: chi's RealIP overwrites RemoteAddr from spoofable
+	// forwarding headers (deprecated since chi v5.5.0), which would let a caller
+	// escape the per-IP rate limits. Those read the client address through
+	// ratelimit.ClientIPResolver, which believes X-Forwarded-For only from
+	// TRUSTED_PROXIES.
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(requestTimeout))

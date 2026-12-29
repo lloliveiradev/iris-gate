@@ -31,7 +31,7 @@
 ### 1. GET /v1/me with an active key
 ### =============================================================
 
-### 1.1 GET /v1/me with the issued key (expect 200, returns merchant)
+### 1.1 GET /v1/me with the issued key (expect 200 with principal, merchant and permissions)
 GET {{ base_url }}/v1/me
 Authorization: Bearer {{ api_key_token }}
 

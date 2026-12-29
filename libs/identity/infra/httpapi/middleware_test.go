@@ -235,7 +235,10 @@ func echoActor(w http.ResponseWriter, r *http.Request) {
 
 func (w *accessWorld) addMerchant(document string, status domain.MerchantStatus) uuid.UUID {
 	w.t.Helper()
-	m := domain.Merchant{ID: w.ids.NewUUID(), Document: document, Status: status}
+	m := domain.Merchant{
+		ID: w.ids.NewUUID(), LegalName: accessMerchantName, Document: document,
+		ContactEmail: accessContactEmail, Status: status, CreatedAt: accessTestNow,
+	}
 	if err := w.merchants.Create(context.Background(), m); err != nil {
 		w.t.Fatalf("seed merchant: %v", err)
 	}
@@ -247,7 +250,7 @@ func (w *accessWorld) addKey(merchantID uuid.UUID, kind domain.APIKeyKind, prefi
 	w.t.Helper()
 	key := domain.APIKey{
 		ID: w.ids.NewUUID(), MerchantID: merchantID, Kind: kind, Prefix: prefix,
-		Status: domain.APIKeyActive, Scopes: scopes,
+		Name: accessKeyName, Status: domain.APIKeyActive, Scopes: scopes,
 	}
 	token := domain.PublishableTokenScheme + "_" + prefix
 	if kind != domain.APIKeyPublishable {
@@ -270,7 +273,7 @@ func (w *accessWorld) addKey(merchantID uuid.UUID, kind domain.APIKeyKind, prefi
 
 func (w *accessWorld) addUser() uuid.UUID {
 	id := w.ids.NewUUID()
-	w.users.byID[id] = domain.User{ID: id, Status: domain.UserActive}
+	w.users.byID[id] = domain.User{ID: id, Name: accessUserName, Email: accessUserEmail, Status: domain.UserActive}
 	return id
 }
 

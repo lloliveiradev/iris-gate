@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/google/uuid"
 
 	contracts "github.com/iris-gate/iris-gate/libs/contracts/generated/go/identity"
 	"github.com/iris-gate/iris-gate/libs/identity/application"
@@ -45,26 +43,16 @@ const (
 	detailInvalidAcceptInvitationBody  = "the body must be a JSON object; a new account needs a name of at most 120 characters and a password between 12 and 128 characters"
 )
 
-// InvitationSessionUsers loads the user behind a proving session. GetByID
-// returns domain.ErrUserNotFound when there is none.
-type InvitationSessionUsers interface {
-	GetByID(ctx context.Context, id uuid.UUID) (domain.User, error)
-}
-
 // InvitationSessionResolver turns the optional bearer token of an accept
 // request into the session proof AcceptInvitationUseCase checks.
 type InvitationSessionResolver struct {
 	accessTokens *application.AuthenticateAccessTokenUseCase
-	users        InvitationSessionUsers
 }
 
 // NewInvitationSessionResolver wires the resolver. accessTokens may be nil
 // while no signing key is configured: no request then carries a session.
-func NewInvitationSessionResolver(
-	accessTokens *application.AuthenticateAccessTokenUseCase,
-	users InvitationSessionUsers,
-) *InvitationSessionResolver {
-	return &InvitationSessionResolver{accessTokens: accessTokens, users: users}
+func NewInvitationSessionResolver(accessTokens *application.AuthenticateAccessTokenUseCase) *InvitationSessionResolver {
+	return &InvitationSessionResolver{accessTokens: accessTokens}
 }
 
 // resolve returns nil without an error when the request has no bearer token or
@@ -84,14 +72,7 @@ func (s *InvitationSessionResolver) resolve(r *http.Request) (*application.Accep
 	if err != nil {
 		return nil, fmt.Errorf("authenticate session: %w", err)
 	}
-	user, err := s.users.GetByID(r.Context(), out.Principal.ID)
-	if errors.Is(err, domain.ErrUserNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load session user: %w", err)
-	}
-	return &application.AcceptInvitationSession{Principal: out.Principal, Email: user.Email}, nil
+	return &application.AcceptInvitationSession{Principal: out.Principal, Email: out.User.Email}, nil
 }
 
 // handleAcceptInvitation spends the invitation token of the path and signs the
