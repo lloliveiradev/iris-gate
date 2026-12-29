@@ -28,6 +28,9 @@ const (
 	guardScopeHeader  = "X-Test-Route-Scope"
 	idParam           = "{id}"
 	userIDParam       = "{user_id}"
+	tokenParam        = "{token}"
+	// fakeInvitationToken fills tokenParam. It is not a real token.
+	fakeInvitationToken = "fixture-registry-invite-token-0001"
 )
 
 type nopPaymentIntentRepo struct {
@@ -65,6 +68,8 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 			ListInvitations:      &identityapp.ListInvitationsUseCase{},
 			CreateInvitation:     &identityapp.InviteMemberUseCase{},
 			RevokeInvitation:     &identityapp.RevokeInvitationUseCase{},
+			AcceptInvitation:     &identityapp.AcceptInvitationUseCase{},
+			InvitationSessions:   identityhttp.NewInvitationSessionResolver(nil, nil),
 			ListAuditEvents:      &identityapp.ListAuditEventsUseCase{},
 		},
 		Payments: paymentshttp.Deps{
@@ -115,6 +120,7 @@ func mustRouter(t *testing.T, m httpapi.Mounters) http.Handler {
 func requestFor(spec httproute.RouteSpec) *http.Request {
 	path := strings.ReplaceAll(spec.Pattern, idParam, uuid.NewString())
 	path = strings.ReplaceAll(path, userIDParam, uuid.NewString())
+	path = strings.ReplaceAll(path, tokenParam, fakeInvitationToken)
 	return httptest.NewRequest(spec.Method, path, nil)
 }
 
@@ -253,6 +259,7 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				"GET /v1/invitations",
 				"POST /v1/invitations",
 				"POST /v1/invitations/{id}/revoke",
+				"POST /v1/invitations/{token}/accept",
 				"GET /v1/audit-events",
 			},
 		},
@@ -399,6 +406,22 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/invitations/{id}/revoke"},
+		},
+		"accept invitation not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.AcceptInvitation = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/invitations/{token}/accept"},
+		},
+		"invitation sessions not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.InvitationSessions = nil
+				return m
+			}(),
+			missing: []string{"POST /v1/invitations/{token}/accept"},
 		},
 		"list audit events not wired": {
 			mounters: func() httpapi.Mounters {

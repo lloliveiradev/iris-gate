@@ -140,7 +140,8 @@ func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
 	}
 	if deps.SignUp == nil || deps.VerifyEmail == nil || deps.RequestPasswordReset == nil ||
 		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil || deps.SwitchMerchant == nil ||
-		deps.ListInvitations == nil || deps.CreateInvitation == nil || deps.RevokeInvitation == nil {
+		deps.ListInvitations == nil || deps.CreateInvitation == nil || deps.RevokeInvitation == nil ||
+		deps.AcceptInvitation == nil || deps.InvitationSessions == nil {
 		t.Fatalf("identity use cases not all wired: %+v", deps)
 	}
 }
