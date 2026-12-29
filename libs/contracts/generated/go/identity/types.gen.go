@@ -564,7 +564,7 @@ type Permission = string
 // Problem defines model for Problem.
 type Problem struct {
 	// Code Stable error code, for example `invalid_credentials`,
-	// `reauthentication_required`, `merchant_not_active`,
+	// `reauthentication_required`, `merchant_not_active`, `conflict`,
 	// `concurrent_refresh`, `refresh_token_reused`, `cannot_change_owner`,
 	// `cannot_remove_owner`, `owner_mismatch`, `invitation_unavailable`,
 	// `invalid_status_transition`, `rate_limited`, `validation_error`.

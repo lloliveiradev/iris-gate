@@ -373,7 +373,7 @@ export interface paths {
         put?: never;
         /**
          * Revoke a pending invitation
-         * @description Requires `members.manage`. Scoped to the active merchant.
+         * @description Requires `members.manage`. Scoped to the active merchant. Open to `pending` merchants.
          */
         post: operations["revokeInvitation"];
         delete?: never;
@@ -863,7 +863,7 @@ export interface components {
             instance?: string;
             /**
              * @description Stable error code, for example `invalid_credentials`,
-             *     `reauthentication_required`, `merchant_not_active`,
+             *     `reauthentication_required`, `merchant_not_active`, `conflict`,
              *     `concurrent_refresh`, `refresh_token_reused`, `cannot_change_owner`,
              *     `cannot_remove_owner`, `owner_mismatch`, `invitation_unavailable`,
              *     `invalid_status_transition`, `rate_limited`, `validation_error`.
@@ -910,7 +910,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description State conflict (`concurrent_refresh`, `cannot_change_owner`, `cannot_remove_owner`, `owner_mismatch`, `invalid_status_transition`, duplicate email or document). */
+        /** @description State conflict (`conflict`, `concurrent_refresh`, `cannot_change_owner`, `cannot_remove_owner`, `owner_mismatch`, `invitation_unavailable`, `invalid_status_transition`, duplicate email or document). */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -1389,7 +1389,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Invitation created and email sent. */
+            /** @description Invitation created; email delivery is attempted after commit and a delivery failure does not fail the request. */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -1424,6 +1424,7 @@ export interface operations {
                     "application/json": components["schemas"]["Invitation"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
