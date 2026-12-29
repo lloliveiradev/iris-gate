@@ -16,37 +16,37 @@ Iris Gate never runs in production and accepts only test card numbers. The contr
 
 ## 2. Status overview
 
-| Area             | Control                                                            | Status                                                                                      |
-| ---------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| Card data        | PAN never reaches apps/api or apps/web                             | phase 14 (today the dashboard sends an opaque `card_token` typed by hand)                   |
-| Card data        | Own vault with envelope encryption under a key manager             | phase 14                                                                                    |
-| API keys         | Argon2id hashing, secret shown once, prefix lookup                 | implemented                                                                                 |
-| API keys         | Key kinds (secret, restricted, publishable), roll with overlap     | implemented                                                                                 |
-| API keys         | Key management over HTTP needs `api_keys.manage`, step-up to issue | implemented (`/v1/api-keys`; create and roll need step-up; HTTP bootstrap routes removed)   |
-| Users            | Accounts, Argon2id passwords, JWT with rotating refresh tokens     | implemented (EdDSA JWT + JWKS, Postgres opaque refresh tokens + grace cache per ADR-0005, step-up via `POST /v1/auth/reauthenticate`) |
-| Users            | Dashboard stops using the merchant API key                         | phase 9 (defect D9 today)                                                                                                              |
-| Users            | MFA                                                                | later                                                                                                                                  |
-| Authorization    | Role-based permissions, route registry test                        | implemented (`libs/identity/domain/rbac.go`, `RequireAccess(spec)`, `RouteRegistry()` and `route_registry_test.go`)                    |
-| Tenant isolation | Merchant check on every by-id route                                | implemented                                                                                 |
-| Tenant isolation | Postgres row-level security on payments tables                     | implemented (migration `0005`, `pgtenant.WithMerchant`)                                     |
-| Tenant isolation | Cross-tenant test suite                                            | implemented (`apps/api/internal/httpapi/cross_tenant_test.go` and `route_registry_test.go`) |
-| Database         | Separate migrator, app and worker roles per database               | implemented (Postgres init scripts in `infra/docker`)                                       |
-| Database         | TLS to Postgres                                                    | later (phase 21)                                                                            |
-| Idempotency      | `Idempotency-Key` on intent creation with body hash                | implemented (keyed by `(merchant_id, scope, key)`)                                          |
-| Messaging        | Outbox on produce, inbox on consume                                | implemented (outbox); phase 13 (consumer inbox)                                             |
-| Messaging        | Retry topics and DLQ for every consumer                            | phase 13 (`fraud.assessment.failed.dlq` retired in phase 10)                                |
-| Messaging        | Kafka TLS, SASL and per-topic ACLs                                 | later                                                                                       |
-| Service auth     | Service token on the risk endpoint                                 | implemented (anti-fraud internal listener and Go `riskclient`; confirm wiring in phase 11)  |
-| Fraud            | Deterministic test hooks gated off by default (`FRAUD_TEST_HOOKS`) | implemented (code default `false`; enabled in local `.env.example` and Compose)             |
-| Service auth     | mTLS between apps/api and the vault                                | phase 14                                                                                    |
+| Area             | Control                                                            | Status                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Card data        | PAN never reaches apps/api or apps/web                             | phase 14 (today the dashboard sends an opaque `card_token` typed by hand)                                                                     |
+| Card data        | Own vault with envelope encryption under a key manager             | phase 14                                                                                                                                      |
+| API keys         | Argon2id hashing, secret shown once, prefix lookup                 | implemented                                                                                                                                   |
+| API keys         | Key kinds (secret, restricted, publishable), roll with overlap     | implemented                                                                                                                                   |
+| API keys         | Key management over HTTP needs `api_keys.manage`, step-up to issue | implemented (`/v1/api-keys`; create and roll need step-up; HTTP bootstrap routes removed)                                                     |
+| Users            | Accounts, Argon2id passwords, JWT with rotating refresh tokens     | implemented (EdDSA JWT + JWKS, Postgres opaque refresh tokens + grace cache per ADR-0005, step-up via `POST /v1/auth/reauthenticate`)         |
+| Users            | Dashboard stops using the merchant API key                         | phase 9 (defect D9 today)                                                                                                                     |
+| Users            | MFA                                                                | later                                                                                                                                         |
+| Authorization    | Role-based permissions, route registry test                        | implemented (`libs/identity/domain/rbac.go`, `RequireAccess(spec)`, `RouteRegistry()` and `route_registry_test.go`)                           |
+| Tenant isolation | Merchant check on every by-id route                                | implemented                                                                                                                                   |
+| Tenant isolation | Postgres row-level security on payments tables                     | implemented (migration `0005`, `pgtenant.WithMerchant`)                                                                                       |
+| Tenant isolation | Cross-tenant test suite                                            | implemented (`apps/api/internal/httpapi/cross_tenant_test.go` and `route_registry_test.go`)                                                   |
+| Database         | Separate migrator, app and worker roles per database               | implemented (Postgres init scripts in `infra/docker`)                                                                                         |
+| Database         | TLS to Postgres                                                    | later (phase 21)                                                                                                                              |
+| Idempotency      | `Idempotency-Key` on intent creation with body hash                | implemented (keyed by `(merchant_id, scope, key)`)                                                                                            |
+| Messaging        | Outbox on produce, inbox on consume                                | implemented (outbox); phase 13 (consumer inbox)                                                                                               |
+| Messaging        | Retry topics and DLQ for every consumer                            | phase 13 (`fraud.assessment.failed.dlq` retired in phase 10)                                                                                  |
+| Messaging        | Kafka TLS, SASL and per-topic ACLs                                 | later                                                                                                                                         |
+| Service auth     | Service token on the risk endpoint                                 | implemented (anti-fraud internal listener and Go `riskclient`; confirm wiring in phase 11)                                                    |
+| Fraud            | Deterministic test hooks gated off by default (`FRAUD_TEST_HOOKS`) | implemented (code default `false`; enabled in local `.env.example` and Compose)                                                               |
+| Service auth     | mTLS between apps/api and the vault                                | phase 14                                                                                                                                      |
 | Audit            | Append-only, hash-chained audit log                                | implemented (migration `0009`, advisory-lock hash chain, `UPDATE`/`DELETE` revoked from `iris_app` and `iris_worker`, `GET /v1/audit-events`) |
 | Webhooks         | HMAC signatures, SSRF protection                                   | phase 16                                                                                                                                      |
 | Logging          | Denylist enforced by a log-scan test                               | phase 14 (today the rule exists only in `AGENTS.md`)                                                                                          |
 | Rate limiting    | Login, sign-up and tokenization endpoints                          | implemented (phase 8: limiter/middleware in PR #113, credential routes wired in PR #114); phase 14 (vault tokenization)                       |
-| Rate limiting    | Per API key on the whole API                                       | later (phase 20)                                                                            |
-| HTTP             | Security headers and strict CSP                                    | later (phase 20); hosted checkout CSP in phase 15                                           |
-| Supply chain     | gitleaks in pre-commit and CI                                      | implemented                                                                                 |
-| Supply chain     | govulncheck and `yarn npm audit` blocking in CI                    | phase 17                                                                                    |
+| Rate limiting    | Per API key on the whole API                                       | later (phase 20)                                                                                                                              |
+| HTTP             | Security headers and strict CSP                                    | later (phase 20); hosted checkout CSP in phase 15                                                                                             |
+| Supply chain     | gitleaks in pre-commit and CI                                      | implemented                                                                                                                                   |
+| Supply chain     | govulncheck and `yarn npm audit` blocking in CI                    | phase 17                                                                                                                                      |
 
 ## 3. Card data
 
