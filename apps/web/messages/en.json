@@ -378,7 +378,41 @@
     "title": "Verify your email"
   },
   "password_reset": {
-    "title": "Reset your password"
+    "title": "Reset your password",
+    "request": {
+      "description": "Enter the email of your account. We will send you a link to set a new password.",
+      "email_label": "Email",
+      "email_placeholder": "you@company.com",
+      "submit": "Send the link",
+      "submit_pending": "Sending…",
+      "sent_title": "Check your email",
+      "sent_body": "If this address belongs to an account with a confirmed email, a link is on its way. It works once and expires in one hour.",
+      "back_to_login": "Back to sign in"
+    },
+    "confirm": {
+      "title": "Set a new password",
+      "description": "Use {min} to {max} characters. Every open session of your account will end.",
+      "password_label": "New password",
+      "submit": "Save the new password",
+      "submit_pending": "Saving…",
+      "unavailable_title": "This link no longer works",
+      "unavailable_body": "It expired or was already used. If you already set your password, sign in. Otherwise, request a new link.",
+      "request_new": "Request a new link",
+      "dashboard_login": "Sign in to the merchant dashboard",
+      "platform_login": "Sign in to the platform console",
+      "javascript_required": "JavaScript is required to set a new password."
+    },
+    "login": {
+      "forgot": "Forgot your password?",
+      "changed": "Your password was changed. Sign in with the new one.",
+      "platform_login": "Platform staff sign in here"
+    },
+    "errors": {
+      "invalid_email": "Enter a valid email address.",
+      "refused": "We could not set this password. Use {min} to {max} characters and check that you opened the complete link.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "Password reset is temporarily unavailable. Please try again."
+    }
   },
   "invitation": {
     "title": "Accept invitation"

@@ -11,6 +11,9 @@ export const PATH_HEADER = 'x-iris-path';
 /** `reason` of a login page opened because the API refused the session. */
 export const SESSION_ENDED = 'session_ended';
 
+/** `reason` of a login page opened after a password reset. */
+export const PASSWORD_CHANGED = 'password_changed';
+
 /** Login page that comes back to `next`, or to the dashboard when `next` is not a page to visit. */
 export function loginPath(locale: string, next: string | null, reason?: string): Route {
   const params = new URLSearchParams();
