@@ -21,7 +21,7 @@ API-first payments gateway for local study. A Go service owns merchants, API key
 - **Payments** — create, authorize, and capture a payment intent. Money is an integer in minor units plus an ISO-4217 currency. `POST /v1/payment-intents` requires `Idempotency-Key`.
 - **Fraud** — specification rules (`BLOCKED_CARD` 1.0 mandatory with effective score >= reject, `UNUSUAL_AMOUNT` 0.6 with `thresholdPercent` 50 = 1.5x average captured amount, `VELOCITY` 0.5 for > 5 attempts in 24 h, `DECLINE_BURST` 0.7 for > 3 declines in 24 h) return `APPROVE`, `REVIEW`, or `REJECT` (thresholds review 30 / reject 70). Any `FraudRule` seed must keep `BLOCKED_CARD` enabled with weight >= 0.7.
 - **Delivery** — state and the Kafka outbox commit in one transaction. A relay publishes. Synchronous risk scoring deduplicates by `payment_intent_id`.
-- **Dashboard** — Next.js App Router, `en` / `pt` / `es`, landing page plus payment-intent screens. The browser session is an httpOnly iron-session cookie.
+- **Dashboard** — Next.js App Router, `en` / `pt` / `es`, landing page plus payment-intent screens. People sign in with email and password; the tokens stay in an encrypted httpOnly cookie.
 - **Local broker** — Postgres 18, Kafka in KRaft mode, and Karapace (schema registry) via Docker Compose.
 
 ## Getting started
@@ -84,14 +84,47 @@ Compose names the project `ig`. Containers are `ig-postgres`, `ig-kafka`, `ig-ka
 | API          | `8080`                                         | host process, not Compose                        |
 | dashboard    | `3000`                                         | host process, not Compose                        |
 
-Open the dashboard at [http://localhost:3000/en](http://localhost:3000/en). Create an active merchant and an API key with the operator CLI, then sign in with that `irk_` token:
+### Sign in to the dashboard
+
+The dashboard is at [http://localhost:3000/en](http://localhost:3000/en). People sign in with email and password, which needs two things that a fresh checkout does not have: a signing key and a user.
+
+1. **Signing key.** `JWT_SIGNING_KEYS` and `JWT_ACTIVE_KID` are empty by default, and then nobody can sign in. Generate a local key with the command in [`apps/api/.env.example`](apps/api/.env.example), then start the stack with both variables in the shell (the API does not read a `.env` file):
+
+   ```bash
+   export JWT_SIGNING_KEYS='[{"kid":"local-1","private_key_b64":"<generated key>"}]'
+   export JWT_ACTIVE_KID=local-1
+   make dev
+   ```
+
+2. **User.** Sign up, open the message in Mailpit at [http://localhost:18025](http://localhost:18025), and send the token at the end of its link:
+
+   ```bash
+   curl -s localhost:8080/v1/auth/signup -H 'Content-Type: application/json' \
+     -d '{"name":"Ana","email":"ana@example.com","password":"<12 or more characters>","legal_name":"Acme Pagamentos LTDA","document":"12345678000100"}'
+   curl -s localhost:8080/v1/auth/verify-email -H 'Content-Type: application/json' -d '{"token":"<token>"}'
+   ```
+
+You can sign in now. The merchant starts `pending`, so payment routes answer `403 merchant_not_active` until a platform admin approves it:
+
+```bash
+make bootstrap-admin EMAIL=admin@example.com   # once; prints a setup_token
+curl -s localhost:8080/v1/auth/password-reset/confirm -H 'Content-Type: application/json' \
+  -d '{"token":"<setup_token>","new_password":"<12 or more characters>"}'
+curl -s localhost:8080/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"<password>","audience":"iris-platform"}'
+curl -s -X POST localhost:8080/v1/platform/merchants/<merchant_id>/approve -H 'Authorization: Bearer <access_token>'
+```
+
+### API keys for integrations
+
+API keys are for server-to-server calls, never for the dashboard. The operator CLI creates a merchant and a key:
 
 ```bash
 make irisctl ARGS="create-merchant --legal-name 'Acme Pagamentos LTDA' --document 12345678000100 --contact-email ops@acme.example.com --active"
 make irisctl ARGS="issue-api-key --merchant-id <merchant id from the previous output>"
 ```
 
-`--active` is for local/dev onboarding; without it, new merchants start `pending` and payment routes return `403 merchant_not_active`. `issue-api-key` prints the secret once, on stdout. Copy it then; it is not stored. `make irisctl ARGS="revoke-api-key --id <key id>"` revokes a key. The API has no HTTP route to create a merchant; a signed-in user manages the merchant's keys through `/v1/api-keys`.
+`--active` is for local/dev onboarding; without it, new merchants start `pending`. `issue-api-key` prints the secret once, on stdout. Copy it then; it is not stored. `make irisctl ARGS="revoke-api-key --merchant-id <merchant id> --id <key id>"` revokes a key. A signed-in user manages the merchant's keys through `/v1/api-keys`.
 
 ### Calls worth trying
 
