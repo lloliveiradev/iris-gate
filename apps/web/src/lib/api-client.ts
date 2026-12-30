@@ -1,11 +1,11 @@
 import 'server-only';
 import { headers } from 'next/headers';
 import { IrisClient } from '@iris-gate/sdk-web';
-import { redirectToLogin } from './auth/login-redirect';
+import { redirectToLogin, redirectToPlatformLogin } from './auth/login-redirect';
 import { isExpired } from './auth/token-session';
 import { forwardedForHeader } from './client-ip';
 import { env } from './env';
-import { readDashboardSession } from './session';
+import { readDashboardSession, readPlatformSession } from './session';
 
 export async function publicClient(): Promise<IrisClient> {
   return new IrisClient({
@@ -24,6 +24,19 @@ export async function authenticatedClient(): Promise<IrisClient> {
   if (!session) return redirectToLogin();
   if (isExpired(session, Date.now())) {
     throw new Error('the access token has expired and could not be refreshed');
+  }
+  return (await publicClient()).withAccessToken(session.accessToken);
+}
+
+/**
+ * Client of the signed-in platform user, with the same failures as {@link authenticatedClient}. It
+ * proves only that there is an admin session: the API decides whether its user is platform staff.
+ */
+export async function requirePlatformClient(): Promise<IrisClient> {
+  const session = await readPlatformSession();
+  if (!session) return redirectToPlatformLogin();
+  if (isExpired(session, Date.now())) {
+    throw new Error('the platform access token has expired and could not be refreshed');
   }
   return (await publicClient()).withAccessToken(session.accessToken);
 }

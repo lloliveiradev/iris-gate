@@ -1,6 +1,6 @@
 import type { CurrentPrincipal } from '@iris-gate/sdk-web';
 import { vi } from 'vitest';
-import type { DashboardSession, TokenPair } from '@/lib/auth/token-session';
+import type { DashboardSession, PlatformSession, TokenPair } from '@/lib/auth/token-session';
 
 export const MERCHANT_ID = '11111111-1111-4111-8111-111111111111';
 export const USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -51,6 +51,15 @@ export function dashboardSession(overrides: Partial<DashboardSession> = {}): Das
   };
 }
 
+export function platformSession(overrides: Partial<PlatformSession> = {}): PlatformSession {
+  return {
+    accessToken: FAKE_ACCESS,
+    refreshToken: FAKE_REFRESH,
+    accessTokenExpiresAt: Date.now() + FIFTEEN_MINUTES_MS,
+    ...overrides,
+  };
+}
+
 export function problem(status: number, code: string, headers: HeadersInit = {}): Response {
   return Response.json({ type: 'about:blank', title: code, status, code }, { status, headers });
 }
@@ -59,11 +68,18 @@ type Answer = () => Response | Promise<Response>;
 
 /** Replaces `fetch` with an API that knows only `routes`, keyed by `METHOD /path`. */
 export function stubApi(routes: Record<string, Answer>) {
-  const calls: { route: string; headers: Headers; body: unknown }[] = [];
+  const calls: {
+    route: string;
+    query: Record<string, string>;
+    headers: Headers;
+    body: unknown;
+  }[] = [];
   vi.stubGlobal('fetch', async (input: string | URL, init: RequestInit = {}) => {
-    const route = `${init.method ?? 'GET'} ${new URL(input).pathname}`;
+    const url = new URL(input);
+    const route = `${init.method ?? 'GET'} ${url.pathname}`;
     calls.push({
       route,
+      query: Object.fromEntries(url.searchParams),
       headers: new Headers(init.headers),
       body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
     });

@@ -5,19 +5,27 @@ import { isLocale } from './i18n/config';
 import { routing } from './i18n/routing';
 import { loginPath, PATH_HEADER, SESSION_ENDED } from './lib/auth/login-redirect';
 import { createRefresher } from './lib/auth/refresh';
-import { needsRefresh, withTokenPair } from './lib/auth/token-session';
+import { needsRefresh, withTokenPair, type PlatformSession } from './lib/auth/token-session';
 import { env } from './lib/env';
 import {
   clearSessionCookieOptions,
   sealDashboardSession,
+  sealPlatformSession,
   sessionCookieOptions,
   unsealDashboardSession,
+  unsealPlatformSession,
 } from './lib/session';
 
 /** Sections of the app that use the dashboard session. */
 const DASHBOARD = 'dashboard';
 const INVITATIONS = 'invitations';
+/** Section of the platform console, which uses its own session. */
+const ADMIN = 'admin';
+/** Login page of the dashboard, and of the console under {@link ADMIN}. */
 const LOGIN = 'login';
+
+/** Sections that send a refused session to login. */
+const PRIVATE_SECTIONS: ReadonlySet<string> = new Set([DASHBOARD, ADMIN]);
 
 /** Header Next.js sends with a Server Action. */
 const SERVER_ACTION_HEADER = 'next-action';
@@ -27,6 +35,24 @@ const SEE_OTHER = 303;
 /** What happens to the session cookie, on the request and on the response. */
 type CookieChange =
   { kind: 'keep' } | { kind: 'replace'; sealed: string } | { kind: 'delete'; rejected: boolean };
+
+interface SessionCookie<S extends PlatformSession> {
+  name: string;
+  seal: (session: S) => Promise<string>;
+  unseal: (sealed: string) => Promise<S | null>;
+}
+
+const dashboardCookie = {
+  name: env.sessionCookieName,
+  seal: sealDashboardSession,
+  unseal: unsealDashboardSession,
+};
+
+const adminCookie = {
+  name: env.adminSessionCookieName,
+  seal: sealPlatformSession,
+  unseal: unsealPlatformSession,
+};
 
 const handleLocale = createMiddleware(routing);
 
@@ -41,7 +67,7 @@ const refreshTokens = createRefresher((refreshToken) =>
  */
 export default async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname, search } = request.nextUrl;
-  const [, prefix = '', section = ''] = pathname.split('/');
+  const [, prefix = '', root = '', child = ''] = pathname.split('/');
   // next-intl redirects `/EN/...` to `/en/...`, so the prefix may come in any case.
   const locale = prefix.toLowerCase();
   const path = `/${locale}${pathname.slice(prefix.length + 1)}${search}`;
@@ -49,26 +75,37 @@ export default async function proxy(request: NextRequest): Promise<NextResponse>
   // Always set, so a value sent by the client never reaches the page.
   request.headers.set(PATH_HEADER, path);
 
-  const change = await reviewSession(request, isLocale(locale) ? section : '');
-  if (change.kind === 'replace') request.cookies.set(env.sessionCookieName, change.sealed);
-  if (change.kind === 'delete') request.cookies.delete(env.sessionCookieName);
+  // Each path reads and writes one cookie: the console never touches the dashboard session.
+  const onAdmin = root === ADMIN;
+  const cookieName = onAdmin ? adminCookie.name : dashboardCookie.name;
+  const page = onAdmin && child === LOGIN ? LOGIN : root;
+  const section = isLocale(locale) ? page : '';
+  const change = onAdmin
+    ? await reviewSession(request, section, adminCookie)
+    : await reviewSession(request, section, dashboardCookie);
+  if (change.kind === 'replace') request.cookies.set(cookieName, change.sealed);
+  if (change.kind === 'delete') request.cookies.delete(cookieName);
 
   const goesToLogin =
     change.kind === 'delete' &&
     change.rejected &&
-    section === DASHBOARD &&
+    PRIVATE_SECTIONS.has(section) &&
     !request.headers.has(SERVER_ACTION_HEADER);
 
+  const loginPage = onAdmin ? 'admin/login' : 'login';
   const response = goesToLogin
     ? // 303, so that a form is not posted again to the login page.
-      NextResponse.redirect(new URL(loginPath(locale, path, SESSION_ENDED), request.url), SEE_OTHER)
+      NextResponse.redirect(
+        new URL(loginPath(locale, path, SESSION_ENDED, loginPage), request.url),
+        SEE_OTHER,
+      )
     : handleLocale(request);
 
   if (change.kind === 'replace') {
-    response.cookies.set(env.sessionCookieName, change.sealed, sessionCookieOptions);
+    response.cookies.set(cookieName, change.sealed, sessionCookieOptions);
   }
   if (change.kind === 'delete') {
-    response.cookies.set(env.sessionCookieName, '', clearSessionCookieOptions);
+    response.cookies.set(cookieName, '', clearSessionCookieOptions);
   }
   if (!goesToLogin && !response.headers.has('location')) {
     ensurePathHeader(response, path);
@@ -97,8 +134,12 @@ function ensurePathHeader(response: NextResponse, path: string): void {
   }
 }
 
-async function reviewSession(request: NextRequest, section: string): Promise<CookieChange> {
-  const sealed = request.cookies.get(env.sessionCookieName)?.value;
+async function reviewSession<S extends PlatformSession>(
+  request: NextRequest,
+  section: string,
+  cookie: SessionCookie<S>,
+): Promise<CookieChange> {
+  const sealed = request.cookies.get(cookie.name)?.value;
   if (sealed === undefined) return { kind: 'keep' };
 
   if (section === LOGIN) {
@@ -108,9 +149,9 @@ async function reviewSession(request: NextRequest, section: string): Promise<Coo
       ? { kind: 'delete', rejected: false }
       : { kind: 'keep' };
   }
-  if (section !== DASHBOARD && section !== INVITATIONS) return { kind: 'keep' };
+  if (!PRIVATE_SECTIONS.has(section) && section !== INVITATIONS) return { kind: 'keep' };
 
-  const session = await unsealDashboardSession(sealed);
+  const session = await cookie.unseal(sealed);
   if (!session) return { kind: 'delete', rejected: false };
   if (!needsRefresh(session, Date.now())) return { kind: 'keep' };
 
@@ -118,7 +159,7 @@ async function reviewSession(request: NextRequest, section: string): Promise<Coo
   switch (outcome.kind) {
     case 'refreshed': {
       const next = withTokenPair(session, outcome.pair, outcome.issuedAt);
-      return { kind: 'replace', sealed: await sealDashboardSession(next) };
+      return { kind: 'replace', sealed: await cookie.seal(next) };
     }
     case 'rejected':
       return { kind: 'delete', rejected: true };

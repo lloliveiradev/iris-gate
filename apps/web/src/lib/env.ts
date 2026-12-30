@@ -15,6 +15,7 @@ function required(key: string, fallback?: string): string {
 export const env = {
   apiBaseUrl: required('IRIS_API_BASE_URL', 'http://localhost:8080'),
   sessionCookieName: process.env.IRIS_SESSION_COOKIE ?? 'iris_session',
+  adminSessionCookieName: process.env.IRIS_ADMIN_SESSION_COOKIE ?? 'iris_admin_session',
   trustForwardedFor: process.env.IRIS_TRUST_FORWARDED_FOR === 'true',
 };
 
