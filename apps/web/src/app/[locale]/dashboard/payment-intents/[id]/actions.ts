@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { getLocale, getTranslations } from 'next-intl/server';
 import { IrisApiError } from '@iris-gate/sdk-web';
 import { authenticatedClient } from '@/lib/api-client';
+import { settleAccessFailure } from '@/lib/auth/current-user';
 
 export interface ActionState {
   ok: boolean;
@@ -45,6 +46,7 @@ async function runMutation(
     revalidatePath(`/${locale}/dashboard`);
     return { ok: true };
   } catch (err) {
+    await settleAccessFailure(err);
     if (err instanceof IrisApiError) return { ok: false, error: err.message };
     return { ok: false, error: t('unknown') };
   }

@@ -2,25 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import {
-  Check,
-  CircleDollarSign,
-  Copy,
-  Eye,
-  LoaderCircle,
-  ShieldCheck,
-} from 'lucide-react';
+import { Check, CircleDollarSign, Copy, Eye, LoaderCircle, ShieldCheck } from 'lucide-react';
 import type { PaymentIntent } from '@iris-gate/sdk-web';
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-} from '@/components/ui/dropdown-menu';
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { DataTableRowActions } from '@/components/data-table/row-actions';
 import { Link } from '@/i18n/routing';
-import {
-  useAuthorizePaymentIntent,
-  useCapturePaymentIntent,
-} from '@/lib/queries/payment-intents';
+import { useAuthorizePaymentIntent, useCapturePaymentIntent } from '@/lib/queries/payment-intents';
 
 interface PaymentIntentRowActionsProps {
   intent: PaymentIntent;
@@ -59,7 +46,7 @@ export function PaymentIntentRowActions({ intent }: PaymentIntentRowActionsProps
   return (
     <DataTableRowActions label={t('row_actions_label')}>
       <DropdownMenuItem asChild>
-        <Link href={`/dashboard/payment-intents/${intent.id}`} className="gap-2">
+        <Link href={`/dashboard/payment-intents/${intent.id}`} prefetch={false} className="gap-2">
           <Eye className="size-4" aria-hidden />
           {tActions('view_details')}
         </Link>

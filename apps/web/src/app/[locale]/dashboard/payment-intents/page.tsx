@@ -4,6 +4,7 @@ import { getTranslations } from 'next-intl/server';
 import { Button } from '@/components/ui/button';
 import { Link } from '@/i18n/routing';
 import { authenticatedClient } from '@/lib/api-client';
+import { requireDashboardUser } from '@/lib/auth/current-user';
 import { PaymentIntentsTable } from './payment-intents-table';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -12,6 +13,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function PaymentIntentsList() {
+  await requireDashboardUser();
   const t = await getTranslations('dashboard.payment_intents');
   const client = await authenticatedClient();
   const initialData = await client.listPaymentIntents();
@@ -36,7 +38,7 @@ export default async function PaymentIntentsList() {
           </p>
         </div>
         <Button asChild size="lg">
-          <Link href="/dashboard/payment-intents/new">
+          <Link href="/dashboard/payment-intents/new" prefetch={false}>
             {t('new_cta')}
             <ArrowRight className="size-4" />
           </Link>

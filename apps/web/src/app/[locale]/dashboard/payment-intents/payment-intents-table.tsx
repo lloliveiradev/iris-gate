@@ -79,7 +79,7 @@ export function PaymentIntentsTable({ initialData }: PaymentIntentsTableProps) {
               variant="no-data"
               action={
                 <Button asChild size="sm">
-                  <Link href="/dashboard/payment-intents/new">
+                  <Link href="/dashboard/payment-intents/new" prefetch={false}>
                     {t('new_cta')}
                     <ArrowRight className="size-4" />
                   </Link>

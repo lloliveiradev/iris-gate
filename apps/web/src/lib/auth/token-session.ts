@@ -81,6 +81,36 @@ export function needsRefresh(session: PlatformSession, now: number): boolean {
   return now >= session.accessTokenExpiresAt - REFRESH_MARGIN_MS;
 }
 
+/** Tells whether the access token no longer works. */
+export function isExpired(session: PlatformSession, now: number): boolean {
+  return now >= session.accessTokenExpiresAt;
+}
+
+/** Builds the session of a new login. It takes nothing from a previous one. */
+export function newDashboardSession(
+  pair: TokenPair,
+  merchantId: string,
+  now: number,
+): DashboardSession {
+  const empty = { accessToken: '', refreshToken: '', accessTokenExpiresAt: 0, merchantId };
+  return withTokenPair(empty, pair, now);
+}
+
+/**
+ * Reads the active merchant (`mid`) of an access token that came straight from the API. The
+ * signature is not checked, so never use it on a token that anyone else supplied.
+ */
+export function merchantClaim(accessToken: string): string | undefined {
+  try {
+    const payload = Buffer.from(accessToken.split('.')[1] ?? '', 'base64url').toString('utf8');
+    const claims: unknown = JSON.parse(payload);
+    const merchantId = isPlainObject(claims) ? ownField(claims, 'mid') : undefined;
+    return isNonEmptyString(merchantId) ? merchantId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Tells whether an API answer really carries a usable token pair. */
 export function isTokenPair(value: unknown): value is TokenPair {
   if (!isPlainObject(value)) return false;

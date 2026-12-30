@@ -5,20 +5,17 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { authenticatedClient } from '@/lib/api-client';
-import {
-  formatDateTimeServer,
-  formatMoneyServer,
-  statusVariant,
-} from '@/lib/format';
-import { requireSession } from '@/lib/session';
+import { requireDashboardUser } from '@/lib/auth/current-user';
+import { formatDateTimeServer, formatMoneyServer, statusVariant } from '@/lib/format';
 
 export default async function DashboardOverview() {
-  const session = await requireSession();
+  const { merchant } = await requireDashboardUser();
   const locale = await getLocale();
   const t = await getTranslations('dashboard.overview');
   const tStatus = await getTranslations('dashboard.payment_intents.statuses');
   const client = await authenticatedClient();
-  const recent = await client.listPaymentIntents().catch(() => []);
+  // The payment routes refuse a merchant that is still pending.
+  const recent = merchant.status === 'active' ? await client.listPaymentIntents() : [];
 
   const totalCents = recent.reduce((sum, p) => sum + p.amount.amount_cents, 0);
   const captured = recent.filter((p) => p.status === 'captured').length;
@@ -31,10 +28,8 @@ export default async function DashboardOverview() {
         <div className="space-y-1">
           <p className="text-sm text-muted-foreground">
             {t.rich('welcome', {
-              merchantName: session.merchant.legalName,
-              strong: (chunks) => (
-                <strong className="font-medium text-foreground">{chunks}</strong>
-              ),
+              merchantName: merchant.legal_name,
+              strong: (chunks) => <strong className="font-medium text-foreground">{chunks}</strong>,
             })}
           </p>
           <h1 className="font-serif text-3xl font-normal tracking-tight text-foreground">
@@ -42,7 +37,7 @@ export default async function DashboardOverview() {
           </h1>
         </div>
         <Button asChild size="lg">
-          <Link href="/dashboard/payment-intents/new">
+          <Link href="/dashboard/payment-intents/new" prefetch={false}>
             {t('new_cta')}
             <ArrowRight className="size-4" />
           </Link>
@@ -79,7 +74,9 @@ export default async function DashboardOverview() {
               <CardDescription>{t('recent.description')}</CardDescription>
             </div>
             <Button asChild variant="outline" size="sm">
-              <Link href="/dashboard/payment-intents">{t('recent.view_all')}</Link>
+              <Link href="/dashboard/payment-intents" prefetch={false}>
+                {t('recent.view_all')}
+              </Link>
             </Button>
           </div>
         </CardHeader>
@@ -98,6 +95,7 @@ export default async function DashboardOverview() {
                     <div className="min-w-0">
                       <Link
                         href={`/dashboard/payment-intents/${p.id}`}
+                        prefetch={false}
                         className="block truncate font-mono text-base font-medium tabular-nums text-foreground hover:underline"
                       >
                         {formatMoneyServer(locale, p.amount.amount_cents, p.amount.currency)}
@@ -168,13 +166,8 @@ const KNOWN_STATUSES = [
 ] as const;
 type KnownStatus = (typeof KNOWN_STATUSES)[number];
 
-function translateStatus(
-  t: (key: KnownStatus) => string,
-  status: string,
-): string {
-  return (KNOWN_STATUSES as readonly string[]).includes(status)
-    ? t(status as KnownStatus)
-    : status;
+function translateStatus(t: (key: KnownStatus) => string, status: string): string {
+  return (KNOWN_STATUSES as readonly string[]).includes(status) ? t(status as KnownStatus) : status;
 }
 
 async function EmptyState() {
@@ -183,7 +176,9 @@ async function EmptyState() {
     <div className="border-t p-12 text-center">
       <p className="text-sm text-muted-foreground">{t('title')}</p>
       <Button asChild className="mt-4">
-        <Link href="/dashboard/payment-intents/new">{t('cta')}</Link>
+        <Link href="/dashboard/payment-intents/new" prefetch={false}>
+          {t('cta')}
+        </Link>
       </Button>
     </div>
   );

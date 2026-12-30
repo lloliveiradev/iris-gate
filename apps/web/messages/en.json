@@ -169,21 +169,19 @@
     "form": {
       "eyebrow": "Restricted access",
       "title": "Sign in to the console",
-      "description": "Use the API key issued by your operator with <code>irisctl issue-api-key</code>. Your key stays in an encrypted cookie — it never goes back to the browser.",
-      "api_key_label": "API key",
-      "api_key_placeholder": "irk_xxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "hint": "The <code>irk_</code> prefix identifies sandbox keys; <code>irl_</code> are live.",
+      "description": "Use the email and password of your account.",
+      "email_label": "Email",
+      "email_placeholder": "you@company.com",
+      "password_label": "Password",
       "submit": "Sign in to the console",
-      "submit_pending": "Validating…",
-      "footer_no_key": "Don't have an API key yet?",
-      "footer_back_link": "Back to the home page",
-      "footer_back_suffix": "to request access to the private beta."
+      "submit_pending": "Signing in…",
+      "footer_back_link": "Back to the home page"
     },
     "errors": {
-      "missing": "Enter your API key.",
-      "prefix": "API key must start with 'irk_'.",
-      "invalid": "API key is invalid or revoked.",
-      "unknown": "Could not validate the API key."
+      "missing": "Enter your email and password.",
+      "invalid": "The email or password is incorrect. If your access was suspended, contact support.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "Sign-in is temporarily unavailable. Please try again."
     }
   },
   "dashboard": {
@@ -386,10 +384,19 @@
     "title": "Accept invitation"
   },
   "suspended": {
-    "title": "This merchant is suspended"
+    "title": "This merchant is suspended",
+    "body": "Payments and the dashboard are blocked while the suspension lasts.",
+    "support": "If you think this is a mistake, contact support.",
+    "sign_out": "Sign out"
   },
   "session": {
-    "title": "Your session"
+    "title": "Your session",
+    "ended": "Your session ended. Sign in again to continue.",
+    "unavailable": {
+      "title": "Temporarily unavailable",
+      "body": "We could not load this page. You are still signed in.",
+      "retry": "Try again"
+    }
   },
   "step_up": {
     "title": "Confirm your password"

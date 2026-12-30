@@ -4,7 +4,7 @@ test('landing page renders headline + CTAs + sections', async ({ page }) => {
   await page.goto('/');
 
   await expect(
-    page.getByRole('heading', { name: /Payment infrastructure that ships in production/i }),
+    page.getByRole('heading', { name: /Payments that run in production, not in slides/i }),
   ).toBeVisible();
 
   await expect(page.getByRole('link', { name: /Start integrating/i }).first()).toBeVisible();
@@ -15,17 +15,17 @@ test('landing page renders headline + CTAs + sections', async ({ page }) => {
   }
 });
 
-test('signed-out user is redirected from /dashboard to /login', async ({ page }) => {
-  const response = await page.goto('/dashboard');
-  expect(response?.url()).toContain('/login');
-  await expect(page.getByRole('heading', { name: /Entrar no painel/i })).toBeVisible();
+test('signed-out user is redirected from /dashboard to login and keeps next', async ({ page }) => {
+  await page.goto('/dashboard');
+
+  await expect(page).toHaveURL(/\/en\/login\?next=%2Fen%2Fdashboard$/);
+  await expect(page.getByRole('heading', { name: /Sign in to the console/i })).toBeVisible();
 });
 
-test('login form rejects empty submission', async ({ page }) => {
+test('login form asks for email and password', async ({ page }) => {
   await page.goto('/login');
-  // browser native validation should prevent submit, but we can confirm
-  // that the form is present and required
-  const input = page.getByLabel('API key');
-  await expect(input).toBeVisible();
-  await expect(input).toHaveAttribute('required', '');
+
+  // The browser refuses to submit an empty required field.
+  await expect(page.getByLabel('Email')).toHaveAttribute('required', '');
+  await expect(page.getByLabel('Password')).toHaveAttribute('required', '');
 });

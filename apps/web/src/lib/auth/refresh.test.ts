@@ -19,7 +19,8 @@ const PAIR: TokenPair = {
   auth_time: '2026-12-30T12:00:00Z',
   refresh_token: FAKE_REFRESH_NEXT,
 };
-const REFRESHED = { kind: 'refreshed', pair: PAIR };
+const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+const REFRESHED = { kind: 'refreshed', pair: PAIR, issuedAt: NOW };
 const REJECTED = { kind: 'rejected' };
 const TRANSIENT = { kind: 'transient' };
 
@@ -37,7 +38,7 @@ function succeed() {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ now: NOW });
 });
 
 afterEach(() => {

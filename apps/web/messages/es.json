@@ -169,21 +169,19 @@
     "form": {
       "eyebrow": "Acceso restringido",
       "title": "Iniciar sesión en la consola",
-      "description": "Usa la API key emitida por tu operador con <code>irisctl issue-api-key</code>. Tu key queda en una cookie cifrada — nunca vuelve al navegador.",
-      "api_key_label": "API key",
-      "api_key_placeholder": "irk_xxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "hint": "El prefijo <code>irk_</code> identifica keys del entorno sandbox; <code>irl_</code> son live.",
+      "description": "Usa el correo y la contraseña de tu cuenta.",
+      "email_label": "Correo electrónico",
+      "email_placeholder": "tu@empresa.com",
+      "password_label": "Contraseña",
       "submit": "Iniciar sesión en la consola",
-      "submit_pending": "Validando…",
-      "footer_no_key": "¿Aún no tienes API key?",
-      "footer_back_link": "Volver al inicio",
-      "footer_back_suffix": "para solicitar acceso al private beta."
+      "submit_pending": "Iniciando sesión…",
+      "footer_back_link": "Volver al inicio"
     },
     "errors": {
-      "missing": "Ingresa tu API key.",
-      "prefix": "La API key debe comenzar con 'irk_'.",
-      "invalid": "API key inválida o revocada.",
-      "unknown": "No fue posible validar la API key."
+      "missing": "Ingresa tu correo y tu contraseña.",
+      "invalid": "El correo o la contraseña no son correctos. Si tu acceso fue suspendido, contacta a soporte.",
+      "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "El inicio de sesión no está disponible temporalmente. Inténtalo de nuevo."
     }
   },
   "dashboard": {
@@ -386,10 +384,19 @@
     "title": "Aceptar invitación"
   },
   "suspended": {
-    "title": "Este merchant está suspendido"
+    "title": "Este merchant está suspendido",
+    "body": "Los pagos y la consola quedan bloqueados mientras dure la suspensión.",
+    "support": "Si crees que es un error, contacta a soporte.",
+    "sign_out": "Cerrar sesión"
   },
   "session": {
-    "title": "Tu sesión"
+    "title": "Tu sesión",
+    "ended": "Tu sesión terminó. Inicia sesión de nuevo para continuar.",
+    "unavailable": {
+      "title": "No disponible temporalmente",
+      "body": "No pudimos cargar esta página. Tu sesión sigue abierta.",
+      "retry": "Reintentar"
+    }
   },
   "step_up": {
     "title": "Confirma tu contraseña"

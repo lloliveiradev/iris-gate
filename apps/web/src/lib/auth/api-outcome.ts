@@ -9,6 +9,9 @@ export interface ActionFailure {
 /** What a Server Action returns to the client. It carries an error code, never an error message. */
 export type ActionResult<T = undefined> = { ok: true; data: T } | ActionFailure;
 
+/** The merchant is suspended or, on a route closed to pending merchants, pending. */
+export const MERCHANT_NOT_ACTIVE = 'merchant_not_active';
+
 /** Code of every failure the API did not name: a network error, a bug, an answer without a code. */
 const UNKNOWN_FAILURE_CODE = 'unknown';
 

@@ -17,7 +17,11 @@ export const paymentIntentKeys = {
 export function useListPaymentIntents(options?: { initialData?: PaymentIntent[] }) {
   return useQuery({
     queryKey: paymentIntentKeys.list(),
-    queryFn: () => listPaymentIntentsAction(),
+    queryFn: async () => {
+      const result = await listPaymentIntentsAction();
+      if (!result.ok) throw new Error(result.error);
+      return result.data;
+    },
     staleTime: 30_000,
     initialData: options?.initialData,
   });

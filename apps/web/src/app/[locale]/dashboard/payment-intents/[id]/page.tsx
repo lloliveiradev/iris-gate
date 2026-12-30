@@ -1,4 +1,4 @@
-import { notFound } from 'next/navigation';
+import { notFound, unstable_rethrow } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import { getLocale, getTranslations } from 'next-intl/server';
 import { Link } from '@/i18n/routing';
@@ -8,11 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { authenticatedClient } from '@/lib/api-client';
-import {
-  formatDateTimeServer,
-  formatMoneyServer,
-  statusVariant,
-} from '@/lib/format';
+import { requireDashboardUser } from '@/lib/auth/current-user';
+import { formatDateTimeServer, formatMoneyServer, statusVariant } from '@/lib/format';
 import { IntentActions } from './intent-actions';
 
 interface PageProps {
@@ -20,6 +17,7 @@ interface PageProps {
 }
 
 export default async function PaymentIntentDetailPage({ params }: PageProps) {
+  await requireDashboardUser();
   const { id } = await params;
   const client = await authenticatedClient();
   const locale = await getLocale();
@@ -30,6 +28,7 @@ export default async function PaymentIntentDetailPage({ params }: PageProps) {
   try {
     intent = await client.getPaymentIntent(id);
   } catch (err) {
+    unstable_rethrow(err);
     if (err instanceof IrisApiError && err.status === 404) notFound();
     throw err;
   }
@@ -39,7 +38,7 @@ export default async function PaymentIntentDetailPage({ params }: PageProps) {
   return (
     <div className="container max-w-3xl space-y-6 px-6 py-8">
       <Button asChild variant="ghost" size="sm" className="w-fit">
-        <Link href="/dashboard/payment-intents">
+        <Link href="/dashboard/payment-intents" prefetch={false}>
           <ChevronLeft className="size-4" />
           {t('back')}
         </Link>
@@ -86,11 +85,7 @@ export default async function PaymentIntentDetailPage({ params }: PageProps) {
             label={t('summary.fields.captured_at')}
             value={formatDateTimeServer(locale, intent.captured_at)}
           />
-          <Field
-            label={t('summary.fields.card_token')}
-            value={intent.card_token ?? '—'}
-            mono
-          />
+          <Field label={t('summary.fields.card_token')} value={intent.card_token ?? '—'} mono />
           {intent.description && (
             <Field
               label={t('summary.fields.description')}
@@ -126,13 +121,8 @@ const KNOWN_STATUSES = [
 ] as const;
 type KnownStatus = (typeof KNOWN_STATUSES)[number];
 
-function translateStatus(
-  t: (key: KnownStatus) => string,
-  status: string,
-): string {
-  return (KNOWN_STATUSES as readonly string[]).includes(status)
-    ? t(status as KnownStatus)
-    : status;
+function translateStatus(t: (key: KnownStatus) => string, status: string): string {
+  return (KNOWN_STATUSES as readonly string[]).includes(status) ? t(status as KnownStatus) : status;
 }
 
 function Field({
