@@ -372,5 +372,47 @@
         "description": "Tente ajustar os filtros ou limpar a busca."
       }
     }
+  },
+  "signup": {
+    "title": "Crie sua conta"
+  },
+  "verify_email": {
+    "title": "Verifique seu e-mail"
+  },
+  "password_reset": {
+    "title": "Redefina sua senha"
+  },
+  "invitation": {
+    "title": "Aceitar convite"
+  },
+  "suspended": {
+    "title": "Este merchant está suspenso"
+  },
+  "session": {
+    "title": "Sua sessão"
+  },
+  "step_up": {
+    "title": "Confirme sua senha"
+  },
+  "team": {
+    "title": "Equipe"
+  },
+  "api_keys": {
+    "title": "API keys"
+  },
+  "audit_log": {
+    "title": "Log de auditoria"
+  },
+  "profile": {
+    "title": "Perfil"
+  },
+  "merchant_switcher": {
+    "title": "Trocar de merchant"
+  },
+  "admin": {
+    "title": "Console da plataforma"
+  },
+  "api_errors": {
+    "title": "A requisição falhou"
   }
 }
