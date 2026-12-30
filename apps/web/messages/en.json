@@ -372,5 +372,47 @@
         "description": "Try adjusting the filters or clearing the search."
       }
     }
+  },
+  "signup": {
+    "title": "Create your account"
+  },
+  "verify_email": {
+    "title": "Verify your email"
+  },
+  "password_reset": {
+    "title": "Reset your password"
+  },
+  "invitation": {
+    "title": "Accept invitation"
+  },
+  "suspended": {
+    "title": "This merchant is suspended"
+  },
+  "session": {
+    "title": "Your session"
+  },
+  "step_up": {
+    "title": "Confirm your password"
+  },
+  "team": {
+    "title": "Team"
+  },
+  "api_keys": {
+    "title": "API keys"
+  },
+  "audit_log": {
+    "title": "Audit log"
+  },
+  "profile": {
+    "title": "Profile"
+  },
+  "merchant_switcher": {
+    "title": "Switch merchant"
+  },
+  "admin": {
+    "title": "Platform console"
+  },
+  "api_errors": {
+    "title": "The request failed"
   }
 }
