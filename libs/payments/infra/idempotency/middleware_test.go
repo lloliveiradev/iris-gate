@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -345,7 +346,11 @@ func (h *harness) post(ctx context.Context, body string) *httptest.ResponseRecor
 
 // postWithKey sends body under key; an empty key sends no Idempotency-Key.
 func (h *harness) postWithKey(ctx context.Context, key string, body io.Reader) *httptest.ResponseRecorder {
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/payment-intents", body)
+	return h.postToPath(ctx, "/v1/payment-intents", key, body)
+}
+
+func (h *harness) postToPath(ctx context.Context, path, key string, body io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	req.Header.Set("Authorization", "Bearer "+h.token)
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
@@ -485,6 +490,91 @@ func TestMiddleware_SameKeySameBody_ReplaysStoredResponse(t *testing.T) {
 	requireReplay(t, h.post(context.Background(), requestBody))
 	if n := next.calls.Load(); n != 1 {
 		t.Fatalf("handler calls = %d, want 1", n)
+	}
+}
+
+// IDM1: the scope names the resource, so a key used on one resource does not
+// replay its response on another.
+func TestMiddlewareFor_SameKeySameBody_ReplaysOnlyOnTheSameResource(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"`+r.PathValue("id")+`"}`)
+	})
+	h := &harness{store: newMemStore(), merchant: uuid.New()}
+	auth, token := authenticateAs(h.merchant)
+	h.token = token
+	perResource := idempotency.MiddlewareFor(h.store, func(r *http.Request) string {
+		return "create_refund:" + r.PathValue("id")
+	})
+	mux := http.NewServeMux()
+	mux.Handle("POST /v1/payment-intents/{id}/refunds", auth(perResource(next)))
+	h.handler = mux
+
+	idA, idB := uuid.NewString(), uuid.NewString()
+	pathA := "/v1/payment-intents/" + idA + "/refunds"
+	pathB := "/v1/payment-intents/" + idB + "/refunds"
+	bodyA := `{"id":"` + idA + `"}`
+	bodyB := `{"id":"` + idB + `"}`
+	postTo := func(path string) *httptest.ResponseRecorder {
+		return h.postToPath(context.Background(), path, testKey, strings.NewReader(requestBody))
+	}
+	requireBody := func(rec *httptest.ResponseRecorder, wantBody, wantReplay string) {
+		t.Helper()
+		if rec.Code != http.StatusCreated || rec.Body.String() != wantBody || rec.Header().Get(replayHeader) != wantReplay {
+			t.Fatalf("response = %d %q replay=%q, want 201 %q replay=%q",
+				rec.Code, rec.Body.String(), rec.Header().Get(replayHeader), wantBody, wantReplay)
+		}
+	}
+
+	requireBody(postTo(pathA), bodyA, "")
+	requireBody(postTo(pathB), bodyB, "")
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("handler calls after two resources = %d, want 2", n)
+	}
+
+	requireBody(postTo(pathA), bodyA, "true")
+	requireBody(postTo(pathB), bodyB, "true")
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("handler calls after the replays = %d, want 2", n)
+	}
+}
+
+func TestMiddlewareFor_NilScope_Panics(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected panic when scope func is nil")
+		}
+	}()
+	idempotency.MiddlewareFor(newMemStore(), nil)
+}
+
+func TestMiddlewareFor_EmptyScope_Returns500AndLogsWithoutKeyOrBody(t *testing.T) {
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	next := &countingHandler{status: http.StatusCreated}
+	h := &harness{store: newMemStore(), merchant: uuid.New()}
+	auth, token := authenticateAs(h.merchant)
+	h.token = token
+	h.handler = auth(idempotency.MiddlewareFor(h.store, func(*http.Request) string { return "" })(next))
+
+	rec := h.post(context.Background(), requestBody)
+
+	requireProblem(t, rec, http.StatusInternalServerError, internalTitle)
+	requireNoReservation(t, h, next)
+	logged := logBuf.String()
+	if !strings.Contains(logged, "idempotency.empty_scope") {
+		t.Fatalf("expected empty scope log entry, got %q", logged)
+	}
+	if strings.Contains(logged, testKey) || strings.Contains(logged, requestBody) {
+		t.Fatalf("log must not contain key or body, got %q", logged)
 	}
 }
 
