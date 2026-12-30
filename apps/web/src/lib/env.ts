@@ -11,4 +11,5 @@ export const env = {
     'dev-only-do-not-use-in-prod-32+chars-iris-gate-secret',
   ),
   sessionCookieName: process.env.IRIS_SESSION_COOKIE ?? 'iris_session',
+  trustForwardedFor: process.env.IRIS_TRUST_FORWARDED_FOR === 'true',
 };

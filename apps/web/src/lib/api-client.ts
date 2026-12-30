@@ -1,10 +1,15 @@
 import 'server-only';
+import { headers } from 'next/headers';
 import { IrisClient } from '@iris-gate/sdk-web';
+import { forwardedForHeader } from './client-ip';
 import { env } from './env';
 import { getSession } from './session';
 
-export function publicClient(): IrisClient {
-  return new IrisClient({ baseUrl: env.apiBaseUrl });
+export async function publicClient(): Promise<IrisClient> {
+  return new IrisClient({
+    baseUrl: env.apiBaseUrl,
+    headers: forwardedForHeader(await headers()),
+  });
 }
 
 export async function authenticatedClient(): Promise<IrisClient> {

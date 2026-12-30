@@ -35,7 +35,7 @@ The cookie is `iris_session` (`IRIS_SESSION_COOKIE`), `httpOnly`, `sameSite=lax`
 
 Server code uses two clients in `src/lib/api-client.ts`:
 
-- `publicClient()` — no key
+- `publicClient()` — no key; forwards `X-Forwarded-For` when `IRIS_TRUST_FORWARDED_FOR=true`
 - `authenticatedClient()` — key taken from the session
 
 Browser components never see the key. Lists and mutations go through server actions; TanStack Query in `src/lib/queries/payment-intents.ts` calls those actions and invalidates `['payment-intents']` after authorize or capture.
@@ -60,14 +60,17 @@ Visible copy goes through `next-intl`. Add a key to all three files under `messa
 
 ## Environment
 
-| Variable                | Default                                                  |
-| ----------------------- | -------------------------------------------------------- |
-| `IRIS_API_BASE_URL`     | `http://localhost:8080`                                  |
-| `IRIS_SESSION_PASSWORD` | a dev-only string of 32+ characters                      |
-| `IRIS_SESSION_COOKIE`   | `iris_session`                                           |
-| `IRIS_SITE_URL`         | `http://localhost:3000` (canonical and Open Graph links) |
+| Variable                   | Default                                                  |
+| -------------------------- | -------------------------------------------------------- |
+| `IRIS_API_BASE_URL`        | `http://localhost:8080`                                  |
+| `IRIS_SESSION_PASSWORD`    | a dev-only string of 32+ characters                      |
+| `IRIS_SESSION_COOKIE`      | `iris_session`                                           |
+| `IRIS_SITE_URL`            | `http://localhost:3000` (canonical and Open Graph links) |
+| `IRIS_TRUST_FORWARDED_FOR` | `false`: the incoming `X-Forwarded-For` is not forwarded |
 
 Replace the session password before any deploy. The fallback is fine for localhost.
+
+For the API rate limits to count the real client, a deployment needs both halves: an edge proxy that appends to `X-Forwarded-For` plus `IRIS_TRUST_FORWARDED_FOR=true` here, and the address of this app in `TRUSTED_PROXIES` of `apps/api`. Without the proxy, leave the flag off: the browser would control the header.
 
 ## Commands
 
