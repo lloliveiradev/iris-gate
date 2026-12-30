@@ -4,7 +4,9 @@ import { getTranslations } from 'next-intl/server';
 import { Link } from '@/i18n/routing';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { requireDashboardUser } from '@/lib/auth/current-user';
+import { NoAccess } from '@/components/dashboard/no-access';
+import { PendingPayments } from '@/components/dashboard/pending-banner';
+import { can, isPendingMerchant, requireDashboardUser } from '@/lib/auth/current-user';
 import { NewIntentForm } from './new-intent-form';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -13,7 +15,10 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function NewPaymentIntentPage() {
-  await requireDashboardUser();
+  const me = await requireDashboardUser();
+  if (!can(me, 'payments.write')) return <NoAccess />;
+  if (isPendingMerchant(me)) return <PendingPayments />;
+
   const t = await getTranslations('dashboard.payment_intents_new');
 
   return (

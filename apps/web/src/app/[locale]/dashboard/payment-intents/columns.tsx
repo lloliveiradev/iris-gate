@@ -25,7 +25,13 @@ function isKnownStatus(value: string): value is StatusKey {
   return (KNOWN_STATUSES as readonly string[]).includes(value);
 }
 
-export function usePaymentIntentColumns(): ColumnDef<DataTableFeatures, PaymentIntent>[] {
+export function usePaymentIntentColumns({
+  mayAuthorize,
+  mayCapture,
+}: {
+  mayAuthorize: boolean;
+  mayCapture: boolean;
+}): ColumnDef<DataTableFeatures, PaymentIntent>[] {
   const t = useTranslations('dashboard.payment_intents.columns');
   const tStatus = useTranslations('dashboard.payment_intents.statuses');
   const formatMoney = useFormatMoney();
@@ -103,12 +109,16 @@ export function usePaymentIntentColumns(): ColumnDef<DataTableFeatures, PaymentI
         header: () => <span className="sr-only">{t('actions')}</span>,
         cell: ({ row }) => (
           <div className="flex justify-end">
-            <PaymentIntentRowActions intent={row.original} />
+            <PaymentIntentRowActions
+              intent={row.original}
+              mayAuthorize={mayAuthorize}
+              mayCapture={mayCapture}
+            />
           </div>
         ),
         size: 56,
       },
     ],
-    [t, tStatus, formatMoney, formatDateTime],
+    [t, tStatus, formatMoney, formatDateTime, mayAuthorize, mayCapture],
   );
 }

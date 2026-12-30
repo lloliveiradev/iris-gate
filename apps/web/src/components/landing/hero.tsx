@@ -7,11 +7,7 @@ import { Badge } from '@/components/ui/badge';
 export async function Hero() {
   const t = await getTranslations('landing.hero');
 
-  const trust = [
-    t('trust.pci'),
-    t('trust.idempotency'),
-    t('trust.contracts'),
-  ];
+  const trust = [t('trust.pci'), t('trust.idempotency'), t('trust.contracts')];
 
   return (
     <section className="relative overflow-hidden">
@@ -37,7 +33,7 @@ export async function Hero() {
           </p>
           <div className="flex flex-col gap-3 sm:flex-row">
             <Button asChild size="lg">
-              <Link href="/login">{t('cta_primary')}</Link>
+              <Link href="/signup">{t('cta_primary')}</Link>
             </Button>
             <Button asChild variant="outline" size="lg">
               <Link href="#integration">{t('cta_secondary')}</Link>

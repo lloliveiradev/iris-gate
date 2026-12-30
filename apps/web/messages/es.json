@@ -193,6 +193,15 @@
       },
       "sign_out": "Cerrar sesión"
     },
+    "pending": {
+      "banner": "Este merchant está a la espera de aprobación. Los pagos se habilitan en cuanto se apruebe.",
+      "payments_title": "Los pagos aún no están habilitados",
+      "payments_body": "Podrás crear y ver intenciones de pago aquí cuando se apruebe este merchant."
+    },
+    "no_access": {
+      "title": "No tienes acceso a esta página",
+      "body": "Tu rol no incluye esta página. Si la necesitas, habla con un administrador."
+    },
     "overview": {
       "welcome": "Bienvenido, <strong>{merchantName}</strong>",
       "title": "Panel general",
@@ -372,16 +381,143 @@
     }
   },
   "signup": {
-    "title": "Crea tu cuenta"
+    "title": "Crea tu cuenta",
+    "description": "Tu merchant empieza en revisión. Se activa después de la aprobación.",
+    "sign_in_prompt": "¿Ya tienes una cuenta?",
+    "sign_in_link": "Iniciar sesión",
+    "login_prompt": "¿Nuevo en IrisGate?",
+    "login_link": "Crear una cuenta",
+    "form": {
+      "name_label": "Tu nombre",
+      "email_label": "Correo de trabajo",
+      "password_label": "Contraseña",
+      "password_hint": "De 12 a 128 caracteres.",
+      "legal_name_label": "Razón social",
+      "document_label": "CNPJ",
+      "document_hint": "14 dígitos, con o sin puntuación.",
+      "submit": "Crear cuenta",
+      "submit_pending": "Creando cuenta…"
+    },
+    "errors": {
+      "name": "Ingresa tu nombre, de hasta 120 caracteres.",
+      "email": "Ingresa tu correo electrónico.",
+      "password": "Usa de 12 a 128 caracteres.",
+      "legal_name": "Ingresa la razón social, de hasta 120 caracteres.",
+      "document": "Ingresa los 14 dígitos del CNPJ.",
+      "email_already_exists": "Este correo ya tiene una cuenta. Inicia sesión con ella.",
+      "document_already_exists": "Este CNPJ ya está registrado. Pide una invitación a un administrador de la empresa.",
+      "invalid": "Algunos datos no fueron aceptados. Revisa los campos y escribe la contraseña de nuevo.",
+      "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "El registro no está disponible temporalmente. Inténtalo de nuevo."
+    },
+    "check_email": {
+      "title": "Revisa tu correo",
+      "body": "Te enviamos un enlace para confirmar tu dirección. Es válido por 24 horas, y puedes iniciar sesión después de confirmar."
+    }
   },
   "verify_email": {
-    "title": "Verifica tu correo electrónico"
+    "title": "Verifica tu correo electrónico",
+    "confirm": {
+      "description": "Pulsa el botón para confirmar tu dirección y habilitar tu acceso.",
+      "submit": "Confirmar correo",
+      "submit_pending": "Confirmando…",
+      "javascript_required": "Se requiere JavaScript para confirmar tu correo electrónico."
+    },
+    "verified": "Tu correo está confirmado. Ya puedes iniciar sesión.",
+    "expired": "Este enlace expiró o ya fue usado. Si ya confirmaste tu correo, solo inicia sesión.",
+    "invalid": "Este enlace no es válido. Abre el enlace del correo más reciente.",
+    "unavailable": "No pudimos confirmar tu correo en este momento. Inténtalo de nuevo.",
+    "sign_in": "Iniciar sesión",
+    "resend": {
+      "description": "¿No recibiste el correo o el enlace expiró? Solicita uno nuevo.",
+      "email_label": "Correo electrónico",
+      "submit": "Enviar un nuevo enlace",
+      "submit_pending": "Enviando…",
+      "sent": "Si este correo tiene una cuenta pendiente de confirmación, un nuevo enlace está en camino. Los enlaces anteriores dejan de funcionar.",
+      "errors": {
+        "email": "Ingresa un correo electrónico válido.",
+        "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+        "unavailable": "No pudimos enviar la solicitud. Inténtalo de nuevo."
+      }
+    }
   },
   "password_reset": {
-    "title": "Restablece tu contraseña"
+    "title": "Restablece tu contraseña",
+    "request": {
+      "description": "Ingresa el correo de tu cuenta. Te enviaremos un enlace para definir una nueva contraseña.",
+      "email_label": "Correo electrónico",
+      "email_placeholder": "tu@empresa.com",
+      "submit": "Enviar el enlace",
+      "submit_pending": "Enviando…",
+      "sent_title": "Revisa tu correo",
+      "sent_body": "Si esta dirección pertenece a una cuenta con el correo confirmado, el enlace está en camino. Funciona una sola vez y vence en una hora.",
+      "back_to_login": "Volver al inicio de sesión"
+    },
+    "confirm": {
+      "title": "Define una nueva contraseña",
+      "description": "Usa de {min} a {max} caracteres. Se cerrarán todas las sesiones abiertas de tu cuenta.",
+      "password_label": "Nueva contraseña",
+      "submit": "Guardar la nueva contraseña",
+      "submit_pending": "Guardando…",
+      "unavailable_title": "Este enlace ya no funciona",
+      "unavailable_body": "Venció o ya fue usado. Si ya definiste tu contraseña, inicia sesión. Si no, solicita un nuevo enlace.",
+      "request_new": "Solicitar un nuevo enlace",
+      "dashboard_login": "Iniciar sesión en la consola del merchant",
+      "platform_login": "Iniciar sesión en la consola de la plataforma",
+      "javascript_required": "Se requiere JavaScript para definir una nueva contraseña."
+    },
+    "login": {
+      "forgot": "¿Olvidaste tu contraseña?",
+      "changed": "Tu contraseña fue cambiada. Inicia sesión con la nueva.",
+      "platform_login": "Equipo de la plataforma: inicia sesión aquí"
+    },
+    "errors": {
+      "invalid_email": "Ingresa un correo electrónico válido.",
+      "refused": "No pudimos definir esta contraseña. Usa de {min} a {max} caracteres y verifica que abriste el enlace completo.",
+      "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "El restablecimiento de contraseña no está disponible temporalmente. Inténtalo de nuevo."
+    }
   },
   "invitation": {
-    "title": "Aceptar invitación"
+    "title": "Aceptar invitación",
+    "description": "Recibiste una invitación para unirte a un merchant en IrisGate.",
+    "session": {
+      "submit": "Aceptar como {email}",
+      "or": "O usa otra cuenta:"
+    },
+    "account": {
+      "label": "¿Tienes una cuenta en IrisGate?",
+      "new": "Soy nuevo aquí",
+      "existing": "Ya tengo una cuenta"
+    },
+    "new": {
+      "description": "Tu cuenta usará la dirección que recibió la invitación. Elige una contraseña de 12 a 128 caracteres.",
+      "name_label": "Nombre",
+      "password_label": "Nueva contraseña"
+    },
+    "existing": {
+      "description": "Ingresa la contraseña de la cuenta que usa la dirección que recibió la invitación.",
+      "password_label": "Contraseña actual"
+    },
+    "submit": "Aceptar invitación",
+    "submit_pending": "Aceptando…",
+    "javascript_required": "Activa JavaScript para aceptar la invitación.",
+    "unavailable": {
+      "title": "Esta invitación ya no se puede aceptar",
+      "body": "Puede haber vencido, haber sido revocada o ya haberse usado. Si ya la aceptaste, inicia sesión. Si no, pide una nueva a la persona que te invitó.",
+      "sign_in": "Iniciar sesión"
+    },
+    "errors": {
+      "new_invalid": "Ingresa tu nombre, de hasta 120 caracteres, y una contraseña de 12 a 128 caracteres.",
+      "existing_invalid": "Ingresa tu contraseña actual, de hasta 128 caracteres.",
+      "account_exists": "La dirección invitada ya tiene una cuenta. Elige “Ya tengo una cuenta” e ingresa su contraseña.",
+      "no_account": "Es posible que la dirección invitada aún no tenga una cuenta. Elige “Soy nuevo aquí” para crearla.",
+      "wrong_password": "La contraseña de la cuenta invitada no es correcta. Si la olvidaste, restablécela y abre este enlace de nuevo.",
+      "other_account": "No se pudo aceptar la invitación con tu sesión actual. Elige “Ya tengo una cuenta” e ingresa la contraseña de la cuenta invitada.",
+      "session_missing": "Tu sesión ya no está activa. Elige “Ya tengo una cuenta” e ingresa tu contraseña.",
+      "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "No se pudo aceptar la invitación en este momento. Inténtalo de nuevo."
+    }
   },
   "suspended": {
     "title": "Este merchant está suspendido",
@@ -462,6 +598,20 @@
     }
   },
   "api_errors": {
-    "title": "La solicitud falló"
+    "title": "La solicitud falló",
+    "unknown": "Algo salió mal. Inténtalo de nuevo.",
+    "active_merchant_changed": "Cambiaste de merchant en otra pestaña. Recarga esta página antes de continuar.",
+    "cannot_change_owner": "El rol del propietario no se puede cambiar.",
+    "cannot_remove_owner": "El propietario no se puede eliminar.",
+    "concurrent_update": "Otra persona cambió esto al mismo tiempo. Recarga la página e inténtalo de nuevo.",
+    "insufficient_scope": "Tu rol no permite esta acción.",
+    "invalid_credentials": "La contraseña es incorrecta.",
+    "invalid_status_transition": "Esto ya se cambió. Recarga la página para ver el estado actual.",
+    "invitation_unavailable": "Esta invitación ya no está disponible.",
+    "merchant_not_active": "Este merchant no está activo, por eso esta acción no está disponible.",
+    "not_found": "No se encontró este elemento. Es posible que se haya eliminado.",
+    "rate_limited": "Demasiados intentos. {seconds, plural, =0 {Inténtalo de nuevo en unos instantes.} one {Inténtalo de nuevo en # segundo.} other {Inténtalo de nuevo en # segundos.}}",
+    "reauthentication_required": "Confirma tu contraseña para continuar.",
+    "validation_error": "Algunos datos no son válidos. Revísalos e inténtalo de nuevo."
   }
 }

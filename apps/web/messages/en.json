@@ -193,6 +193,15 @@
       },
       "sign_out": "Sign out"
     },
+    "pending": {
+      "banner": "This merchant is waiting for approval. Payments open as soon as it is approved.",
+      "payments_title": "Payments are not open yet",
+      "payments_body": "You can create and see payment intents here after this merchant is approved."
+    },
+    "no_access": {
+      "title": "You do not have access to this page",
+      "body": "Your role does not include it. If you need it, ask an administrator."
+    },
     "overview": {
       "welcome": "Welcome, <strong>{merchantName}</strong>",
       "title": "Overview",
@@ -372,16 +381,143 @@
     }
   },
   "signup": {
-    "title": "Create your account"
+    "title": "Create your account",
+    "description": "Your merchant starts under review. We activate it after approval.",
+    "sign_in_prompt": "Already have an account?",
+    "sign_in_link": "Sign in",
+    "login_prompt": "New to IrisGate?",
+    "login_link": "Create an account",
+    "form": {
+      "name_label": "Your name",
+      "email_label": "Work email",
+      "password_label": "Password",
+      "password_hint": "12 to 128 characters.",
+      "legal_name_label": "Company legal name",
+      "document_label": "CNPJ",
+      "document_hint": "14 digits, with or without punctuation.",
+      "submit": "Create account",
+      "submit_pending": "Creating account…"
+    },
+    "errors": {
+      "name": "Enter your name, up to 120 characters.",
+      "email": "Enter your email.",
+      "password": "Use 12 to 128 characters.",
+      "legal_name": "Enter the company legal name, up to 120 characters.",
+      "document": "Enter the 14 digits of the CNPJ.",
+      "email_already_exists": "This email already has an account. Sign in instead.",
+      "document_already_exists": "This CNPJ is already registered. Ask an administrator of the company for an invitation.",
+      "invalid": "Some of the data was not accepted. Check the fields and enter your password again.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "Sign-up is temporarily unavailable. Please try again."
+    },
+    "check_email": {
+      "title": "Check your email",
+      "body": "We sent you a link to confirm your address. It is valid for 24 hours, and you can sign in after confirming."
+    }
   },
   "verify_email": {
-    "title": "Verify your email"
+    "title": "Verify your email",
+    "confirm": {
+      "description": "Press the button to confirm your address and activate your sign-in.",
+      "submit": "Confirm email",
+      "submit_pending": "Confirming…",
+      "javascript_required": "JavaScript is required to confirm your email."
+    },
+    "verified": "Your email is confirmed. You can sign in now.",
+    "expired": "This link has expired or was already used. If you confirmed your email before, just sign in.",
+    "invalid": "This link is not valid. Open the link from the most recent email.",
+    "unavailable": "We could not confirm your email right now. Please try again.",
+    "sign_in": "Sign in",
+    "resend": {
+      "description": "Did not get the email, or the link expired? Request a new one.",
+      "email_label": "Email",
+      "submit": "Send a new link",
+      "submit_pending": "Sending…",
+      "sent": "If this email has an account waiting for confirmation, a new link is on its way. Earlier links stop working.",
+      "errors": {
+        "email": "Enter a valid email.",
+        "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+        "unavailable": "We could not send the request. Please try again."
+      }
+    }
   },
   "password_reset": {
-    "title": "Reset your password"
+    "title": "Reset your password",
+    "request": {
+      "description": "Enter the email of your account. We will send you a link to set a new password.",
+      "email_label": "Email",
+      "email_placeholder": "you@company.com",
+      "submit": "Send the link",
+      "submit_pending": "Sending…",
+      "sent_title": "Check your email",
+      "sent_body": "If this address belongs to an account with a confirmed email, a link is on its way. It works once and expires in one hour.",
+      "back_to_login": "Back to sign in"
+    },
+    "confirm": {
+      "title": "Set a new password",
+      "description": "Use {min} to {max} characters. Every open session of your account will end.",
+      "password_label": "New password",
+      "submit": "Save the new password",
+      "submit_pending": "Saving…",
+      "unavailable_title": "This link no longer works",
+      "unavailable_body": "It expired or was already used. If you already set your password, sign in. Otherwise, request a new link.",
+      "request_new": "Request a new link",
+      "dashboard_login": "Sign in to the merchant dashboard",
+      "platform_login": "Sign in to the platform console",
+      "javascript_required": "JavaScript is required to set a new password."
+    },
+    "login": {
+      "forgot": "Forgot your password?",
+      "changed": "Your password was changed. Sign in with the new one.",
+      "platform_login": "Platform staff sign in here"
+    },
+    "errors": {
+      "invalid_email": "Enter a valid email address.",
+      "refused": "We could not set this password. Use {min} to {max} characters and check that you opened the complete link.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "Password reset is temporarily unavailable. Please try again."
+    }
   },
   "invitation": {
-    "title": "Accept invitation"
+    "title": "Accept invitation",
+    "description": "You were invited to join a merchant on IrisGate.",
+    "session": {
+      "submit": "Accept as {email}",
+      "or": "Or use another account:"
+    },
+    "account": {
+      "label": "Do you have an IrisGate account?",
+      "new": "I am new",
+      "existing": "I already have an account"
+    },
+    "new": {
+      "description": "Your account will use the address that received the invitation. Choose a password of 12 to 128 characters.",
+      "name_label": "Name",
+      "password_label": "New password"
+    },
+    "existing": {
+      "description": "Enter the password of the account that uses the address that received the invitation.",
+      "password_label": "Current password"
+    },
+    "submit": "Accept invitation",
+    "submit_pending": "Accepting…",
+    "javascript_required": "Turn on JavaScript to accept the invitation.",
+    "unavailable": {
+      "title": "This invitation can no longer be accepted",
+      "body": "It may have expired, been revoked or already been used. If you already accepted it, sign in. Otherwise, ask the person who invited you for a new one.",
+      "sign_in": "Sign in"
+    },
+    "errors": {
+      "new_invalid": "Enter your name, with up to 120 characters, and a password of 12 to 128 characters.",
+      "existing_invalid": "Enter your current password, with up to 128 characters.",
+      "account_exists": "The invited address already has an account. Choose “I already have an account” and enter its password.",
+      "no_account": "The invited address may not have an account yet. Choose “I am new” to create it.",
+      "wrong_password": "The password is incorrect for the invited account. If you forgot it, reset it and open this link again.",
+      "other_account": "The invitation could not be accepted with your current session. Choose “I already have an account” and enter the password of the invited account.",
+      "session_missing": "You are no longer signed in. Choose “I already have an account” and enter your password.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "The invitation could not be accepted right now. Please try again."
+    }
   },
   "suspended": {
     "title": "This merchant is suspended",
@@ -462,6 +598,20 @@
     }
   },
   "api_errors": {
-    "title": "The request failed"
+    "title": "The request failed",
+    "unknown": "Something went wrong. Please try again.",
+    "active_merchant_changed": "You switched to another merchant in a different tab. Reload this page before you continue.",
+    "cannot_change_owner": "The role of the owner cannot be changed.",
+    "cannot_remove_owner": "The owner cannot be removed.",
+    "concurrent_update": "Someone else changed this at the same time. Reload the page and try again.",
+    "insufficient_scope": "Your role does not allow this action.",
+    "invalid_credentials": "The password is incorrect.",
+    "invalid_status_transition": "This was already changed. Reload the page to see its current status.",
+    "invitation_unavailable": "This invitation is no longer available.",
+    "merchant_not_active": "This merchant is not active, so this action is not available.",
+    "not_found": "This item was not found. It may have been removed.",
+    "rate_limited": "Too many attempts. {seconds, plural, =0 {Try again shortly.} one {Try again in # second.} other {Try again in # seconds.}}",
+    "reauthentication_required": "Confirm your password to continue.",
+    "validation_error": "Some of the information is not valid. Check it and try again."
   }
 }

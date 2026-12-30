@@ -7,7 +7,7 @@ import { ThemeToggle } from '@/components/theme/theme-toggle';
 import { LocaleSwitcher } from '@/components/i18n/locale-switcher';
 import { Link } from '@/i18n/routing';
 import { isSignedIn } from '@/lib/auth/current-user';
-import { SESSION_ENDED } from '@/lib/auth/login-redirect';
+import { PASSWORD_CHANGED, SESSION_ENDED } from '@/lib/auth/login-redirect';
 import { safeNext } from '@/lib/auth/safe-next';
 import { LoginForm } from './login-form';
 
@@ -27,6 +27,8 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const tBrand = await getTranslations('login.brand_panel');
   const tForm = await getTranslations('login.form');
   const tSession = await getTranslations('session');
+  const tReset = await getTranslations('password_reset.login');
+  const tSignUp = await getTranslations('signup');
 
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
@@ -133,7 +135,41 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
               </p>
             )}
 
+            {reason === PASSWORD_CHANGED && (
+              <div role="status" className="space-y-1 rounded-md border bg-muted/40 p-3 text-sm">
+                <p>{tReset('changed')}</p>
+                {/* The reset does not say which console the user belongs to. */}
+                <Link
+                  href={'/admin/login' as Route}
+                  prefetch={false}
+                  className="font-medium underline underline-offset-4"
+                >
+                  {tReset('platform_login')}
+                </Link>
+              </div>
+            )}
+
             <LoginForm next={target || undefined} />
+
+            <div className="space-y-3 text-sm">
+              <p>
+                <Link
+                  href="/password-reset"
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  {tReset('forgot')}
+                </Link>
+              </p>
+              <p className="text-muted-foreground">
+                {tSignUp('login_prompt')}{' '}
+                <Link
+                  href="/signup"
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  {tSignUp('login_link')}
+                </Link>
+              </p>
+            </div>
 
             <Link
               href="/"
