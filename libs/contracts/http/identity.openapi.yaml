@@ -55,6 +55,39 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+    patch:
+      operationId: changeMyName
+      summary: Change the display name of the signed-in user
+      description: |
+        Requires an access JWT of either audience and changes only the caller's
+        own name. It stays open while the active merchant is `pending` or
+        `suspended`. Surrounding whitespace is removed; a blank name, one past
+        120 characters, or one with control, line or paragraph separator or
+        bidirectional formatting characters answers `400 validation_error`.
+        Returns the caller as `principal` of `GET /v1/me` shows it, with `type`
+        `user` for both audiences. An API key answers `403 insufficient_scope`.
+      tags: [identity]
+      security:
+        - accessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeMyNameRequest'
+      responses:
+        '200':
+          description: The caller with the new name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Principal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /v1/me/memberships:
     get:
@@ -1076,6 +1109,16 @@ components:
           format: email
         audience:
           $ref: '#/components/schemas/TokenAudience'
+
+    ChangeMyNameRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
 
     MerchantPage:
       type: object

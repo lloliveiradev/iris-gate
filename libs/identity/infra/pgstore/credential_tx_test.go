@@ -21,7 +21,10 @@ const (
 	unitPHCHash     = argon2idPHCPrefix + "fixture-password-hash"
 	unitNextPHCHash = argon2idPHCPrefix + "fixture-next-password-hash"
 	unitPlainSecret = "plaintext-password"
+	unitUserName    = "Fixture User"
 )
+
+var errUnitStoreDown = errors.New("user store unavailable")
 
 // unitNow has nanoseconds and a non-UTC zone so tests can see the truncation.
 var unitNow = time.Date(2026, 12, 8, 15, 4, 5, 123456789, time.FixedZone("UTC+2", 2*60*60))
@@ -248,6 +251,34 @@ func TestSavePasswordAndMarkEmailVerified_WriteTheClock(t *testing.T) {
 	}
 	if err := NewUsersRepo(missing).MarkEmailVerified(ctx, missing, lockTestUserID, unitNow); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("missing user MarkEmailVerified: err = %v", err)
+	}
+}
+
+func TestUpdateName_WritesOnlyTheNameOfAnActiveUser(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	stub := &stubTx{}
+	if err := NewUsersRepo(stub).UpdateName(ctx, lockTestUserID, unitUserName); err != nil {
+		t.Fatalf("UpdateName: %v", err)
+	}
+	const want = "UPDATE users SET name = $2 WHERE id = $1 AND status = $3"
+	if sql := strings.Join(strings.Fields(stub.last().sql), " "); len(stub.calls) != 1 || sql != want {
+		t.Fatalf("SQL = %q in %d statements, want %q", sql, len(stub.calls), want)
+	}
+	if args := stub.last().args; len(args) != 3 || args[0] != lockTestUserID || args[1] != unitUserName || args[2] != string(domain.UserActive) {
+		t.Fatalf("arguments = %v, want id, name, active", args)
+	}
+
+	missing := &stubTx{tag: "UPDATE 0"}
+	if err := NewUsersRepo(missing).UpdateName(ctx, lockTestUserID, unitUserName); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("no matching user: err = %v, want ErrUserNotFound", err)
+	}
+
+	down := &stubTx{execErr: errUnitStoreDown}
+	err := NewUsersRepo(down).UpdateName(ctx, lockTestUserID, unitUserName)
+	if !errors.Is(err, errUnitStoreDown) || strings.Contains(err.Error(), unitUserName) {
+		t.Fatalf("store failure: err = %v, want it wrapped without the name", err)
 	}
 }
 

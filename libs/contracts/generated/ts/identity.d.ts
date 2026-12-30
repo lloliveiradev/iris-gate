@@ -27,7 +27,17 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Change the display name of the signed-in user
+         * @description Requires an access JWT of either audience and changes only the caller's
+         *     own name. It stays open while the active merchant is `pending` or
+         *     `suspended`. Surrounding whitespace is removed; a blank name, one past
+         *     120 characters, or one with control, line or paragraph separator or
+         *     bidirectional formatting characters answers `400 validation_error`.
+         *     Returns the caller as `principal` of `GET /v1/me` shows it, with `type`
+         *     `user` for both audiences. An API key answers `403 insufficient_scope`.
+         */
+        patch: operations["changeMyName"];
         trace?: never;
     };
     "/v1/me/memberships": {
@@ -699,6 +709,9 @@ export interface components {
             email?: string;
             audience?: components["schemas"]["TokenAudience"];
         };
+        ChangeMyNameRequest: {
+            name: string;
+        };
         MerchantPage: {
             data: components["schemas"]["Merchant"][];
             next_cursor?: string | null;
@@ -1068,6 +1081,33 @@ export interface operations {
                     "application/json": components["schemas"]["CurrentPrincipal"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    changeMyName: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeMyNameRequest"];
+            };
+        };
+        responses: {
+            /** @description The caller with the new name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Principal"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
         };

@@ -100,6 +100,21 @@ func (r *UsersRepo) GetByIDForShare(ctx context.Context, id uuid.UUID) (domain.U
 	return scanUser(pgTx.QueryRow(ctx, q, id))
 }
 
+// UpdateName writes the name of an active user and no other column, so it never
+// restores a password or a verification it read earlier. No matching row,
+// including a user who is no longer active, answers domain.ErrUserNotFound.
+func (r *UsersRepo) UpdateName(ctx context.Context, userID uuid.UUID, name string) error {
+	const q = `UPDATE users SET name = $2 WHERE id = $1 AND status = $3`
+	tag, err := r.db.Exec(ctx, q, userID, name, string(domain.UserActive))
+	if err != nil {
+		return fmt.Errorf("update user name: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}
+
 // SavePassword writes password_hash and password_changed_at inside tx, which
 // must be the transaction this repo was built on. changedAt is truncated to
 // microseconds. A hash that is not an Argon2id PHC string with a non-blank

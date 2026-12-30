@@ -412,6 +412,11 @@ type ChangeMemberRoleRequest struct {
 	Role AssignableMemberRole `json:"role"`
 }
 
+// ChangeMyNameRequest defines model for ChangeMyNameRequest.
+type ChangeMyNameRequest struct {
+	Name string `json:"name"`
+}
+
 // CreateApiKeyRequest defines model for CreateApiKeyRequest.
 type CreateApiKeyRequest struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
@@ -815,6 +820,9 @@ type CreateInvitationJSONRequestBody = CreateInvitationRequest
 
 // AcceptInvitationJSONRequestBody defines body for AcceptInvitation for application/json ContentType.
 type AcceptInvitationJSONRequestBody = AcceptInvitationRequest
+
+// ChangeMyNameJSONRequestBody defines body for ChangeMyName for application/json ContentType.
+type ChangeMyNameJSONRequestBody = ChangeMyNameRequest
 
 // TransferOwnershipJSONRequestBody defines body for TransferOwnership for application/json ContentType.
 type TransferOwnershipJSONRequestBody = TransferOwnershipRequest

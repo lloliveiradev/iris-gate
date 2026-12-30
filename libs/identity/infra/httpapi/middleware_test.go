@@ -164,6 +164,8 @@ type accessWorld struct {
 	ids       *seqIDs
 	// userMemberships answers GET /v1/me/memberships from members and merchants.
 	userMemberships fakeUserMemberships
+	// userNames stores in users what PATCH /v1/me writes.
+	userNames fakeUserNames
 	// bearer maps a principal name of accessMatrix to its credential.
 	bearer map[string]string
 }
@@ -188,6 +190,7 @@ func newAccessWorld(t *testing.T) *accessWorld {
 	w.userMemberships = fakeUserMemberships{
 		members: w.members, merchants: w.merchants, override: map[uuid.UUID]userMembershipsAnswer{},
 	}
+	w.userNames = fakeUserNames{fakeUserRepo: w.users, updateErr: map[uuid.UUID]error{}}
 
 	active := w.addMerchant("10000000000001", domain.MerchantActive)
 	pending := w.addMerchant("10000000000002", domain.MerchantPending)
@@ -222,6 +225,7 @@ func newAccessWorld(t *testing.T) *accessWorld {
 	r.Use(middleware.RequestID)
 	httpapi.Mount(r, httpapi.Deps{
 		RequireAccess:     auth.RequireAccess,
+		ChangeMyName:      application.NewChangeMyNameUseCase(w.userNames),
 		ListMyMemberships: application.NewListMyMembershipsUseCase(w.userMemberships),
 	})
 	for _, spec := range append([]httproute.RouteSpec{routePublic, routeUndeclared}, matrixRoutes[1:]...) {
