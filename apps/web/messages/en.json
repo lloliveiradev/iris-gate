@@ -479,7 +479,45 @@
     }
   },
   "invitation": {
-    "title": "Accept invitation"
+    "title": "Accept invitation",
+    "description": "You were invited to join a merchant on IrisGate.",
+    "session": {
+      "submit": "Accept as {email}",
+      "or": "Or use another account:"
+    },
+    "account": {
+      "label": "Do you have an IrisGate account?",
+      "new": "I am new",
+      "existing": "I already have an account"
+    },
+    "new": {
+      "description": "Your account will use the address that received the invitation. Choose a password of 12 to 128 characters.",
+      "name_label": "Name",
+      "password_label": "New password"
+    },
+    "existing": {
+      "description": "Enter the password of the account that uses the address that received the invitation.",
+      "password_label": "Current password"
+    },
+    "submit": "Accept invitation",
+    "submit_pending": "Accepting…",
+    "javascript_required": "Turn on JavaScript to accept the invitation.",
+    "unavailable": {
+      "title": "This invitation can no longer be accepted",
+      "body": "It may have expired, been revoked or already been used. If you already accepted it, sign in. Otherwise, ask the person who invited you for a new one.",
+      "sign_in": "Sign in"
+    },
+    "errors": {
+      "new_invalid": "Enter your name, with up to 120 characters, and a password of 12 to 128 characters.",
+      "existing_invalid": "Enter your current password, with up to 128 characters.",
+      "account_exists": "The invited address already has an account. Choose “I already have an account” and enter its password.",
+      "no_account": "The invited address may not have an account yet. Choose “I am new” to create it.",
+      "wrong_password": "The password is incorrect for the invited account. If you forgot it, reset it and open this link again.",
+      "other_account": "The invitation could not be accepted with your current session. Choose “I already have an account” and enter the password of the invited account.",
+      "session_missing": "You are no longer signed in. Choose “I already have an account” and enter your password.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "The invitation could not be accepted right now. Please try again."
+    }
   },
   "suspended": {
     "title": "This merchant is suspended",
