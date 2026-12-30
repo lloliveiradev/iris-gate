@@ -129,7 +129,23 @@ var errResponseTooLarge = errors.New("idempotency: handler response exceeds the 
 // (e.g. "create_payment_intent"). Records are keyed by (merchant, scope, key):
 // the merchant comes from the authenticated principal, so it must be mounted
 // after the authentication middleware. Without a principal it answers 401.
+//
+// The scope is the same for every request, and the request hash covers only the
+// body. A route whose path names a resource needs MiddlewareFor.
 func Middleware(store Store, scope string) func(http.Handler) http.Handler {
+	return MiddlewareFor(store, func(*http.Request) string { return scope })
+}
+
+// MiddlewareFor is Middleware with the scope computed from each request, for a
+// route that acts on a resource in its path (e.g. "create_refund:<intent id>").
+// Without the resource in the scope, a key used on one resource would replay
+// its response on another and the second action would never run. scope runs
+// after authentication, and must return one value per resource: build it from
+// the parsed id, not from the raw path, which can spell the same id in two ways.
+func MiddlewareFor(store Store, scope func(*http.Request) string) func(http.Handler) http.Handler {
+	if scope == nil {
+		panic("idempotency: scope function is required")
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			merchant, ok := identityhttp.MerchantFromContext(r.Context())
@@ -155,8 +171,15 @@ func Middleware(store Store, scope string) func(http.Handler) http.Handler {
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 
+			reqScope := scope(r)
+			if reqScope == "" {
+				slog.LogAttrs(r.Context(), slog.LevelError, "idempotency.empty_scope")
+				writeProblem(w, http.StatusInternalServerError, internalTitle, "idempotency scope could not be determined")
+				return
+			}
+
 			hash := sha256.Sum256(body)
-			e := entry{store: store, merchantID: merchant.ID, scope: scope, key: key, lease: uuid.New()}
+			e := entry{store: store, merchantID: merchant.ID, scope: reqScope, key: key, lease: uuid.New()}
 
 			existing, err := e.reserve(r.Context(), hash[:])
 			if err != nil {
