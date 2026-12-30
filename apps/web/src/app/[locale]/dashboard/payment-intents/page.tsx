@@ -1,10 +1,17 @@
 import { ArrowRight } from 'lucide-react';
 import type { Metadata } from 'next';
 import { getTranslations } from 'next-intl/server';
+import { NoAccess } from '@/components/dashboard/no-access';
+import { PendingPayments } from '@/components/dashboard/pending-banner';
 import { Button } from '@/components/ui/button';
 import { Link } from '@/i18n/routing';
 import { authenticatedClient } from '@/lib/api-client';
-import { requireDashboardUser } from '@/lib/auth/current-user';
+import {
+  can,
+  isPendingMerchant,
+  requireDashboardUser,
+  unlessForbidden,
+} from '@/lib/auth/current-user';
 import { PaymentIntentsTable } from './payment-intents-table';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -13,10 +20,15 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function PaymentIntentsList() {
-  await requireDashboardUser();
-  const t = await getTranslations('dashboard.payment_intents');
+  const me = await requireDashboardUser();
+  if (isPendingMerchant(me)) return <PendingPayments />;
+
   const client = await authenticatedClient();
-  const initialData = await client.listPaymentIntents();
+  const initialData = await unlessForbidden(client.listPaymentIntents());
+  if (!initialData) return <NoAccess />;
+
+  const t = await getTranslations('dashboard.payment_intents');
+  const mayWrite = can(me, 'payments.write');
 
   return (
     <div className="container max-w-6xl space-y-6 px-6 py-8">
@@ -37,15 +49,22 @@ export default async function PaymentIntentsList() {
             })}
           </p>
         </div>
-        <Button asChild size="lg">
-          <Link href="/dashboard/payment-intents/new" prefetch={false}>
-            {t('new_cta')}
-            <ArrowRight className="size-4" />
-          </Link>
-        </Button>
+        {mayWrite && (
+          <Button asChild size="lg">
+            <Link href="/dashboard/payment-intents/new" prefetch={false}>
+              {t('new_cta')}
+              <ArrowRight className="size-4" />
+            </Link>
+          </Button>
+        )}
       </header>
 
-      <PaymentIntentsTable initialData={initialData} />
+      <PaymentIntentsTable
+        initialData={initialData}
+        canCreate={mayWrite}
+        mayAuthorize={mayWrite}
+        mayCapture={can(me, 'payments.capture')}
+      />
     </div>
   );
 }

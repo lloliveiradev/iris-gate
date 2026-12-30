@@ -11,6 +11,7 @@ import { MerchantSuspendedError } from './merchant-suspended';
 import { isExpired } from './token-session';
 
 const WRONG_AUDIENCE = 'wrong_audience';
+const INSUFFICIENT_SCOPE = 'insufficient_scope';
 
 export type DashboardAccess = { kind: 'ready'; me: CurrentPrincipal } | { kind: 'suspended' };
 
@@ -43,6 +44,24 @@ export async function requireDashboardUser(): Promise<CurrentPrincipal> {
 /** Decides what the UI offers. The API is the only authority on what the caller may do. */
 export function can(me: CurrentPrincipal, permission: string): boolean {
   return me.permissions.some((granted) => granted === permission);
+}
+
+/** The payment routes answer 403 `merchant_not_active` until the merchant is approved. */
+export function isPendingMerchant(me: CurrentPrincipal): boolean {
+  return me.merchant.status === 'pending';
+}
+
+/**
+ * Waits for the API call of a page. It gives `null` when the caller's role does not allow the call,
+ * and the page then renders `NoAccess`. Any other failure goes on to `error.tsx`.
+ */
+export async function unlessForbidden<T>(call: Promise<T>): Promise<T | null> {
+  try {
+    return await call;
+  } catch (err) {
+    if (apiErrorCode(err) === INSUFFICIENT_SCOPE) return null;
+    throw err;
+  }
 }
 
 /** For the login page: a cookie alone proves nothing, and trusting it would loop with the dashboard. */

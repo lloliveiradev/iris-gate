@@ -193,6 +193,15 @@
       },
       "sign_out": "Sair"
     },
+    "pending": {
+      "banner": "Este merchant está aguardando aprovação. Os pagamentos são liberados assim que ele for aprovado.",
+      "payments_title": "Os pagamentos ainda não foram liberados",
+      "payments_body": "Você poderá criar e ver intenções de pagamento aqui depois que este merchant for aprovado."
+    },
+    "no_access": {
+      "title": "Você não tem acesso a esta página",
+      "body": "Seu papel não inclui esta página. Se precisar dela, fale com um administrador."
+    },
     "overview": {
       "welcome": "Bem-vindo, <strong>{merchantName}</strong>",
       "title": "Visão geral",
@@ -509,6 +518,20 @@
     "title": "Console da plataforma"
   },
   "api_errors": {
-    "title": "A requisição falhou"
+    "title": "A requisição falhou",
+    "unknown": "Algo deu errado. Tente novamente.",
+    "active_merchant_changed": "Você trocou de merchant em outra aba. Recarregue esta página antes de continuar.",
+    "cannot_change_owner": "O papel do proprietário não pode ser alterado.",
+    "cannot_remove_owner": "O proprietário não pode ser removido.",
+    "concurrent_update": "Outra pessoa alterou isto ao mesmo tempo. Recarregue a página e tente novamente.",
+    "insufficient_scope": "Seu papel não permite esta ação.",
+    "invalid_credentials": "A senha está incorreta.",
+    "invalid_status_transition": "Isto já foi alterado. Recarregue a página para ver o status atual.",
+    "invitation_unavailable": "Este convite não está mais disponível.",
+    "merchant_not_active": "Este merchant não está ativo, por isso esta ação não está disponível.",
+    "not_found": "Este item não foi encontrado. Ele pode ter sido removido.",
+    "rate_limited": "Muitas tentativas. {seconds, plural, =0 {Tente novamente em instantes.} one {Tente novamente em # segundo.} other {Tente novamente em # segundos.}}",
+    "reauthentication_required": "Confirme sua senha para continuar.",
+    "validation_error": "Algumas informações não são válidas. Confira e tente novamente."
   }
 }

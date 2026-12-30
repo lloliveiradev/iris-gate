@@ -17,13 +17,21 @@ const NO_ROWS: PaymentIntent[] = [];
 
 interface PaymentIntentsTableProps {
   initialData?: PaymentIntent[];
+  canCreate: boolean;
+  mayAuthorize: boolean;
+  mayCapture: boolean;
 }
 
-export function PaymentIntentsTable({ initialData }: PaymentIntentsTableProps) {
+export function PaymentIntentsTable({
+  initialData,
+  canCreate,
+  mayAuthorize,
+  mayCapture,
+}: PaymentIntentsTableProps) {
   const t = useTranslations('dashboard.payment_intents');
   const tStatus = useTranslations('dashboard.payment_intents.statuses');
   const tTable = useTranslations('data_table');
-  const columns = usePaymentIntentColumns();
+  const columns = usePaymentIntentColumns({ mayAuthorize, mayCapture });
   const { data, isFetching, isLoading } = useListPaymentIntents({ initialData });
   const rows = data ?? NO_ROWS;
 
@@ -78,12 +86,14 @@ export function PaymentIntentsTable({ initialData }: PaymentIntentsTableProps) {
             <DataTableEmptyState
               variant="no-data"
               action={
-                <Button asChild size="sm">
-                  <Link href="/dashboard/payment-intents/new" prefetch={false}>
-                    {t('new_cta')}
-                    <ArrowRight className="size-4" />
-                  </Link>
-                </Button>
+                canCreate && (
+                  <Button asChild size="sm">
+                    <Link href="/dashboard/payment-intents/new" prefetch={false}>
+                      {t('new_cta')}
+                      <ArrowRight className="size-4" />
+                    </Link>
+                  </Button>
+                )
               }
             />
           }
