@@ -1,12 +1,13 @@
 ### =============================================================
 ### Identity — HTTP test suite
-### Covers GET /v1/me, its auth gate, GET /v1/me/memberships, and the
-### proof that nobody can bootstrap a merchant or an API key anonymously
-### (defect D8).
+### Covers GET /v1/me, its auth gate, GET /v1/me/memberships,
+### PATCH /v1/me, and the proof that nobody can bootstrap a merchant or
+### an API key anonymously (defect D8).
 ###
 ### Endpoints under test:
 ###   GET  /v1/me                          (auth: Bearer irk_*.*)
 ###   GET  /v1/me/memberships              (auth: Bearer dashboard access JWT)
+###   PATCH /v1/me                         (auth: Bearer access JWT of either audience)
 ###
 ### Merchants are NOT created over HTTP, and creating an API key over
 ### HTTP needs a user session. Create both with the operator CLI from
@@ -19,7 +20,7 @@
 ### `issue-api-key` prints the secret once. Paste it into @api_key_token
 ### below; paste the secret of a key you revoked into @revoked_token.
 ###
-### Section 5 needs user sessions: sign in with POST /v1/auth/login and
+### Sections 5 and 6 need user sessions: sign in with POST /v1/auth/login and
 ### paste the access_token of a dashboard user into @dashboard_token and
 ### the one of a platform user into @platform_token.
 ###
@@ -150,3 +151,50 @@ Authorization: Bearer {{ api_key_token }}
 ### 5.4 Platform console token (expect 403 wrong_audience)
 GET {{ base_url }}/v1/me/memberships
 Authorization: Bearer {{ platform_token }}
+
+### =============================================================
+### 6. PATCH /v1/me
+### Changes the display name of the signed-in user, of either audience.
+### It stays open while the active merchant is pending or suspended.
+### =============================================================
+
+### 6.1 Dashboard user (expect 200 with type, id, name, email and audience)
+PATCH {{ base_url }}/v1/me
+Authorization: Bearer {{ dashboard_token }}
+Content-Type: application/json
+
+{ "name": "Ada Lovelace" }
+
+### 6.2 Platform user (expect 200 with type user and audience iris-platform)
+PATCH {{ base_url }}/v1/me
+Authorization: Bearer {{ platform_token }}
+Content-Type: application/json
+
+{ "name": "Grace Hopper" }
+
+### 6.3 Blank name (expect 400 validation_error)
+PATCH {{ base_url }}/v1/me
+Authorization: Bearer {{ dashboard_token }}
+Content-Type: application/json
+
+{ "name": "   " }
+
+### 6.4 Bidirectional override in the name (expect 400 validation_error)
+PATCH {{ base_url }}/v1/me
+Authorization: Bearer {{ dashboard_token }}
+Content-Type: application/json
+
+{ "name": "Ada \u202e Lovelace" }
+
+### 6.5 No Authorization header (expect 401 missing_credentials)
+PATCH {{ base_url }}/v1/me
+Content-Type: application/json
+
+{ "name": "Ada Lovelace" }
+
+### 6.6 API key (expect 403 insufficient_scope)
+PATCH {{ base_url }}/v1/me
+Authorization: Bearer {{ api_key_token }}
+Content-Type: application/json
+
+{ "name": "Ada Lovelace" }
