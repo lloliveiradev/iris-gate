@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -28,9 +29,14 @@ import (
 	"github.com/iris-gate/iris-gate/libs/shared/pgtenant"
 )
 
-// appURLEnv names the variable holding the iris_app connection URL, the role
-// row-level security applies to (it has no BYPASSRLS).
-const appURLEnv = "IRIS_APP_DATABASE_URL"
+const (
+	// databaseURLEnv names the variable holding the URL the tests migrate and
+	// seed with.
+	databaseURLEnv = "DATABASE_URL"
+	// appURLEnv names the variable holding the iris_app connection URL, the
+	// role row-level security applies to (it has no BYPASSRLS).
+	appURLEnv = "IRIS_APP_DATABASE_URL"
+)
 
 // Statements the row-level security tests run as iris_app.
 const (
@@ -51,9 +57,12 @@ const (
 // violates a row-level security WITH CHECK clause.
 const insufficientPrivilegeCode = "42501"
 
-// merchantScopedTables are the payments tables migration 0005 puts under
-// forced row-level security.
-var merchantScopedTables = []string{"payment_intents", "idempotency_records"}
+// merchantScopedTables are the payments tables migrations 0005 and 0012 put
+// under forced row-level security.
+var merchantScopedTables = []string{
+	"payment_intents", "idempotency_records",
+	"payment_settings", "payment_attempts", "refunds", "reviews", "payment_intent_events",
+}
 
 // Fake idempotency record values shared by the tests.
 const (
@@ -70,9 +79,9 @@ var (
 // and returns the pool. The test skips when DATABASE_URL is unset.
 func newPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	url := os.Getenv("DATABASE_URL")
+	url := os.Getenv(databaseURLEnv)
 	if url == "" {
-		t.Skip("DATABASE_URL not set")
+		t.Skip(databaseURLEnv + " not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, url)
@@ -432,6 +441,56 @@ func TestIntegration_UpdateWithOutbox_StaleVersion(t *testing.T) {
 	}
 	if n := outboxRows(t, pool, application.TopicPaymentIntentAuthorizedV1, pi.ID); n != 1 {
 		t.Errorf("outbox rows = %d, want 1 (rejected updates write nothing)", n)
+	}
+}
+
+// OUT1: rows of one transaction share created_at, and PullUnpublished still
+// returns them in insertion order. The test runs in a schema of its own, so
+// the outbox holds only its rows.
+func TestIntegration_PullUnpublished_KeepsInsertionOrderWithinATransaction(t *testing.T) {
+	pool := newSchemaPool(t)
+	migratePayments(t, pool)
+	ctx := context.Background()
+	want := []string{application.TopicPaymentIntentAuthorizedV1, application.TopicPaymentIntentCapturedV1}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, topic := range want {
+		if _, err := tx.Exec(ctx, `INSERT INTO outbox_messages (topic, msg_key, payload) VALUES ($1,'k','{}')`, topic); err != nil {
+			t.Fatalf("insert %s: %v", topic, err)
+		}
+	}
+	// Move the first row behind the second, in the table and in the partial
+	// index. Without a tiebreaker both scans would now return it last.
+	for _, stmt := range []string{
+		`UPDATE outbox_messages SET published_at = now() WHERE topic = $1`,
+		`UPDATE outbox_messages SET published_at = NULL WHERE topic = $1`,
+	} {
+		if _, err := tx.Exec(ctx, stmt, want[0]); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	var timestamps int
+	if err := tx.QueryRow(ctx, `SELECT count(DISTINCT created_at) FROM outbox_messages`).Scan(&timestamps); err != nil || timestamps != 1 {
+		t.Fatalf("distinct created_at = %d err = %v, want 1 (one transaction)", timestamps, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	messages, err := pgstore.New(pool).PullUnpublished(ctx, len(want))
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	got := make([]string, 0, len(messages))
+	for _, message := range messages {
+		got = append(got, message.Topic)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("topics = %v, want insertion order %v", got, want)
 	}
 }
 
