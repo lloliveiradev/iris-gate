@@ -433,7 +433,41 @@
     }
   },
   "password_reset": {
-    "title": "Redefina sua senha"
+    "title": "Redefina sua senha",
+    "request": {
+      "description": "Informe o e-mail da sua conta. Vamos enviar um link para você definir uma nova senha.",
+      "email_label": "E-mail",
+      "email_placeholder": "voce@empresa.com",
+      "submit": "Enviar o link",
+      "submit_pending": "Enviando…",
+      "sent_title": "Verifique seu e-mail",
+      "sent_body": "Se este endereço pertence a uma conta com e-mail confirmado, o link está a caminho. Ele funciona uma única vez e expira em uma hora.",
+      "back_to_login": "Voltar ao login"
+    },
+    "confirm": {
+      "title": "Defina uma nova senha",
+      "description": "Use de {min} a {max} caracteres. Todas as sessões abertas da sua conta serão encerradas.",
+      "password_label": "Nova senha",
+      "submit": "Salvar a nova senha",
+      "submit_pending": "Salvando…",
+      "unavailable_title": "Este link não funciona mais",
+      "unavailable_body": "Ele expirou ou já foi usado. Se você já definiu sua senha, entre na sua conta. Caso contrário, solicite um novo link.",
+      "request_new": "Solicitar um novo link",
+      "dashboard_login": "Entrar no painel do merchant",
+      "platform_login": "Entrar no console da plataforma",
+      "javascript_required": "É necessário ativar o JavaScript para definir uma nova senha."
+    },
+    "login": {
+      "forgot": "Esqueceu sua senha?",
+      "changed": "Sua senha foi alterada. Entre com a nova senha.",
+      "platform_login": "Equipe da plataforma: entre por aqui"
+    },
+    "errors": {
+      "invalid_email": "Informe um e-mail válido.",
+      "refused": "Não foi possível definir esta senha. Use de {min} a {max} caracteres e confira se você abriu o link completo.",
+      "rate_limited": "Muitas tentativas. Tente novamente em {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "A redefinição de senha está temporariamente indisponível. Tente novamente."
+    }
   },
   "invitation": {
     "title": "Aceitar convite"
