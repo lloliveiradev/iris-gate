@@ -158,7 +158,7 @@ func TestNewIdentityDeps_WiresCredentialUseCases(t *testing.T) {
 	}
 	if deps.SignUp == nil || deps.VerifyEmail == nil || deps.ResendVerification == nil || deps.RequestPasswordReset == nil ||
 		deps.ConfirmPasswordReset == nil || deps.ChangePassword == nil || deps.SwitchMerchant == nil ||
-		deps.ListMyMemberships == nil ||
+		deps.ChangeMyName == nil || deps.ListMyMemberships == nil ||
 		deps.ListInvitations == nil || deps.CreateInvitation == nil || deps.RevokeInvitation == nil ||
 		deps.AcceptInvitation == nil || deps.InvitationSessions == nil ||
 		deps.ListAPIKeys == nil || deps.CreateAPIKey == nil || deps.RollAPIKey == nil || deps.RevokeAPIKey == nil ||

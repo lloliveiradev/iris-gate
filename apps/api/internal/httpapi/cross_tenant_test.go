@@ -903,9 +903,9 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 	}
 	w.router = mustRouter(t, httpapi.Mounters{
 		// The JWKS, credential, login, refresh, logout, re-authentication,
-		// switch-merchant, own-memberships, invitation-accept and platform merchant
-		// routes are not tenant-scoped; they are wired only because the router
-		// refuses a declared route that is not mounted.
+		// switch-merchant, own-name, own-memberships, invitation-accept and
+		// platform merchant routes are not tenant-scoped; they are wired only
+		// because the router refuses a declared route that is not mounted.
 		Identity: identityhttp.Deps{
 			RequireAccess:        auth.RequireAccess,
 			RateLimits:           unlimitedRateLimits(),
@@ -921,6 +921,7 @@ func newTenantWorld(t *testing.T) *tenantWorld {
 			ChangePassword:       &identityapp.ChangePasswordUseCase{},
 			Reauthenticate:       &identityapp.ReauthenticateUseCase{},
 			SwitchMerchant:       &identityapp.SwitchMerchantUseCase{},
+			ChangeMyName:         &identityapp.ChangeMyNameUseCase{},
 			ListMyMemberships:    &identityapp.ListMyMembershipsUseCase{},
 			ListMembers:          identityapp.NewListMembersUseCase(members, users),
 			ChangeMemberRole: identityapp.NewChangeMemberRoleUseCase(identityapp.ChangeMemberRoleDeps{

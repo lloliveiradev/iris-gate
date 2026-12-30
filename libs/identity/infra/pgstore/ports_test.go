@@ -10,6 +10,7 @@ var (
 	_ application.MerchantRepo         = pgstore.MerchantsRepo{}
 	_ application.APIKeyRepo           = pgstore.APIKeysRepo{}
 	_ application.UserRepo             = (*pgstore.UsersRepo)(nil)
+	_ application.UserNameStore        = (*pgstore.UsersRepo)(nil)
 	_ application.MembershipRepo       = (*pgstore.MembershipsRepo)(nil)
 	_ application.UserMembershipLister = (*pgstore.MembershipsRepo)(nil)
 	_ application.InvitationRepo       = (*pgstore.InvitationsRepo)(nil)

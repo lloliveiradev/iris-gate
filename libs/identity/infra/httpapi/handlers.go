@@ -33,6 +33,7 @@ var RouteMe = httproute.RouteSpec{
 func Routes() []httproute.RouteSpec {
 	return []httproute.RouteSpec{
 		RouteMe,
+		RouteChangeMyName,
 		RouteJWKS,
 		RouteSignUp,
 		RouteVerifyEmail,
@@ -109,6 +110,8 @@ type Deps struct {
 	// SwitchMerchant serves POST /v1/auth/switch-merchant. Without it the
 	// route is not mounted.
 	SwitchMerchant *application.SwitchMerchantUseCase
+	// ChangeMyName serves PATCH /v1/me. Without it the route is not mounted.
+	ChangeMyName *application.ChangeMyNameUseCase
 	// ListMyMemberships serves GET /v1/me/memberships. Without it the route is
 	// not mounted.
 	ListMyMemberships *application.ListMyMembershipsUseCase
@@ -229,6 +232,10 @@ func Mount(r chi.Router, d Deps) {
 	if d.SwitchMerchant != nil {
 		r.With(d.RequireAccess(RouteSwitchMerchant)).
 			Method(RouteSwitchMerchant.Method, RouteSwitchMerchant.Pattern, handleSwitchMerchant(d.SwitchMerchant))
+	}
+	if d.ChangeMyName != nil {
+		r.With(d.RequireAccess(RouteChangeMyName)).
+			Method(RouteChangeMyName.Method, RouteChangeMyName.Pattern, handleChangeMyName(d.ChangeMyName))
 	}
 	if d.ListMyMemberships != nil {
 		r.With(d.RequireAccess(RouteListMyMemberships)).
