@@ -27,6 +27,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const tBrand = await getTranslations('login.brand_panel');
   const tForm = await getTranslations('login.form');
   const tSession = await getTranslations('session');
+  const tSignUp = await getTranslations('signup');
 
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
@@ -134,6 +135,16 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             )}
 
             <LoginForm next={target || undefined} />
+
+            <p className="text-sm text-muted-foreground">
+              {tSignUp('login_prompt')}{' '}
+              <Link
+                href="/signup"
+                className="font-medium text-foreground underline-offset-4 hover:underline"
+              >
+                {tSignUp('login_link')}
+              </Link>
+            </p>
 
             <Link
               href="/"
