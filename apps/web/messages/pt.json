@@ -372,10 +372,65 @@
     }
   },
   "signup": {
-    "title": "Crie sua conta"
+    "title": "Crie sua conta",
+    "description": "Seu merchant começa em análise. Ele é ativado após a aprovação.",
+    "sign_in_prompt": "Já tem uma conta?",
+    "sign_in_link": "Entrar",
+    "login_prompt": "Novo na IrisGate?",
+    "login_link": "Criar uma conta",
+    "form": {
+      "name_label": "Seu nome",
+      "email_label": "E-mail corporativo",
+      "password_label": "Senha",
+      "password_hint": "De 12 a 128 caracteres.",
+      "legal_name_label": "Razão social",
+      "document_label": "CNPJ",
+      "document_hint": "14 dígitos, com ou sem pontuação.",
+      "submit": "Criar conta",
+      "submit_pending": "Criando conta…"
+    },
+    "errors": {
+      "name": "Informe seu nome, com até 120 caracteres.",
+      "email": "Informe seu e-mail.",
+      "password": "Use de 12 a 128 caracteres.",
+      "legal_name": "Informe a razão social, com até 120 caracteres.",
+      "document": "Informe os 14 dígitos do CNPJ.",
+      "email_already_exists": "Este e-mail já tem uma conta. Entre com ela.",
+      "document_already_exists": "Este CNPJ já está cadastrado. Peça um convite a um administrador da empresa.",
+      "invalid": "Alguns dados não foram aceitos. Confira os campos e digite a senha novamente.",
+      "rate_limited": "Muitas tentativas. Tente novamente em {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "O cadastro está temporariamente indisponível. Tente novamente."
+    },
+    "check_email": {
+      "title": "Confira seu e-mail",
+      "body": "Enviamos um link para confirmar seu endereço. Ele vale por 24 horas, e você pode entrar depois de confirmar."
+    }
   },
   "verify_email": {
-    "title": "Verifique seu e-mail"
+    "title": "Verifique seu e-mail",
+    "confirm": {
+      "description": "Clique no botão para confirmar seu endereço e liberar seu acesso.",
+      "submit": "Confirmar e-mail",
+      "submit_pending": "Confirmando…",
+      "javascript_required": "É necessário ativar o JavaScript para confirmar seu e-mail."
+    },
+    "verified": "Seu e-mail foi confirmado. Você já pode entrar.",
+    "expired": "Este link expirou ou já foi usado. Se você já confirmou seu e-mail, é só entrar.",
+    "invalid": "Este link não é válido. Abra o link do e-mail mais recente.",
+    "unavailable": "Não foi possível confirmar seu e-mail agora. Tente novamente.",
+    "sign_in": "Entrar",
+    "resend": {
+      "description": "Não recebeu o e-mail ou o link expirou? Peça um novo.",
+      "email_label": "E-mail",
+      "submit": "Enviar novo link",
+      "submit_pending": "Enviando…",
+      "sent": "Se este e-mail tiver uma conta aguardando confirmação, um novo link está a caminho. Os links anteriores deixam de funcionar.",
+      "errors": {
+        "email": "Informe um e-mail válido.",
+        "rate_limited": "Muitas tentativas. Tente novamente em {seconds, plural, one {# segundo} other {# segundos}}.",
+        "unavailable": "Não foi possível enviar o pedido. Tente novamente."
+      }
+    }
   },
   "password_reset": {
     "title": "Redefina sua senha",

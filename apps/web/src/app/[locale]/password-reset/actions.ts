@@ -4,7 +4,7 @@ import { unstable_rethrow } from 'next/navigation';
 import { getTranslations } from 'next-intl/server';
 import { IrisApiError } from '@iris-gate/sdk-web';
 import { publicClient } from '@/lib/api-client';
-import { DEFAULT_RETRY_SECONDS } from './limits';
+import { DEFAULT_RETRY_SECONDS } from '@/lib/auth/api-outcome';
 
 /** `sent` never says whether the email belongs to an account. The email fills the form after a failure. */
 export interface RequestResetState {

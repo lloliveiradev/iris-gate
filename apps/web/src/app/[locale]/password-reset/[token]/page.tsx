@@ -1,5 +1,6 @@
 import type { Route } from 'next';
 import { getTranslations } from 'next-intl/server';
+import { AuthShell } from '@/components/site/auth-shell';
 import { Link } from '@/i18n/routing';
 import { ConfirmForm } from './confirm-form';
 
@@ -14,11 +15,7 @@ export default async function ConfirmPasswordResetPage() {
   const linkClass = 'font-medium text-foreground underline-offset-4 hover:underline';
 
   return (
-    <>
-      <h1 className="font-serif text-3xl font-normal tracking-tight text-foreground">
-        {t('title')}
-      </h1>
-
+    <AuthShell title={t('title')}>
       <ConfirmForm />
 
       <ul className="space-y-2 text-xs">
@@ -34,6 +31,6 @@ export default async function ConfirmPasswordResetPage() {
           </Link>
         </li>
       </ul>
-    </>
+    </AuthShell>
   );
 }

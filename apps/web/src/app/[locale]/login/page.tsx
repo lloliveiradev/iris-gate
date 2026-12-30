@@ -28,6 +28,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const tForm = await getTranslations('login.form');
   const tSession = await getTranslations('session');
   const tReset = await getTranslations('password_reset.login');
+  const tSignUp = await getTranslations('signup');
 
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
@@ -150,14 +151,25 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
 
             <LoginForm next={target || undefined} />
 
-            <p className="text-sm">
-              <Link
-                href="/password-reset"
-                className="font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                {tReset('forgot')}
-              </Link>
-            </p>
+            <div className="space-y-3 text-sm">
+              <p>
+                <Link
+                  href="/password-reset"
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  {tReset('forgot')}
+                </Link>
+              </p>
+              <p className="text-muted-foreground">
+                {tSignUp('login_prompt')}{' '}
+                <Link
+                  href="/signup"
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  {tSignUp('login_link')}
+                </Link>
+              </p>
+            </div>
 
             <Link
               href="/"

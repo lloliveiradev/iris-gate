@@ -12,6 +12,8 @@ import ConfirmPasswordResetPage, { dynamic } from './page';
 
 vi.mock('next/headers', () => import('@/test-support/next-request'));
 vi.mock('next-intl/server', () => import('@/test-support/next-request'));
+// It needs the App Router context, which only exists inside Next.js.
+vi.mock('@/components/i18n/locale-switcher', () => ({ LocaleSwitcher: () => null }));
 
 const CONFIRM_ROUTE = 'POST /v1/auth/password-reset/confirm';
 const FAKE_RESET_TOKEN = 'fake-reset-token-one';

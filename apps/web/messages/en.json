@@ -372,10 +372,65 @@
     }
   },
   "signup": {
-    "title": "Create your account"
+    "title": "Create your account",
+    "description": "Your merchant starts under review. We activate it after approval.",
+    "sign_in_prompt": "Already have an account?",
+    "sign_in_link": "Sign in",
+    "login_prompt": "New to IrisGate?",
+    "login_link": "Create an account",
+    "form": {
+      "name_label": "Your name",
+      "email_label": "Work email",
+      "password_label": "Password",
+      "password_hint": "12 to 128 characters.",
+      "legal_name_label": "Company legal name",
+      "document_label": "CNPJ",
+      "document_hint": "14 digits, with or without punctuation.",
+      "submit": "Create account",
+      "submit_pending": "Creating account…"
+    },
+    "errors": {
+      "name": "Enter your name, up to 120 characters.",
+      "email": "Enter your email.",
+      "password": "Use 12 to 128 characters.",
+      "legal_name": "Enter the company legal name, up to 120 characters.",
+      "document": "Enter the 14 digits of the CNPJ.",
+      "email_already_exists": "This email already has an account. Sign in instead.",
+      "document_already_exists": "This CNPJ is already registered. Ask an administrator of the company for an invitation.",
+      "invalid": "Some of the data was not accepted. Check the fields and enter your password again.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "Sign-up is temporarily unavailable. Please try again."
+    },
+    "check_email": {
+      "title": "Check your email",
+      "body": "We sent you a link to confirm your address. It is valid for 24 hours, and you can sign in after confirming."
+    }
   },
   "verify_email": {
-    "title": "Verify your email"
+    "title": "Verify your email",
+    "confirm": {
+      "description": "Press the button to confirm your address and activate your sign-in.",
+      "submit": "Confirm email",
+      "submit_pending": "Confirming…",
+      "javascript_required": "JavaScript is required to confirm your email."
+    },
+    "verified": "Your email is confirmed. You can sign in now.",
+    "expired": "This link has expired or was already used. If you confirmed your email before, just sign in.",
+    "invalid": "This link is not valid. Open the link from the most recent email.",
+    "unavailable": "We could not confirm your email right now. Please try again.",
+    "sign_in": "Sign in",
+    "resend": {
+      "description": "Did not get the email, or the link expired? Request a new one.",
+      "email_label": "Email",
+      "submit": "Send a new link",
+      "submit_pending": "Sending…",
+      "sent": "If this email has an account waiting for confirmation, a new link is on its way. Earlier links stop working.",
+      "errors": {
+        "email": "Enter a valid email.",
+        "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+        "unavailable": "We could not send the request. Please try again."
+      }
+    }
   },
   "password_reset": {
     "title": "Reset your password",

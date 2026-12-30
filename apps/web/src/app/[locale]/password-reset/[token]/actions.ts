@@ -4,9 +4,10 @@ import { redirect, unstable_rethrow } from 'next/navigation';
 import { getLocale, getTranslations } from 'next-intl/server';
 import { IrisApiError } from '@iris-gate/sdk-web';
 import { publicClient } from '@/lib/api-client';
+import { DEFAULT_RETRY_SECONDS } from '@/lib/auth/api-outcome';
 import { loginPath, PASSWORD_CHANGED } from '@/lib/auth/login-redirect';
 import { clearDashboardSession } from '@/lib/session';
-import { DEFAULT_RETRY_SECONDS, PASSWORD_LENGTH } from '../limits';
+import { PASSWORD_LENGTH } from '../limits';
 
 /** Never carries the password or the token. */
 export interface ConfirmResetState {

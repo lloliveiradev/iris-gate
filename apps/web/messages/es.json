@@ -372,10 +372,65 @@
     }
   },
   "signup": {
-    "title": "Crea tu cuenta"
+    "title": "Crea tu cuenta",
+    "description": "Tu merchant empieza en revisión. Se activa después de la aprobación.",
+    "sign_in_prompt": "¿Ya tienes una cuenta?",
+    "sign_in_link": "Iniciar sesión",
+    "login_prompt": "¿Nuevo en IrisGate?",
+    "login_link": "Crear una cuenta",
+    "form": {
+      "name_label": "Tu nombre",
+      "email_label": "Correo de trabajo",
+      "password_label": "Contraseña",
+      "password_hint": "De 12 a 128 caracteres.",
+      "legal_name_label": "Razón social",
+      "document_label": "CNPJ",
+      "document_hint": "14 dígitos, con o sin puntuación.",
+      "submit": "Crear cuenta",
+      "submit_pending": "Creando cuenta…"
+    },
+    "errors": {
+      "name": "Ingresa tu nombre, de hasta 120 caracteres.",
+      "email": "Ingresa tu correo electrónico.",
+      "password": "Usa de 12 a 128 caracteres.",
+      "legal_name": "Ingresa la razón social, de hasta 120 caracteres.",
+      "document": "Ingresa los 14 dígitos del CNPJ.",
+      "email_already_exists": "Este correo ya tiene una cuenta. Inicia sesión con ella.",
+      "document_already_exists": "Este CNPJ ya está registrado. Pide una invitación a un administrador de la empresa.",
+      "invalid": "Algunos datos no fueron aceptados. Revisa los campos y escribe la contraseña de nuevo.",
+      "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "El registro no está disponible temporalmente. Inténtalo de nuevo."
+    },
+    "check_email": {
+      "title": "Revisa tu correo",
+      "body": "Te enviamos un enlace para confirmar tu dirección. Es válido por 24 horas, y puedes iniciar sesión después de confirmar."
+    }
   },
   "verify_email": {
-    "title": "Verifica tu correo electrónico"
+    "title": "Verifica tu correo electrónico",
+    "confirm": {
+      "description": "Pulsa el botón para confirmar tu dirección y habilitar tu acceso.",
+      "submit": "Confirmar correo",
+      "submit_pending": "Confirmando…",
+      "javascript_required": "Se requiere JavaScript para confirmar tu correo electrónico."
+    },
+    "verified": "Tu correo está confirmado. Ya puedes iniciar sesión.",
+    "expired": "Este enlace expiró o ya fue usado. Si ya confirmaste tu correo, solo inicia sesión.",
+    "invalid": "Este enlace no es válido. Abre el enlace del correo más reciente.",
+    "unavailable": "No pudimos confirmar tu correo en este momento. Inténtalo de nuevo.",
+    "sign_in": "Iniciar sesión",
+    "resend": {
+      "description": "¿No recibiste el correo o el enlace expiró? Solicita uno nuevo.",
+      "email_label": "Correo electrónico",
+      "submit": "Enviar un nuevo enlace",
+      "submit_pending": "Enviando…",
+      "sent": "Si este correo tiene una cuenta pendiente de confirmación, un nuevo enlace está en camino. Los enlaces anteriores dejan de funcionar.",
+      "errors": {
+        "email": "Ingresa un correo electrónico válido.",
+        "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+        "unavailable": "No pudimos enviar la solicitud. Inténtalo de nuevo."
+      }
+    }
   },
   "password_reset": {
     "title": "Restablece tu contraseña",

@@ -15,12 +15,10 @@ export async function Cta() {
               <h2 className="text-balance text-3xl font-semibold tracking-tight md:text-4xl">
                 {t('title')}
               </h2>
-              <p className="text-pretty text-base text-muted-foreground md:text-lg">
-                {t('body')}
-              </p>
+              <p className="text-pretty text-base text-muted-foreground md:text-lg">{t('body')}</p>
               <div className="flex flex-col gap-3 sm:flex-row">
                 <Button asChild size="lg">
-                  <Link href="/login">{t('primary')}</Link>
+                  <Link href="/signup">{t('primary')}</Link>
                 </Button>
                 <Button asChild size="lg" variant="outline">
                   <Link href="#integration">{t('secondary')}</Link>

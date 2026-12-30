@@ -22,10 +22,18 @@ export async function SiteHeader() {
           />
         </Link>
         <nav className="hidden items-center gap-6 text-sm text-muted-foreground md:flex">
-          <a className="hover:text-foreground" href="#integration">{t('nav.integration')}</a>
-          <a className="hover:text-foreground" href="#monitoring">{t('nav.monitoring')}</a>
-          <a className="hover:text-foreground" href="#reporting">{t('nav.reporting')}</a>
-          <a className="hover:text-foreground" href="#testimonials">{t('nav.customers')}</a>
+          <a className="hover:text-foreground" href="#integration">
+            {t('nav.integration')}
+          </a>
+          <a className="hover:text-foreground" href="#monitoring">
+            {t('nav.monitoring')}
+          </a>
+          <a className="hover:text-foreground" href="#reporting">
+            {t('nav.reporting')}
+          </a>
+          <a className="hover:text-foreground" href="#testimonials">
+            {t('nav.customers')}
+          </a>
         </nav>
         <div className="flex items-center gap-2">
           <ThemeToggle />
@@ -34,7 +42,7 @@ export async function SiteHeader() {
             <Link href="/login">{t('sign_in')}</Link>
           </Button>
           <Button asChild size="sm">
-            <Link href="/login">{t('get_started')}</Link>
+            <Link href="/signup">{t('get_started')}</Link>
           </Button>
         </div>
       </div>
