@@ -452,6 +452,7 @@ jobs:
       - run: yarn install --immutable
         working-directory: .
       - run: yarn typecheck
+      - run: yarn test
 
   web:
     needs: changes

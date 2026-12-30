@@ -1382,6 +1382,7 @@ __metadata:
   dependencies:
     "@iris-gate/contracts": "workspace:*"
     typescript: "npm:6.0.3"
+    vitest: "npm:5.1.0"
   languageName: unknown
   linkType: soft
 
