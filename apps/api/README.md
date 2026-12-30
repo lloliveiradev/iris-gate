@@ -40,6 +40,7 @@ Errors use `application/problem+json`. Contracts are `libs/contracts/http/identi
 | ------------- | ---------------------------------------------------------------- | -------------------------------------- |
 | `GET`         | `/healthz`, `/readyz`                                            | public                                 |
 | `GET`         | `/v1/me` (principal, merchant and permissions)                   | any merchant principal                 |
+| `GET`         | `/v1/me/memberships` (the caller's active memberships)           | dashboard user, own account            |
 | `GET`         | `/v1/payment-intents`, `/v1/payment-intents/{id}`                | `payments.read`                        |
 | `POST`        | `/v1/payment-intents`                                            | `payments.write` and `Idempotency-Key` |
 | `POST`        | `/v1/payment-intents/{id}/authorize`                             | `payments.write`                       |

@@ -45,6 +45,7 @@ func Routes() []httproute.RouteSpec {
 		RouteChangePassword,
 		RouteReauthenticate,
 		RouteSwitchMerchant,
+		RouteListMyMemberships,
 		RouteListMembers,
 		RouteChangeMemberRole,
 		RouteRemoveMember,
@@ -108,6 +109,9 @@ type Deps struct {
 	// SwitchMerchant serves POST /v1/auth/switch-merchant. Without it the
 	// route is not mounted.
 	SwitchMerchant *application.SwitchMerchantUseCase
+	// ListMyMemberships serves GET /v1/me/memberships. Without it the route is
+	// not mounted.
+	ListMyMemberships *application.ListMyMembershipsUseCase
 	// ListMembers serves GET /v1/members. Without it the route is not mounted.
 	ListMembers *application.ListMembersUseCase
 	// ChangeMemberRole serves PATCH /v1/members/{user_id}. Without it the
@@ -225,6 +229,10 @@ func Mount(r chi.Router, d Deps) {
 	if d.SwitchMerchant != nil {
 		r.With(d.RequireAccess(RouteSwitchMerchant)).
 			Method(RouteSwitchMerchant.Method, RouteSwitchMerchant.Pattern, handleSwitchMerchant(d.SwitchMerchant))
+	}
+	if d.ListMyMemberships != nil {
+		r.With(d.RequireAccess(RouteListMyMemberships)).
+			Method(RouteListMyMemberships.Method, RouteListMyMemberships.Pattern, handleListMyMemberships(d.ListMyMemberships))
 	}
 	if d.ListMembers != nil {
 		r.With(d.RequireAccess(RouteListMembers)).
