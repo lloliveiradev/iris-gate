@@ -381,7 +381,45 @@
     "title": "Redefina sua senha"
   },
   "invitation": {
-    "title": "Aceitar convite"
+    "title": "Aceitar convite",
+    "description": "Você recebeu um convite para participar de um merchant no IrisGate.",
+    "session": {
+      "submit": "Aceitar como {email}",
+      "or": "Ou use outra conta:"
+    },
+    "account": {
+      "label": "Você tem uma conta no IrisGate?",
+      "new": "Sou novo por aqui",
+      "existing": "Já tenho uma conta"
+    },
+    "new": {
+      "description": "Sua conta vai usar o endereço que recebeu o convite. Escolha uma senha de 12 a 128 caracteres.",
+      "name_label": "Nome",
+      "password_label": "Nova senha"
+    },
+    "existing": {
+      "description": "Informe a senha da conta que usa o endereço que recebeu o convite.",
+      "password_label": "Senha atual"
+    },
+    "submit": "Aceitar convite",
+    "submit_pending": "Aceitando…",
+    "javascript_required": "Ative o JavaScript para aceitar o convite.",
+    "unavailable": {
+      "title": "Este convite não pode mais ser aceito",
+      "body": "Ele pode ter expirado, sido revogado ou já ter sido usado. Se você já o aceitou, entre na sua conta. Caso contrário, peça um novo convite a quem convidou você.",
+      "sign_in": "Entrar"
+    },
+    "errors": {
+      "new_invalid": "Informe seu nome, com até 120 caracteres, e uma senha de 12 a 128 caracteres.",
+      "existing_invalid": "Informe sua senha atual, com até 128 caracteres.",
+      "account_exists": "O endereço convidado já tem uma conta. Escolha “Já tenho uma conta” e informe a senha dela.",
+      "no_account": "O endereço convidado talvez ainda não tenha uma conta. Escolha “Sou novo por aqui” para criá-la.",
+      "wrong_password": "A senha da conta convidada está incorreta. Se você a esqueceu, redefina a senha e abra este link novamente.",
+      "other_account": "Não foi possível aceitar o convite com a sua sessão atual. Escolha “Já tenho uma conta” e informe a senha da conta convidada.",
+      "session_missing": "Você não está mais conectado. Escolha “Já tenho uma conta” e informe sua senha.",
+      "rate_limited": "Muitas tentativas. Tente novamente em {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "Não foi possível aceitar o convite agora. Tente novamente."
+    }
   },
   "suspended": {
     "title": "Este merchant está suspenso",
