@@ -370,7 +370,9 @@ jobs:
             TestRoles_HaveNoAdministrativeAttributes \
             TestRoles_ConnectOnlyToTheirOwnDatabase \
             TestRoles_AppRolesCannotRunDDL \
-            TestRoles_TablePrivilegesFollowTheDefaults
+            TestRoles_TablePrivilegesFollowTheDefaults \
+            TestRoles_PaymentIntentEventsAreAppendOnly \
+            TestRoles_PlatformOnlyReadsPaymentLifecycleTables
           do
             if ! grep -E "^--- PASS: ${name} [(]" "$log"; then
               echo "role test ${name} did not pass" >&2
@@ -405,7 +407,9 @@ jobs:
             TestIntegration_RLS_IdempotencyRecordsIsolated \
             TestIntegration_RLS_EnabledAndForcedOnMerchantTables \
             TestIntegration_RLS_UpdateWithOutboxAsIrisApp \
-            TestIntegration_RLS_RepositoriesWorkAsIrisApp
+            TestIntegration_RLS_RepositoriesWorkAsIrisApp \
+            TestIntegration_RLS_LifecycleTablesIsolated \
+            TestIntegration_RLS_LifecycleTablesRefuseForeignMerchant
           do
             if ! grep -E "^--- PASS: ${name} [(]" "$log"; then
               echo "RLS test ${name} did not pass" >&2

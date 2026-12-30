@@ -112,3 +112,86 @@ func TestMigration0010_AddsNullableLeaseToken(t *testing.T) {
 		}
 	}
 }
+
+// migration0012 is the payment lifecycle schema (phase 11, task 11.3).
+const migration0012 = "0012_payment_lifecycle_tables.sql"
+
+// migrationStatements returns a migration without its comment lines, so a
+// check on what the file must not do is not misled by what it explains.
+func migrationStatements(t *testing.T, name string) string {
+	t.Helper()
+	body, err := fs.ReadFile(os.DirFS("migrations"), name)
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	var statements strings.Builder
+	for line := range strings.Lines(string(body)) {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			statements.WriteString(line)
+		}
+	}
+	return statements.String()
+}
+
+// TestMigration0012_ForcesRLSOnEveryNewTable guards the lifecycle migration
+// without a database: every table it creates gets enabled and forced RLS with
+// the 0005 predicate in USING and WITH CHECK.
+func TestMigration0012_ForcesRLSOnEveryNewTable(t *testing.T) {
+	t.Parallel()
+	sql := migrationStatements(t, migration0012)
+
+	tables := []string{"payment_settings", "payment_attempts", "refunds", "reviews", "payment_intent_events"}
+	for _, table := range tables {
+		for _, want := range []string{
+			"CREATE TABLE " + table + " (",
+			"ALTER TABLE " + table + " ENABLE ROW LEVEL SECURITY;",
+			"ALTER TABLE " + table + " FORCE ROW LEVEL SECURITY;",
+			"CREATE POLICY " + table + "_merchant_isolation ON " + table,
+		} {
+			if !strings.Contains(sql, want) {
+				t.Errorf("migration lacks %q", want)
+			}
+		}
+	}
+	if got := strings.Count(sql, "CREATE TABLE "); got != len(tables) {
+		t.Errorf("migration creates %d tables, want the %d this test covers", got, len(tables))
+	}
+	const predicate = "(merchant_id = NULLIF(current_setting('app.merchant_id', true), '')::uuid)"
+	for _, clause := range []string{"USING " + predicate, "WITH CHECK " + predicate} {
+		if got := strings.Count(sql, clause); got != len(tables) {
+			t.Errorf("%q appears %d times, want once per table (%d)", clause, got, len(tables))
+		}
+	}
+}
+
+// TestMigration0012_ChangesNoRows guards two rules that a superuser test run
+// would hide. iris_migrator is subject to the forced RLS of payment_intents,
+// so a data statement there would match zero rows and report success; data
+// moves in 0013. And payments must not reference identity's tables.
+func TestMigration0012_ChangesNoRows(t *testing.T) {
+	t.Parallel()
+	sql := migrationStatements(t, migration0012)
+
+	for _, forbidden := range []string{"INSERT INTO", "UPDATE payment_", "DELETE FROM", "NO FORCE", "REFERENCES merchants", "REFERENCES users"} {
+		if strings.Contains(sql, forbidden) {
+			t.Errorf("0012 must not contain %q", forbidden)
+		}
+	}
+}
+
+// TestMigration0012_RevokesOnlyWhereTheRolesExist checks that the append-only
+// revoke sits behind the pg_roles guard: the go-libs CI job has no service
+// roles, and a bare REVOKE would fail there.
+func TestMigration0012_RevokesOnlyWhereTheRolesExist(t *testing.T) {
+	t.Parallel()
+	sql := migrationStatements(t, migration0012)
+
+	const revoke = "REVOKE UPDATE, DELETE ON payment_intent_events FROM iris_app, iris_worker;"
+	guard, revokeAt := strings.Index(sql, "FROM pg_roles"), strings.Index(sql, revoke)
+	if guard < 0 || revokeAt < guard {
+		t.Errorf("want %q after the pg_roles guard (guard at %d, revoke at %d)", revoke, guard, revokeAt)
+	}
+	if got := strings.Count(sql, "REVOKE "); got != 1 {
+		t.Errorf("migration has %d REVOKE statements, want 1", got)
+	}
+}

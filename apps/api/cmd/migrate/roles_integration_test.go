@@ -2,8 +2,9 @@
 
 // Integration tests for the database roles that
 // infra/docker/postgres/initdb/10-roles.sh creates (phase 07, acceptance
-// criteria 1 and 2) and for the append-only audit_events table (phase 08,
-// acceptance criterion 9). They need the Compose Postgres initialized by that
+// criteria 1 and 2), for the append-only audit_events table (phase 08,
+// acceptance criterion 9) and for the payment lifecycle tables (phase 11, plan
+// test MIG3). They need the Compose Postgres initialized by that
 // script on an empty volume and migrated with `make migrate`, and the values
 // of infra/docker/.env in the environment:
 //
@@ -390,6 +391,69 @@ func TestRoles_AuditEventsAreAppendOnly(t *testing.T) {
 				}
 			}
 			for _, stmt := range tt.denied {
+				requireInsufficientPrivilege(t, stmt, execRolledBack(ctx, conn, stmt))
+			}
+		})
+	}
+}
+
+// TestRoles_PaymentIntentEventsAreAppendOnly covers phase 11 plan test MIG3:
+// migration 0012 revokes UPDATE and DELETE on payment_intent_events from
+// iris_app and iris_worker, which keep INSERT and SELECT. Every statement is
+// rolled back, as in TestRoles_AuditEventsAreAppendOnly.
+func TestRoles_PaymentIntentEventsAreAppendOnly(t *testing.T) {
+	s := loadStack(t)
+	ctx := context.Background()
+
+	// The event needs an intent to reference and, for iris_app, the merchant
+	// that row-level security checks. pgx sends a statement without arguments
+	// through the simple protocol, which accepts several in one call.
+	const (
+		insertEvent = `
+			SELECT set_config('app.merchant_id', '00000000-0000-4000-8000-000000000001', true);
+			INSERT INTO payment_intents (id, merchant_id, amount_cents, currency)
+			VALUES ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', 1, 'BRL');
+			INSERT INTO payment_intent_events (merchant_id, payment_intent_id, type, to_status, actor_type, actor_id)
+			VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
+			        'roles_probe', 'pending', 'system', 'roles_probe')`
+		selectEvents = `SELECT count(*) FROM payment_intent_events`
+		updateEvents = `UPDATE payment_intent_events SET type = type`
+		deleteEvents = `DELETE FROM payment_intent_events`
+	)
+	for _, role := range []string{irisApp, irisWorker} {
+		t.Run(role, func(t *testing.T) {
+			conn := s.connect(t, role, s.irisDB)
+			for _, stmt := range []string{insertEvent, selectEvents} {
+				if err := execRolledBack(ctx, conn, stmt); err != nil {
+					t.Errorf("%s: %v", stmt, err)
+				}
+			}
+			for _, stmt := range []string{updateEvents, deleteEvents} {
+				requireInsufficientPrivilege(t, stmt, execRolledBack(ctx, conn, stmt))
+			}
+		})
+	}
+}
+
+// TestRoles_PlatformOnlyReadsPaymentLifecycleTables covers phase 11 plan test
+// MIG3: iris_platform reads the tables migration 0012 creates and cannot write
+// them. The role bypasses row-level security, so a denial here is a missing
+// table privilege, never a policy.
+func TestRoles_PlatformOnlyReadsPaymentLifecycleTables(t *testing.T) {
+	s := loadStack(t)
+	ctx := context.Background()
+	conn := s.connect(t, irisPlatform, s.irisDB)
+
+	for _, table := range []string{"payment_settings", "payment_attempts", "refunds", "reviews", "payment_intent_events"} {
+		t.Run(table, func(t *testing.T) {
+			if err := execRolledBack(ctx, conn, `SELECT count(*) FROM `+table); err != nil {
+				t.Errorf("read: %v", err)
+			}
+			for _, stmt := range []string{
+				`INSERT INTO ` + table + ` DEFAULT VALUES`,
+				`UPDATE ` + table + ` SET merchant_id = merchant_id`,
+				`DELETE FROM ` + table,
+			} {
 				requireInsufficientPrivilege(t, stmt, execRolledBack(ctx, conn, stmt))
 			}
 		})

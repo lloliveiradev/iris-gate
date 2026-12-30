@@ -221,7 +221,7 @@ func scanIntent(row pgx.Row) (domain.PaymentIntent, error) {
 // ---------- Outbox: relay worker (stub) ----------
 
 // PullUnpublished returns up to `limit` unpublished messages in FIFO order.
-// It implements kafkarelay.Source. It runs without a merchant on purpose: the
+// Rows of one transaction share created_at, so seq orders them. It implements kafkarelay.Source. It runs without a merchant on purpose: the
 // relay drains every tenant's outbox as iris_worker, and outbox_messages has
 // no merchant_id and no RLS policy.
 func (r *Repo) PullUnpublished(ctx context.Context, limit int) ([]kafkarelay.PendingMessage, error) {
@@ -229,7 +229,7 @@ func (r *Repo) PullUnpublished(ctx context.Context, limit int) ([]kafkarelay.Pen
 		SELECT id, topic, msg_key, payload, headers
 		FROM outbox_messages
 		WHERE published_at IS NULL
-		ORDER BY created_at ASC
+		ORDER BY created_at, seq
 		LIMIT $1
 	`
 	rows, err := r.pool.Query(ctx, q, limit)
