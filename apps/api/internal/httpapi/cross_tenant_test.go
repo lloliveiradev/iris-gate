@@ -699,15 +699,17 @@ func (s *memIdempotencyStore) Release(_ context.Context, m uuid.UUID, scope, key
 }
 
 type countingAcquirer struct {
+	paymentsapp.Acquirer // the operations these tests never call
+
 	mu    sync.Mutex
 	calls int
 }
 
-func (a *countingAcquirer) Authorize(_ context.Context, in paymentsapp.AuthorizeInput) (paymentsapp.AuthorizeOutput, error) {
+func (a *countingAcquirer) Authorize(_ context.Context, in paymentsapp.AuthorizeInput) (paymentsapp.AcquirerResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.calls++
-	return paymentsapp.AuthorizeOutput{AcquirerRef: "ref-" + in.IntentID.String(), Approved: true}, nil
+	return paymentsapp.AcquirerResult{AcquirerRef: "ref-" + in.IntentID.String(), Approved: true}, nil
 }
 
 // ---------- the world: the real router with two merchants ----------

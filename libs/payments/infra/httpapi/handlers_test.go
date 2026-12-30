@@ -170,16 +170,18 @@ func (s *memIdempotencyStore) Release(_ context.Context, m uuid.UUID, scope, key
 }
 
 type countingAcquirer struct {
+	application.Acquirer // the operations these tests never call
+
 	mu      sync.Mutex
 	calls   int
 	decline bool
 }
 
-func (a *countingAcquirer) Authorize(_ context.Context, in application.AuthorizeInput) (application.AuthorizeOutput, error) {
+func (a *countingAcquirer) Authorize(_ context.Context, in application.AuthorizeInput) (application.AcquirerResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.calls++
-	return application.AuthorizeOutput{AcquirerRef: "ref-" + in.IntentID.String(), Approved: !a.decline}, nil
+	return application.AcquirerResult{AcquirerRef: "ref-" + in.IntentID.String(), Approved: !a.decline}, nil
 }
 
 type seqIDs struct{}

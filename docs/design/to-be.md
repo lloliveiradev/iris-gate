@@ -1035,11 +1035,11 @@ classDiagram
   }
   class Acquirer {
     <<interface>>
-    +Authorize(in) AuthorizeOutput
-    +Capture(in) CaptureOutput
-    +Void(in) VoidOutput
-    +Refund(in) RefundOutput
-    +Lookup(attemptID) AttemptResult
+    +Authorize(in) AcquirerResult
+    +Capture(in) AcquirerResult
+    +Void(in) AcquirerResult
+    +Refund(in) AcquirerResult
+    +Lookup(in) LookupResult
   }
   class PaymentIntentRepo {
     <<interface>>

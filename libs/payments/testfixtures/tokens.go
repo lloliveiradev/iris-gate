@@ -1,4 +1,5 @@
-// Package testfixtures holds fictitious values shared by the payments tests.
+// Package testfixtures holds fictitious values shared by the payments tests and
+// by the fake acquirer, which decides by card token.
 //
 // Everything here is a fake, non-secret fixture. Keep values obviously fake
 // and low-entropy (`tok_test_...`) so secret scanners do not mistake them for
@@ -9,9 +10,13 @@ package testfixtures
 const (
 	// TokenApproved is an opaque card token that tests treat as a valid card.
 	TokenApproved = "tok_test_visa"
-	// TokenDeclined is an opaque card token that tests configure the fake
-	// acquirer to decline.
+	// TokenDeclined makes the fake acquirer decline with card_declined.
 	TokenDeclined = "tok_test_declined"
+	// TokenInsufficientFunds makes the fake acquirer decline with
+	// insufficient_funds.
+	TokenInsufficientFunds = "tok_test_insufficient_funds"
+	// TokenTimeout makes the fake acquirer lose the answer of an authorization.
+	TokenTimeout = "tok_test_timeout"
 	// TokenTooShort is below the minimum card token length.
 	TokenTooShort = "tok_a"
 )
