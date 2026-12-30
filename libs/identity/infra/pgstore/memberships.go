@@ -8,12 +8,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/iris-gate/iris-gate/libs/identity/application"
 	"github.com/iris-gate/iris-gate/libs/identity/domain"
 )
 
-// MembershipsRepo implements application.MembershipRepo. Every read filters by
-// merchant_id except ListActiveByUser, which sign-in runs before a merchant is
-// chosen.
+// MembershipsRepo implements application.MembershipRepo and
+// application.UserMembershipLister. Every read filters by merchant_id except
+// the two that list one user's memberships: ListActiveByUser, which sign-in
+// runs before a merchant is chosen, and ListActiveWithMerchantByUser.
 type MembershipsRepo struct{ db DBTX }
 
 // NewMembershipsRepo returns a MembershipsRepo on db, a pool or a transaction.
@@ -59,6 +61,34 @@ func (r *MembershipsRepo) ListActiveByUser(ctx context.Context, userID uuid.UUID
 		WHERE user_id = $1 AND status = 'active'
 		ORDER BY created_at, merchant_id`
 	return r.list(ctx, q, userID)
+}
+
+// ListActiveWithMerchantByUser returns the user's active memberships with the
+// name and status of each merchant, oldest membership first.
+func (r *MembershipsRepo) ListActiveWithMerchantByUser(ctx context.Context, userID uuid.UUID) ([]application.UserMembership, error) {
+	const q = `SELECT ms.merchant_id, m.legal_name, m.status, ms.role
+		FROM merchant_memberships ms
+		JOIN merchants m ON m.id = ms.merchant_id
+		WHERE ms.user_id = $1 AND ms.status = 'active'
+		ORDER BY ms.created_at, ms.merchant_id`
+	rows, err := r.db.Query(ctx, q, userID)
+	if err != nil {
+		return nil, fmt.Errorf("query user memberships: %w", err)
+	}
+	memberships, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (application.UserMembership, error) {
+		var m application.UserMembership
+		var status, role string
+		if err := row.Scan(&m.MerchantID, &m.LegalName, &status, &role); err != nil {
+			return application.UserMembership{}, fmt.Errorf("scan user membership: %w", err)
+		}
+		m.MerchantStatus = domain.MerchantStatus(status)
+		m.Role = domain.Role(role)
+		return m, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("collect user memberships: %w", err)
+	}
+	return memberships, nil
 }
 
 // lockMembershipsByMerchantSQL locks every membership of one merchant. The

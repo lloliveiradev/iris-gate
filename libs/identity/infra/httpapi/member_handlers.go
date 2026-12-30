@@ -55,6 +55,19 @@ var (
 	}
 )
 
+// RouteListMyMemberships declares GET /v1/me/memberships: a signed-in dashboard
+// user on their own memberships. It is ScopeSelf, not ScopeTenant, so a user
+// whose active merchant is suspended can still find another one to switch to.
+// API keys are refused by the ScopeSelf rule; platform tokens are rejected with
+// 403 wrong_audience in the handler.
+var RouteListMyMemberships = httproute.RouteSpec{
+	Method:      http.MethodGet,
+	Pattern:     "/v1/me/memberships",
+	TenantScope: httproute.ScopeSelf,
+	ScopeReason: "lists the caller's own memberships, which span merchants",
+	Access:      httproute.Authenticated(),
+}
+
 // Problem codes and fixed details of the member handlers. Details never echo
 // emails, user ids or request bodies.
 const (
@@ -73,6 +86,35 @@ const (
 	detailOwnerMismatch           = "the merchant owner changed before this transfer completed"
 	detailInvalidMemberTransition = "the membership cannot be changed in its current state"
 )
+
+// handleListMyMemberships returns the active memberships of the signed-in
+// dashboard user, whatever the status of the merchant the session is on.
+func handleListMyMemberships(uc *application.ListMyMembershipsUseCase) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := PrincipalFromContext(r.Context())
+		if !ok {
+			problem(w, r, http.StatusUnauthorized, codeNoPrincipal, detailNoPrincipal)
+			return
+		}
+		if principal.IsPlatform() {
+			problem(w, r, http.StatusForbidden, codeWrongAudience, detailWrongAudience)
+			return
+		}
+
+		memberships, err := uc.Execute(r.Context(), application.ListMyMembershipsInput{Principal: principal})
+		switch {
+		case errors.Is(err, application.ErrInsufficientRole):
+			problem(w, r, http.StatusForbidden, codeInsufficientScope, detailInsufficientScope)
+			return
+		case err != nil:
+			slog.LogAttrs(r.Context(), slog.LevelError, "me.list_memberships", slog.Any("err", err))
+			problem(w, r, http.StatusInternalServerError, codeInternal, detailInternal)
+			return
+		}
+
+		writeJSON(w, http.StatusOK, toContractUserMembershipList(memberships))
+	}
+}
 
 // handleListMembers returns the active members of the caller's merchant.
 func handleListMembers(uc *application.ListMembersUseCase) http.HandlerFunc {
@@ -275,6 +317,20 @@ func decodeTransferOwnershipInput(w http.ResponseWriter, r *http.Request) (uuid.
 }
 
 // ---------- DTO mapping ----------
+
+// toContractUserMembershipList never leaves Data nil, which would encode as null.
+func toContractUserMembershipList(memberships []application.UserMembership) contracts.UserMembershipList {
+	items := make([]contracts.UserMembership, 0, len(memberships))
+	for _, m := range memberships {
+		items = append(items, contracts.UserMembership{
+			MerchantId:     openapi_types.UUID(m.MerchantID),
+			LegalName:      m.LegalName,
+			MerchantStatus: contracts.MerchantStatus(m.MerchantStatus),
+			Role:           contracts.MemberRole(m.Role),
+		})
+	}
+	return contracts.UserMembershipList{Data: items}
+}
 
 func toContractMemberList(members []application.Member) contracts.MemberList {
 	items := make([]contracts.Member, 0, len(members))

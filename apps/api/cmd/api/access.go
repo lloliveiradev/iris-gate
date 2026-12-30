@@ -344,6 +344,7 @@ func newIdentityDeps(cfg config.Config, pool, platformPool *pgxpool.Pool) (ident
 		ChangePassword:         changePassword,
 		Reauthenticate:         reauthenticate,
 		SwitchMerchant:         switchMerchant,
+		ListMyMemberships:      identityapp.NewListMyMembershipsUseCase(memberships),
 		ListMembers:            listMembers,
 		ChangeMemberRole:       changeMemberRole,
 		RemoveMember:           removeMember,

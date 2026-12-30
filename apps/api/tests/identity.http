@@ -1,10 +1,12 @@
 ### =============================================================
 ### Identity — HTTP test suite
-### Covers GET /v1/me, its auth gate, and the proof that nobody can
-### bootstrap a merchant or an API key anonymously (defect D8).
+### Covers GET /v1/me, its auth gate, GET /v1/me/memberships, and the
+### proof that nobody can bootstrap a merchant or an API key anonymously
+### (defect D8).
 ###
 ### Endpoints under test:
 ###   GET  /v1/me                          (auth: Bearer irk_*.*)
+###   GET  /v1/me/memberships              (auth: Bearer dashboard access JWT)
 ###
 ### Merchants are NOT created over HTTP, and creating an API key over
 ### HTTP needs a user session. Create both with the operator CLI from
@@ -17,6 +19,10 @@
 ### `issue-api-key` prints the secret once. Paste it into @api_key_token
 ### below; paste the secret of a key you revoked into @revoked_token.
 ###
+### Section 5 needs user sessions: sign in with POST /v1/auth/login and
+### paste the access_token of a dashboard user into @dashboard_token and
+### the one of a platform user into @platform_token.
+###
 ### Token format: irk_<prefix>.<secret>
 ### Error format: application/problem+json (RFC 7807)
 ### =============================================================
@@ -25,6 +31,8 @@
 @base_url = http://localhost:8080
 @api_key_token = irk_PASTE_ACTIVE_KEY_HERE
 @revoked_token = irk_PASTE_REVOKED_KEY_HERE
+@dashboard_token = PASTE_DASHBOARD_ACCESS_TOKEN_HERE
+@platform_token = PASTE_PLATFORM_ACCESS_TOKEN_HERE
 @some_id = 00000000-0000-0000-0000-000000000000
 
 ### =============================================================
@@ -121,3 +129,24 @@ POST {{ base_url }}/v1/api-keys/{{ some_id }}/revoke
 
 ### 4.4 GET /v1/merchants (expect 404)
 GET {{ base_url }}/v1/merchants
+
+### =============================================================
+### 5. GET /v1/me/memberships
+### The active memberships of the signed-in dashboard user, oldest first.
+### It stays open while the active merchant is pending or suspended.
+### =============================================================
+
+### 5.1 Dashboard user (expect 200 with data[].merchant_id, legal_name, merchant_status and role)
+GET {{ base_url }}/v1/me/memberships
+Authorization: Bearer {{ dashboard_token }}
+
+### 5.2 No Authorization header (expect 401 missing_credentials)
+GET {{ base_url }}/v1/me/memberships
+
+### 5.3 API key (expect 403 insufficient_scope)
+GET {{ base_url }}/v1/me/memberships
+Authorization: Bearer {{ api_key_token }}
+
+### 5.4 Platform console token (expect 403 wrong_audience)
+GET {{ base_url }}/v1/me/memberships
+Authorization: Bearer {{ platform_token }}

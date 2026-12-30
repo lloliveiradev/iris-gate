@@ -70,6 +70,7 @@ func fullMounters(guard httproute.Guard) httpapi.Mounters {
 			ChangePassword:         &identityapp.ChangePasswordUseCase{},
 			Reauthenticate:         &identityapp.ReauthenticateUseCase{},
 			SwitchMerchant:         &identityapp.SwitchMerchantUseCase{},
+			ListMyMemberships:      &identityapp.ListMyMembershipsUseCase{},
 			ListMembers:            &identityapp.ListMembersUseCase{},
 			ChangeMemberRole:       &identityapp.ChangeMemberRoleUseCase{},
 			RemoveMember:           &identityapp.RemoveMemberUseCase{},
@@ -259,6 +260,7 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 			}(),
 			missing: []string{
 				"GET /v1/me",
+				"GET /v1/me/memberships",
 				"GET /.well-known/jwks.json",
 				"POST /v1/auth/signup",
 				"POST /v1/auth/verify-email",
@@ -403,6 +405,14 @@ func TestNewRouter_FailsWhenADeclaredRouteIsNotMounted(t *testing.T) {
 				return m
 			}(),
 			missing: []string{"POST /v1/auth/switch-merchant"},
+		},
+		"list my memberships not wired": {
+			mounters: func() httpapi.Mounters {
+				m := fullMounters(declaringGuard)
+				m.Identity.ListMyMemberships = nil
+				return m
+			}(),
+			missing: []string{"GET /v1/me/memberships"},
 		},
 		"list members not wired": {
 			mounters: func() httpapi.Mounters {

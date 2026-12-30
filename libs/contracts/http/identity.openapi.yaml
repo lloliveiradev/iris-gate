@@ -56,6 +56,33 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /v1/me/memberships:
+    get:
+      operationId: listMyMemberships
+      summary: List the active memberships of the signed-in user
+      description: |
+        Requires a dashboard access JWT. Returns every merchant the caller is an
+        active member of, oldest membership first, whatever the merchant status.
+        It stays open while the active merchant is `pending` or `suspended`, so
+        the user can still move to another one with
+        `POST /v1/auth/switch-merchant`. An API key answers
+        `403 insufficient_scope` and a platform console token
+        `403 wrong_audience`.
+      tags: [identity]
+      security:
+        - accessToken: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMembershipList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /.well-known/jwks.json:
     get:
       operationId: getJwks
@@ -1282,6 +1309,32 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Member'
+
+    UserMembership:
+      description: One merchant the signed-in user is an active member of.
+      type: object
+      additionalProperties: false
+      required: [merchant_id, legal_name, merchant_status, role]
+      properties:
+        merchant_id:
+          type: string
+          format: uuid
+        legal_name:
+          type: string
+        merchant_status:
+          $ref: '#/components/schemas/MerchantStatus'
+        role:
+          $ref: '#/components/schemas/MemberRole'
+
+    UserMembershipList:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserMembership'
 
     ChangeMemberRoleRequest:
       type: object

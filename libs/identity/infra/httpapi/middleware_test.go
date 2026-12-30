@@ -162,6 +162,8 @@ type accessWorld struct {
 	verifier  fakeTokenVerifier
 	hasher    fakeHasher
 	ids       *seqIDs
+	// userMemberships answers GET /v1/me/memberships from members and merchants.
+	userMemberships fakeUserMemberships
 	// bearer maps a principal name of accessMatrix to its credential.
 	bearer map[string]string
 }
@@ -181,6 +183,10 @@ func newAccessWorld(t *testing.T) *accessWorld {
 		},
 		ids:    &seqIDs{},
 		bearer: map[string]string{"anonymous": ""},
+	}
+
+	w.userMemberships = fakeUserMemberships{
+		members: w.members, merchants: w.merchants, override: map[uuid.UUID]userMembershipsAnswer{},
 	}
 
 	active := w.addMerchant("10000000000001", domain.MerchantActive)
@@ -214,7 +220,10 @@ func newAccessWorld(t *testing.T) *accessWorld {
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	httpapi.Mount(r, httpapi.Deps{RequireAccess: auth.RequireAccess})
+	httpapi.Mount(r, httpapi.Deps{
+		RequireAccess:     auth.RequireAccess,
+		ListMyMemberships: application.NewListMyMembershipsUseCase(w.userMemberships),
+	})
 	for _, spec := range append([]httproute.RouteSpec{routePublic, routeUndeclared}, matrixRoutes[1:]...) {
 		r.With(auth.RequireAccess(spec)).Method(spec.Method, spec.Pattern, http.HandlerFunc(echoActor))
 	}
