@@ -577,6 +577,7 @@ erDiagram
     char3 currency
     text status "lifecycle in section 6.1"
     text capture_method "copied from settings or overridden"
+    text review_mode "copied from settings"
     text created_via "api | checkout_session"
     uuid checkout_session_id
     text client_secret_hash
@@ -612,6 +613,7 @@ erDiagram
     text acquirer_ref
     text response_code
     int latency_ms
+    timestamptz claimed_at "last claim, a stale one can be resumed"
     timestamptz created_at
     timestamptz completed_at
   }
@@ -668,6 +670,8 @@ erDiagram
     text msg_key "aggregate id"
     jsonb payload
     jsonb headers
+    timestamptz created_at
+    bigint seq "order inside one transaction"
     timestamptz published_at
   }
   inbox_messages {
