@@ -1,3 +1,4 @@
+import type { Route } from 'next';
 import Image from 'next/image';
 import { redirect } from 'next/navigation';
 import { ShieldCheck, Workflow, Zap } from 'lucide-react';
@@ -5,20 +6,27 @@ import { getLocale, getTranslations } from 'next-intl/server';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
 import { LocaleSwitcher } from '@/components/i18n/locale-switcher';
 import { Link } from '@/i18n/routing';
-import { getSession } from '@/lib/session';
+import { isSignedIn } from '@/lib/auth/current-user';
+import { SESSION_ENDED } from '@/lib/auth/login-redirect';
+import { safeNext } from '@/lib/auth/safe-next';
 import { LoginForm } from './login-form';
 
 export const dynamic = 'force-dynamic';
 
-export default async function LoginPage() {
-  const session = await getSession();
-  if (session.apiKey) {
-    const locale = await getLocale();
-    redirect(`/${locale}/dashboard`);
+interface LoginPageProps {
+  searchParams: Promise<{ next?: string | string[]; reason?: string | string[] }>;
+}
+
+export default async function LoginPage({ searchParams }: LoginPageProps) {
+  const { next, reason } = await searchParams;
+  const target = safeNext(typeof next === 'string' ? next : null, '');
+  if (await isSignedIn()) {
+    redirect((target || `/${await getLocale()}/dashboard`) as Route);
   }
 
   const tBrand = await getTranslations('login.brand_panel');
   const tForm = await getTranslations('login.form');
+  const tSession = await getTranslations('session');
 
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
@@ -37,10 +45,7 @@ export default async function LoginPage() {
           className="absolute -bottom-40 -left-20 -z-10 size-[420px] rounded-full bg-primary/15 blur-3xl"
         />
 
-        <Link
-          href="/"
-          className="flex items-center gap-2.5 text-base font-semibold tracking-tight"
-        >
+        <Link href="/" className="flex items-center gap-2.5 text-base font-semibold tracking-tight">
           <Image
             src="/icon.png"
             alt=""
@@ -64,9 +69,7 @@ export default async function LoginPage() {
                 {tBrand('headline_post')}
               </span>
             </h1>
-            <p className="max-w-md text-pretty text-base text-muted-foreground">
-              {tBrand('body')}
-            </p>
+            <p className="max-w-md text-pretty text-base text-muted-foreground">{tBrand('body')}</p>
           </div>
 
           <ul className="grid gap-4 text-sm">
@@ -121,29 +124,23 @@ export default async function LoginPage() {
               <h2 className="font-serif text-3xl font-normal tracking-tight text-foreground">
                 {tForm('title')}
               </h2>
-              <p className="text-sm text-muted-foreground">
-                {tForm.rich('description', {
-                  code: (chunks) => (
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
-                      {chunks}
-                    </code>
-                  ),
-                })}
-              </p>
+              <p className="text-sm text-muted-foreground">{tForm('description')}</p>
             </div>
 
-            <LoginForm />
+            {reason === SESSION_ENDED && (
+              <p role="status" className="rounded-md border bg-muted/40 p-3 text-sm">
+                {tSession('ended')}
+              </p>
+            )}
 
-            <p className="text-xs text-muted-foreground">
-              {tForm('footer_no_key')}{' '}
-              <Link
-                href="/"
-                className="font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                {tForm('footer_back_link')}
-              </Link>{' '}
-              {tForm('footer_back_suffix')}
-            </p>
+            <LoginForm next={target || undefined} />
+
+            <Link
+              href="/"
+              className="text-xs font-medium text-foreground underline-offset-4 hover:underline"
+            >
+              {tForm('footer_back_link')}
+            </Link>
           </div>
         </div>
       </main>

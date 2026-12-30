@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { getLocale, getTranslations } from 'next-intl/server';
 import { IrisApiError } from '@iris-gate/sdk-web';
 import { authenticatedClient } from '@/lib/api-client';
+import { settleAccessFailure } from '@/lib/auth/current-user';
 
 export interface CreateIntentState {
   ok: boolean;
@@ -16,7 +17,9 @@ export async function createPaymentIntentAction(
   formData: FormData,
 ): Promise<CreateIntentState> {
   const t = await getTranslations('dashboard.payment_intents_new.errors');
-  const amountStr = String(formData.get('amount') ?? '').replace(',', '.').trim();
+  const amountStr = String(formData.get('amount') ?? '')
+    .replace(',', '.')
+    .trim();
   const currency = String(formData.get('currency') ?? 'BRL').toUpperCase();
   const cardToken = String(formData.get('cardToken') ?? '').trim();
   const description = String(formData.get('description') ?? '').trim();
@@ -48,6 +51,7 @@ export async function createPaymentIntentAction(
     );
     intentId = created.id;
   } catch (err) {
+    await settleAccessFailure(err);
     if (err instanceof IrisApiError) {
       return { ok: false, error: err.message };
     }

@@ -10,10 +10,12 @@ import { isTokenPair, type TokenPair } from './token-session';
  *   the API's grace window the same retry becomes token reuse and revokes the family.
  */
 export type RefreshOutcome =
-  { kind: 'refreshed'; pair: TokenPair } | { kind: 'rejected' } | { kind: 'transient' };
+  | { kind: 'refreshed'; pair: TokenPair; issuedAt: number }
+  | { kind: 'rejected' }
+  | { kind: 'transient' };
 
 /** Refreshed pairs by SHA-256 digest of the refresh token they replaced. */
-export type KeptPairs = Map<string, { pair: TokenPair; expiresAt: number }>;
+export type KeptPairs = Map<string, { pair: TokenPair; issuedAt: number; expiresAt: number }>;
 
 /** Options for {@link createRefresher}. */
 export interface RefresherOptions {
@@ -43,12 +45,13 @@ export function createRefresher(
 
   async function run(key: string, refreshToken: string): Promise<RefreshOutcome> {
     try {
+      const issuedAt = Date.now();
       const pair = await call(refreshToken);
       if (!isTokenPair(pair)) return { kind: 'transient' };
       // This also runs when the answer arrives after the timeout: the API has already rotated the
       // token, so the pair must stay reachable for the next request.
-      keep(kept, key, pair, maxKeptEntries);
-      return { kind: 'refreshed', pair };
+      keep(kept, key, pair, issuedAt, maxKeptEntries);
+      return { kind: 'refreshed', pair, issuedAt };
     } catch (err) {
       return { kind: isRefusal(err) ? 'rejected' : 'transient' };
     }
@@ -60,7 +63,7 @@ export function createRefresher(
     const keptPair = kept.get(key);
     if (keptPair) {
       if (keptPair.expiresAt > Date.now()) {
-        return { kind: 'refreshed', pair: keptPair.pair };
+        return { kind: 'refreshed', pair: keptPair.pair, issuedAt: keptPair.issuedAt };
       }
       kept.delete(key);
     }
@@ -76,7 +79,13 @@ export function createRefresher(
 }
 
 /** Stores a pair after pruning expired head entries and enforcing the entry cap (FIFO). */
-function keep(kept: KeptPairs, key: string, pair: TokenPair, maxEntries: number): void {
+function keep(
+  kept: KeptPairs,
+  key: string,
+  pair: TokenPair,
+  issuedAt: number,
+  maxEntries: number,
+): void {
   const now = Date.now();
   for (const [otherKey, { expiresAt }] of kept) {
     if (expiresAt > now) break;
@@ -89,7 +98,7 @@ function keep(kept: KeptPairs, key: string, pair: TokenPair, maxEntries: number)
     if (oldest.done) break;
     kept.delete(oldest.value);
   }
-  kept.set(key, { pair, expiresAt: now + KEEP_REFRESHED_MS });
+  kept.set(key, { pair, issuedAt, expiresAt: now + KEEP_REFRESHED_MS });
 }
 
 /** A 401 without an API code comes from something in front of the API and says nothing about the token. */

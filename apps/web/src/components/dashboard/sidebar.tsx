@@ -39,7 +39,7 @@ export async function DashboardSidebar({ merchantName, status }: SidebarProps) {
   return (
     <aside className="hidden w-64 shrink-0 flex-col border-r bg-muted/20 md:flex">
       <div className="px-6 py-6">
-        <Link href="/dashboard" className="flex items-center gap-2">
+        <Link href="/dashboard" prefetch={false} className="flex items-center gap-2">
           <Image
             src="/icon.png"
             alt=""
@@ -61,6 +61,7 @@ export async function DashboardSidebar({ merchantName, status }: SidebarProps) {
           <Link
             key={item.href}
             href={item.href}
+            prefetch={false}
             className="group flex items-center gap-3 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-secondary/10 hover:text-foreground"
           >
             <item.icon className="size-4 transition-colors group-hover:text-secondary" />

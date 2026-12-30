@@ -1,44 +1,53 @@
 import 'server-only';
 import { cookies } from 'next/headers';
-import { getIronSession, type SessionOptions } from 'iron-session';
-import { env } from './env';
+import { sealData, unsealData } from 'iron-session';
+import { parseDashboardSession, type DashboardSession } from './auth/token-session';
+import { env, sessionPassword } from './env';
 
-export interface IrisSession {
-  apiKey?: string;
-  merchant?: {
-    id: string;
-    legalName: string;
-    status: string;
-  };
+/** Lifetime of a refresh token: `REFRESH_TOKEN_TTL` in apps/api. */
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+export const sessionCookieOptions = {
+  secure: process.env.NODE_ENV === 'production',
+  httpOnly: true,
+  // `strict` would drop the session when the user arrives from an email link.
+  sameSite: 'lax',
+  path: '/',
+  maxAge: SESSION_TTL_SECONDS,
+} as const;
+
+/** Attributes used when clearing the session cookie, matching {@link sessionCookieOptions}. */
+export const clearSessionCookieOptions = {
+  ...sessionCookieOptions,
+  maxAge: 0,
+} as const;
+
+/** Encrypts a session into a cookie value. */
+export function sealDashboardSession(session: DashboardSession): Promise<string> {
+  return sealData(session, { password: sessionPassword(), ttl: SESSION_TTL_SECONDS });
 }
 
-const sessionOptions: SessionOptions = {
-  password: env.sessionPassword,
-  cookieName: env.sessionCookieName,
-  cookieOptions: {
-    secure: process.env.NODE_ENV === 'production',
-    httpOnly: true,
-    sameSite: 'lax',
-    path: '/',
-  },
-};
-
-export type IrisSessionHandle = Awaited<ReturnType<typeof getIronSession<IrisSession>>>;
-
-export async function getSession(): Promise<IrisSessionHandle> {
-  const store = await cookies();
-  return getIronSession<IrisSession>(store, sessionOptions);
+/** Decrypts a cookie value. An expired, tampered or phase 08 cookie is no session. */
+export async function unsealDashboardSession(sealed: string): Promise<DashboardSession | null> {
+  const raw = await unsealData<unknown>(sealed, {
+    password: sessionPassword(),
+    ttl: SESSION_TTL_SECONDS,
+  });
+  return parseDashboardSession(raw);
 }
 
-export async function requireSession(): Promise<
-  IrisSessionHandle & { apiKey: string; merchant: NonNullable<IrisSession['merchant']> }
-> {
-  const session = await getSession();
-  if (!session.apiKey || !session.merchant) {
-    throw new Error('unauthenticated');
-  }
-  return session as IrisSessionHandle & {
-    apiKey: string;
-    merchant: NonNullable<IrisSession['merchant']>;
-  };
+export async function readDashboardSession(): Promise<DashboardSession | null> {
+  const sealed = (await cookies()).get(env.sessionCookieName)?.value;
+  return sealed ? unsealDashboardSession(sealed) : null;
+}
+
+/** Replaces the whole session. Only a Server Action may call it: a render cannot write cookies. */
+export async function writeDashboardSession(session: DashboardSession): Promise<void> {
+  const sealed = await sealDashboardSession(session);
+  (await cookies()).set(env.sessionCookieName, sealed, sessionCookieOptions);
+}
+
+/** Only a Server Action may call it: a render cannot write cookies. */
+export async function clearDashboardSession(): Promise<void> {
+  (await cookies()).set(env.sessionCookieName, '', clearSessionCookieOptions);
 }

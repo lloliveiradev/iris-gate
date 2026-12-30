@@ -169,21 +169,19 @@
     "form": {
       "eyebrow": "Acesso restrito",
       "title": "Entrar no painel",
-      "description": "Use a API key emitida pelo seu operador com <code>irisctl issue-api-key</code>. Sua chave fica em cookie criptografado — nunca volta ao navegador.",
-      "api_key_label": "API key",
-      "api_key_placeholder": "irk_xxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "hint": "O prefixo <code>irk_</code> identifica chaves do ambiente sandbox; <code>irl_</code> são live.",
+      "description": "Use o e-mail e a senha da sua conta.",
+      "email_label": "E-mail",
+      "email_placeholder": "voce@empresa.com",
+      "password_label": "Senha",
       "submit": "Entrar no painel",
-      "submit_pending": "Validando…",
-      "footer_no_key": "Ainda sem API key?",
-      "footer_back_link": "Voltar à página inicial",
-      "footer_back_suffix": "para solicitar acesso ao private beta."
+      "submit_pending": "Entrando…",
+      "footer_back_link": "Voltar à página inicial"
     },
     "errors": {
-      "missing": "Informe sua API key.",
-      "prefix": "API key deve começar com 'irk_'.",
-      "invalid": "API key inválida ou revogada.",
-      "unknown": "Não foi possível validar a API key."
+      "missing": "Informe seu e-mail e sua senha.",
+      "invalid": "E-mail ou senha incorretos. Se o seu acesso foi suspenso, fale com o suporte.",
+      "rate_limited": "Muitas tentativas. Tente novamente em {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "O login está temporariamente indisponível. Tente novamente."
     }
   },
   "dashboard": {
@@ -386,10 +384,19 @@
     "title": "Aceitar convite"
   },
   "suspended": {
-    "title": "Este merchant está suspenso"
+    "title": "Este merchant está suspenso",
+    "body": "Os pagamentos e o painel ficam bloqueados enquanto durar a suspensão.",
+    "support": "Se você acha que isso é um engano, fale com o suporte.",
+    "sign_out": "Sair"
   },
   "session": {
-    "title": "Sua sessão"
+    "title": "Sua sessão",
+    "ended": "Sua sessão terminou. Entre novamente para continuar.",
+    "unavailable": {
+      "title": "Temporariamente indisponível",
+      "body": "Não foi possível carregar esta página. Você continua conectado.",
+      "retry": "Tentar novamente"
+    }
   },
   "step_up": {
     "title": "Confirme sua senha"

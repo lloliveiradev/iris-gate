@@ -4,7 +4,7 @@ import { IrisApiError } from './errors';
 
 const BASE_URL = 'http://api.test';
 const FAKE_ACCESS_TOKEN = 'fake-access-token';
-const FAKE_API_KEY = 'fake-api-key';
+const FAKE_OTHER_ACCESS_TOKEN = 'fake-other-access-token';
 const FAKE_REFRESH_TOKEN = 'fake-refresh-token';
 const FAKE_EMAIL_TOKEN = 'fake-email-token';
 const FAKE_PASSWORD = 'fake-password';
@@ -324,7 +324,7 @@ describe('SDK1: requests', () => {
   });
 
   it('covers every operation of the client', () => {
-    const notOperations = ['constructor', 'request', 'withApiKey', 'withAccessToken'];
+    const notOperations = ['constructor', 'request', 'withAccessToken'];
     const methods = Object.getOwnPropertyNames(IrisClient.prototype).filter(
       (name) => !notOperations.includes(name),
     );
@@ -345,10 +345,8 @@ describe('SDK1: requests', () => {
 
     await client.me();
     await client.withAccessToken(FAKE_ACCESS_TOKEN).me();
-    await client.withApiKey(FAKE_API_KEY).me();
 
     expect(sent.map((request) => request.headers.get('X-Forwarded-For'))).toEqual([
-      '203.0.113.7',
       '203.0.113.7',
       '203.0.113.7',
     ]);
@@ -379,24 +377,14 @@ describe('SDK2: credential', () => {
     },
   );
 
-  it('still accepts an API key', async () => {
-    const { client, sent } = clientAnswering(() => jsonResponse({}), { apiKey: FAKE_API_KEY });
-
-    await client.me();
-
-    expect(sent[0]?.headers.get('Authorization')).toBe(`Bearer ${FAKE_API_KEY}`);
-  });
-
   it('replaces the previous credential', async () => {
-    const { client, sent } = clientAnswering(() => jsonResponse({}));
+    const { client, sent } = clientAnswering(() => jsonResponse({}), {
+      accessToken: FAKE_OTHER_ACCESS_TOKEN,
+    });
 
-    await client.withApiKey(FAKE_API_KEY).withAccessToken(FAKE_ACCESS_TOKEN).me();
-    await client.withAccessToken(FAKE_ACCESS_TOKEN).withApiKey(FAKE_API_KEY).me();
+    await client.withAccessToken(FAKE_ACCESS_TOKEN).me();
 
-    expect(sent.map((request) => request.headers.get('Authorization'))).toEqual([
-      `Bearer ${FAKE_ACCESS_TOKEN}`,
-      `Bearer ${FAKE_API_KEY}`,
-    ]);
+    expect(sent[0]?.headers.get('Authorization')).toBe(`Bearer ${FAKE_ACCESS_TOKEN}`);
   });
 });
 

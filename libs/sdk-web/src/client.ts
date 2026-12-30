@@ -39,9 +39,8 @@ import type {
 
 export interface IrisClientOptions {
   baseUrl: string;
-  /** Access JWT of a signed-in user. Takes precedence over `apiKey`. */
+  /** Access JWT of a signed-in user. */
   accessToken?: string;
-  apiKey?: string;
   /** Headers added to every request. */
   headers?: Record<string, string>;
   fetch?: typeof fetch;
@@ -63,18 +62,9 @@ export class IrisClient {
 
   constructor(opts: IrisClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/$/, '');
-    this.credential = opts.accessToken ?? opts.apiKey;
+    this.credential = opts.accessToken;
     this.headers = opts.headers ?? {};
     this.fetchImpl = opts.fetch ?? fetch;
-  }
-
-  withApiKey(apiKey: string): IrisClient {
-    return new IrisClient({
-      baseUrl: this.baseUrl,
-      apiKey,
-      headers: this.headers,
-      fetch: this.fetchImpl,
-    });
   }
 
   withAccessToken(accessToken: string): IrisClient {
