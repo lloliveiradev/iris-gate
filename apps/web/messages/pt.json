@@ -553,7 +553,49 @@
     "title": "Trocar de merchant"
   },
   "admin": {
-    "title": "Console da plataforma"
+    "title": "Console da plataforma",
+    "sign_out": "Sair",
+    "login": {
+      "title": "Entrar no console da plataforma",
+      "description": "Somente para a equipe da plataforma. Merchants usam o login do painel.",
+      "email_label": "E-mail",
+      "password_label": "Senha",
+      "submit": "Entrar",
+      "submit_pending": "Entrando…",
+      "dashboard_link": "Ir para o login do painel"
+    },
+    "errors": {
+      "missing": "Informe seu e-mail e sua senha.",
+      "invalid": "E-mail ou senha incorretos.",
+      "rate_limited": "Muitas tentativas. Tente novamente em {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "O login está temporariamente indisponível. Tente novamente."
+    },
+    "no_access": {
+      "title": "Você não tem acesso a este console",
+      "body": "Esta conta não é da equipe da plataforma. Saia para usar outra conta."
+    },
+    "merchants": {
+      "title": "Merchants",
+      "search_label": "Buscar por nome",
+      "status_label": "Status",
+      "status_all": "Todos",
+      "apply": "Aplicar",
+      "empty": "Nenhum merchant corresponde a estes filtros.",
+      "first_page": "Primeira página",
+      "next_page": "Próxima página",
+      "columns": {
+        "legal_name": "Razão social",
+        "document": "Documento",
+        "contact_email": "E-mail de contato",
+        "status": "Status",
+        "created_at": "Criado em"
+      },
+      "status": {
+        "pending": "Pendente",
+        "active": "Ativo",
+        "suspended": "Suspenso"
+      }
+    }
   },
   "api_errors": {
     "title": "A requisição falhou",

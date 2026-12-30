@@ -553,7 +553,49 @@
     "title": "Cambiar de merchant"
   },
   "admin": {
-    "title": "Consola de la plataforma"
+    "title": "Consola de la plataforma",
+    "sign_out": "Cerrar sesión",
+    "login": {
+      "title": "Iniciar sesión en la consola de la plataforma",
+      "description": "Solo para el equipo de la plataforma. Los merchants usan el inicio de sesión del panel.",
+      "email_label": "Correo electrónico",
+      "password_label": "Contraseña",
+      "submit": "Iniciar sesión",
+      "submit_pending": "Iniciando sesión…",
+      "dashboard_link": "Ir al inicio de sesión del panel"
+    },
+    "errors": {
+      "missing": "Ingresa tu correo y tu contraseña.",
+      "invalid": "El correo o la contraseña no son correctos.",
+      "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+      "unavailable": "El inicio de sesión no está disponible temporalmente. Inténtalo de nuevo."
+    },
+    "no_access": {
+      "title": "No tienes acceso a esta consola",
+      "body": "Esta cuenta no es del equipo de la plataforma. Cierra sesión para usar otra cuenta."
+    },
+    "merchants": {
+      "title": "Merchants",
+      "search_label": "Buscar por nombre",
+      "status_label": "Estado",
+      "status_all": "Todos",
+      "apply": "Aplicar",
+      "empty": "Ningún merchant coincide con estos filtros.",
+      "first_page": "Primera página",
+      "next_page": "Página siguiente",
+      "columns": {
+        "legal_name": "Razón social",
+        "document": "Documento",
+        "contact_email": "Correo de contacto",
+        "status": "Estado",
+        "created_at": "Creado el"
+      },
+      "status": {
+        "pending": "Pendiente",
+        "active": "Activo",
+        "suspended": "Suspendido"
+      }
+    }
   },
   "api_errors": {
     "title": "La solicitud falló",

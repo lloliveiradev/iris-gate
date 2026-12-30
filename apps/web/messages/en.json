@@ -553,7 +553,49 @@
     "title": "Switch merchant"
   },
   "admin": {
-    "title": "Platform console"
+    "title": "Platform console",
+    "sign_out": "Sign out",
+    "login": {
+      "title": "Sign in to the platform console",
+      "description": "For platform staff only. Merchants use the dashboard login.",
+      "email_label": "Email",
+      "password_label": "Password",
+      "submit": "Sign in",
+      "submit_pending": "Signing in…",
+      "dashboard_link": "Go to the dashboard login"
+    },
+    "errors": {
+      "missing": "Enter your email and password.",
+      "invalid": "The email or password is incorrect.",
+      "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+      "unavailable": "Sign-in is temporarily unavailable. Please try again."
+    },
+    "no_access": {
+      "title": "You do not have access to this console",
+      "body": "This account is not platform staff. Sign out to use another account."
+    },
+    "merchants": {
+      "title": "Merchants",
+      "search_label": "Search by name",
+      "status_label": "Status",
+      "status_all": "All",
+      "apply": "Apply",
+      "empty": "No merchants match these filters.",
+      "first_page": "First page",
+      "next_page": "Next page",
+      "columns": {
+        "legal_name": "Legal name",
+        "document": "Document",
+        "contact_email": "Contact email",
+        "status": "Status",
+        "created_at": "Created at"
+      },
+      "status": {
+        "pending": "Pending",
+        "active": "Active",
+        "suspended": "Suspended"
+      }
+    }
   },
   "api_errors": {
     "title": "The request failed",

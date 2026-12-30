@@ -2,7 +2,12 @@ import { sealData } from 'iron-session';
 import { NextRequest, type NextResponse } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env, sessionPassword } from '@/lib/env';
-import { sealDashboardSession, unsealDashboardSession } from '@/lib/session';
+import {
+  sealDashboardSession,
+  sealPlatformSession,
+  unsealDashboardSession,
+  unsealPlatformSession,
+} from '@/lib/session';
 import {
   apiDown,
   dashboardSession,
@@ -13,12 +18,14 @@ import {
   FIFTEEN_MINUTES_MS,
   MERCHANT_ID,
   NEXT_PAIR,
+  platformSession,
   problem,
   stubApi,
 } from '@/test-support/fakes';
 
 const REFRESH_ROUTE = 'POST /v1/auth/refresh';
 const COOKIE = env.sessionCookieName;
+const ADMIN_COOKIE = env.adminSessionCookieName;
 const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
 
 const FRESH = { accessTokenExpiresAt: NOW + FIFTEEN_MINUTES_MS };
@@ -29,21 +36,29 @@ const refusedRefresh = () => problem(401, 'invalid_token');
 
 interface Visit {
   cookie?: string;
+  adminCookie?: string;
   method?: string;
   headers?: Record<string, string>;
 }
 
 /** Loads the proxy again on each visit, because it keeps refreshed pairs in memory. */
-async function visit(path: string, { cookie, method, headers }: Visit = {}): Promise<NextResponse> {
+async function visit(
+  path: string,
+  { cookie, adminCookie, method, headers }: Visit = {},
+): Promise<NextResponse> {
   vi.resetModules();
   const { default: proxy } = await import('./proxy');
   const request = new NextRequest(`http://localhost:3000${path}`, { method, headers });
   if (cookie !== undefined) request.cookies.set(COOKIE, cookie);
+  if (adminCookie !== undefined) request.cookies.set(ADMIN_COOKIE, adminCookie);
   return proxy(request);
 }
 
 const sealed = (times: { accessTokenExpiresAt: number }) =>
   sealDashboardSession(dashboardSession(times));
+
+const sealedAdmin = (times: { accessTokenExpiresAt: number }) =>
+  sealPlatformSession(platformSession(times));
 
 /** Value of a header as the page will see it, after the proxy overrode the request. */
 function forwarded(response: NextResponse, name: string): string | null {
@@ -55,8 +70,8 @@ function forwardedSession(response: NextResponse) {
   return value === undefined ? undefined : unsealDashboardSession(decodeURIComponent(value));
 }
 
-function expectDeleted(response: NextResponse) {
-  expect(response.cookies.get(COOKIE)).toMatchObject({
+function expectDeleted(response: NextResponse, name = COOKIE) {
+  expect(response.cookies.get(name)).toMatchObject({
     value: '',
     path: '/',
     httpOnly: true,
@@ -260,6 +275,85 @@ describe('PRX9 path header', () => {
       expect(response.headers.get('x-middleware-override-headers')).toContain('x-iris-path');
     },
   );
+});
+
+describe('ADM1 each path uses its own cookie', () => {
+  it('refreshes the admin session under /admin and leaves the dashboard one alone', async () => {
+    const calls = stubApi({ [REFRESH_ROUTE]: () => Response.json(NEXT_PAIR) });
+
+    const response = await visit('/en/admin?status=pending', {
+      cookie: await sealed(EXPIRED),
+      adminCookie: await sealedAdmin(NEAR_EXPIRY),
+    });
+
+    expect(calls).toHaveLength(1);
+    expectRendered(response);
+    expect(response.cookies.get(COOKIE)).toBeUndefined();
+    const written = response.cookies.get(ADMIN_COOKIE)?.value ?? '';
+    await expect(unsealPlatformSession(written)).resolves.toEqual({
+      accessToken: FAKE_ACCESS_NEXT,
+      refreshToken: FAKE_REFRESH_NEXT,
+      accessTokenExpiresAt: NOW + FIFTEEN_MINUTES_MS,
+    });
+    expect(forwarded(response, 'cookie')).toContain(
+      `${ADMIN_COOKIE}=${encodeURIComponent(written)}`,
+    );
+  });
+
+  it.each(['/en/dashboard', '/en/invitations/fake-invitation'])(
+    'does not touch the admin session on %s',
+    async (path) => {
+      const calls = stubApi({});
+
+      const response = await visit(path, {
+        cookie: await sealed(FRESH),
+        adminCookie: await sealedAdmin(EXPIRED),
+      });
+
+      expect(calls).toHaveLength(0);
+      expect(response.cookies.get(ADMIN_COOKIE)).toBeUndefined();
+    },
+  );
+
+  it('sends a rejected admin session to the admin login with next', async () => {
+    stubApi({ [REFRESH_ROUTE]: refusedRefresh });
+
+    const response = await visit('/pt/admin?q=acme', {
+      cookie: await sealed(FRESH),
+      adminCookie: await sealedAdmin(EXPIRED),
+    });
+
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/pt/admin/login');
+    expect(Object.fromEntries(location.searchParams)).toEqual({
+      reason: 'session_ended',
+      next: '/pt/admin?q=acme',
+    });
+    expectDeleted(response, ADMIN_COOKIE);
+    expect(response.cookies.get(COOKIE)).toBeUndefined();
+  });
+
+  it('renders the admin login without a refresh or a redirect', async () => {
+    const calls = stubApi({});
+
+    const response = await visit('/en/admin/login', { adminCookie: await sealedAdmin(EXPIRED) });
+
+    expect(calls).toHaveLength(0);
+    expectRendered(response);
+    expect(response.cookies.get(ADMIN_COOKIE)).toBeUndefined();
+  });
+
+  it('deletes only the admin cookie on the admin login after a refused session', async () => {
+    const response = await visit('/en/admin/login?reason=session_ended', {
+      cookie: await sealed(FRESH),
+      adminCookie: await sealedAdmin(FRESH),
+    });
+
+    expectRendered(response);
+    expectDeleted(response, ADMIN_COOKIE);
+    expect(response.cookies.get(COOKIE)).toBeUndefined();
+  });
 });
 
 describe('login after a refused session', () => {

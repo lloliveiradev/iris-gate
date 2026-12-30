@@ -92,8 +92,12 @@ export function newDashboardSession(
   merchantId: string,
   now: number,
 ): DashboardSession {
-  const empty = { accessToken: '', refreshToken: '', accessTokenExpiresAt: 0, merchantId };
-  return withTokenPair(empty, pair, now);
+  return { ...newPlatformSession(pair, now), merchantId };
+}
+
+/** Same as {@link newDashboardSession}, for the platform console. */
+export function newPlatformSession(pair: TokenPair, now: number): PlatformSession {
+  return withTokenPair({ accessToken: '', refreshToken: '', accessTokenExpiresAt: 0 }, pair, now);
 }
 
 /**
