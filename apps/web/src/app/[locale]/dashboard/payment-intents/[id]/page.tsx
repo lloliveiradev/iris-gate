@@ -2,13 +2,20 @@ import { notFound, unstable_rethrow } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import { getLocale, getTranslations } from 'next-intl/server';
 import { Link } from '@/i18n/routing';
-import { IrisApiError } from '@iris-gate/sdk-web';
+import { IrisApiError, type PaymentIntent } from '@iris-gate/sdk-web';
+import { NoAccess } from '@/components/dashboard/no-access';
+import { PendingPayments } from '@/components/dashboard/pending-banner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { authenticatedClient } from '@/lib/api-client';
-import { requireDashboardUser } from '@/lib/auth/current-user';
+import {
+  can,
+  isPendingMerchant,
+  requireDashboardUser,
+  unlessForbidden,
+} from '@/lib/auth/current-user';
 import { formatDateTimeServer, formatMoneyServer, statusVariant } from '@/lib/format';
 import { IntentActions } from './intent-actions';
 
@@ -17,22 +24,24 @@ interface PageProps {
 }
 
 export default async function PaymentIntentDetailPage({ params }: PageProps) {
-  await requireDashboardUser();
+  const me = await requireDashboardUser();
+  if (isPendingMerchant(me)) return <PendingPayments />;
+
   const { id } = await params;
   const client = await authenticatedClient();
-  const locale = await getLocale();
-  const t = await getTranslations('dashboard.payment_intents_detail');
-  const tStatus = await getTranslations('dashboard.payment_intents.statuses');
-
-  let intent;
+  let intent: PaymentIntent | null;
   try {
-    intent = await client.getPaymentIntent(id);
+    intent = await unlessForbidden(client.getPaymentIntent(id));
   } catch (err) {
     unstable_rethrow(err);
     if (err instanceof IrisApiError && err.status === 404) notFound();
     throw err;
   }
+  if (!intent) return <NoAccess />;
 
+  const locale = await getLocale();
+  const t = await getTranslations('dashboard.payment_intents_detail');
+  const tStatus = await getTranslations('dashboard.payment_intents.statuses');
   const statusLabel = translateStatus(tStatus, intent.status);
 
   return (
@@ -104,7 +113,12 @@ export default async function PaymentIntentDetailPage({ params }: PageProps) {
           <CardDescription>{t('transitions.description')}</CardDescription>
         </CardHeader>
         <CardContent>
-          <IntentActions id={intent.id} status={intent.status} />
+          <IntentActions
+            id={intent.id}
+            status={intent.status}
+            mayAuthorize={can(me, 'payments.write')}
+            mayCapture={can(me, 'payments.capture')}
+          />
         </CardContent>
       </Card>
     </div>

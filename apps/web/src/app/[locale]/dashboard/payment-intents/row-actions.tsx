@@ -11,9 +11,15 @@ import { useAuthorizePaymentIntent, useCapturePaymentIntent } from '@/lib/querie
 
 interface PaymentIntentRowActionsProps {
   intent: PaymentIntent;
+  mayAuthorize: boolean;
+  mayCapture: boolean;
 }
 
-export function PaymentIntentRowActions({ intent }: PaymentIntentRowActionsProps) {
+export function PaymentIntentRowActions({
+  intent,
+  mayAuthorize,
+  mayCapture,
+}: PaymentIntentRowActionsProps) {
   const t = useTranslations('dashboard.payment_intents');
   const tActions = useTranslations('dashboard.payment_intents.actions');
   const authorize = useAuthorizePaymentIntent();
@@ -27,8 +33,8 @@ export function PaymentIntentRowActions({ intent }: PaymentIntentRowActionsProps
     };
   }, []);
 
-  const canAuthorize = intent.status === 'pending';
-  const canCapture = intent.status === 'authorized';
+  const canAuthorize = mayAuthorize && intent.status === 'pending';
+  const canCapture = mayCapture && intent.status === 'authorized';
   const authorizing = authorize.isPending && authorize.variables?.id === intent.id;
   const capturing = capture.isPending && capture.variables?.id === intent.id;
 
@@ -51,39 +57,43 @@ export function PaymentIntentRowActions({ intent }: PaymentIntentRowActionsProps
           {tActions('view_details')}
         </Link>
       </DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        disabled={!canAuthorize || authorizing}
-        onSelect={(event) => {
-          event.preventDefault();
-          if (!canAuthorize) return;
-          authorize.mutate({ id: intent.id });
-        }}
-        className="gap-2"
-      >
-        {authorizing ? (
-          <LoaderCircle className="size-4 animate-spin" aria-hidden />
-        ) : (
-          <ShieldCheck className="size-4" aria-hidden />
-        )}
-        {authorizing ? tActions('authorize_pending') : tActions('authorize')}
-      </DropdownMenuItem>
-      <DropdownMenuItem
-        disabled={!canCapture || capturing}
-        onSelect={(event) => {
-          event.preventDefault();
-          if (!canCapture) return;
-          capture.mutate({ id: intent.id });
-        }}
-        className="gap-2"
-      >
-        {capturing ? (
-          <LoaderCircle className="size-4 animate-spin" aria-hidden />
-        ) : (
-          <CircleDollarSign className="size-4" aria-hidden />
-        )}
-        {capturing ? tActions('capture_pending') : tActions('capture')}
-      </DropdownMenuItem>
+      {(mayAuthorize || mayCapture) && <DropdownMenuSeparator />}
+      {mayAuthorize && (
+        <DropdownMenuItem
+          disabled={!canAuthorize || authorizing}
+          onSelect={(event) => {
+            event.preventDefault();
+            if (!canAuthorize) return;
+            authorize.mutate({ id: intent.id });
+          }}
+          className="gap-2"
+        >
+          {authorizing ? (
+            <LoaderCircle className="size-4 animate-spin" aria-hidden />
+          ) : (
+            <ShieldCheck className="size-4" aria-hidden />
+          )}
+          {authorizing ? tActions('authorize_pending') : tActions('authorize')}
+        </DropdownMenuItem>
+      )}
+      {mayCapture && (
+        <DropdownMenuItem
+          disabled={!canCapture || capturing}
+          onSelect={(event) => {
+            event.preventDefault();
+            if (!canCapture) return;
+            capture.mutate({ id: intent.id });
+          }}
+          className="gap-2"
+        >
+          {capturing ? (
+            <LoaderCircle className="size-4 animate-spin" aria-hidden />
+          ) : (
+            <CircleDollarSign className="size-4" aria-hidden />
+          )}
+          {capturing ? tActions('capture_pending') : tActions('capture')}
+        </DropdownMenuItem>
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuItem
         onSelect={(event) => {

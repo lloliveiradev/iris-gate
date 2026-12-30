@@ -4,18 +4,28 @@ import { Link } from '@/i18n/routing';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { NoAccess } from '@/components/dashboard/no-access';
 import { authenticatedClient } from '@/lib/api-client';
-import { requireDashboardUser } from '@/lib/auth/current-user';
+import {
+  can,
+  isPendingMerchant,
+  requireDashboardUser,
+  unlessForbidden,
+} from '@/lib/auth/current-user';
 import { formatDateTimeServer, formatMoneyServer, statusVariant } from '@/lib/format';
 
 export default async function DashboardOverview() {
-  const { merchant } = await requireDashboardUser();
+  const me = await requireDashboardUser();
+  const pending = isPendingMerchant(me);
+  const recent = pending
+    ? []
+    : await unlessForbidden((await authenticatedClient()).listPaymentIntents());
+  if (!recent) return <NoAccess />;
+
   const locale = await getLocale();
   const t = await getTranslations('dashboard.overview');
   const tStatus = await getTranslations('dashboard.payment_intents.statuses');
-  const client = await authenticatedClient();
-  // The payment routes refuse a merchant that is still pending.
-  const recent = merchant.status === 'active' ? await client.listPaymentIntents() : [];
+  const canCreate = !pending && can(me, 'payments.write');
 
   const totalCents = recent.reduce((sum, p) => sum + p.amount.amount_cents, 0);
   const captured = recent.filter((p) => p.status === 'captured').length;
@@ -28,7 +38,7 @@ export default async function DashboardOverview() {
         <div className="space-y-1">
           <p className="text-sm text-muted-foreground">
             {t.rich('welcome', {
-              merchantName: merchant.legal_name,
+              merchantName: me.merchant.legal_name,
               strong: (chunks) => <strong className="font-medium text-foreground">{chunks}</strong>,
             })}
           </p>
@@ -36,12 +46,14 @@ export default async function DashboardOverview() {
             {t('title')}
           </h1>
         </div>
-        <Button asChild size="lg">
-          <Link href="/dashboard/payment-intents/new" prefetch={false}>
-            {t('new_cta')}
-            <ArrowRight className="size-4" />
-          </Link>
-        </Button>
+        {canCreate && (
+          <Button asChild size="lg">
+            <Link href="/dashboard/payment-intents/new" prefetch={false}>
+              {t('new_cta')}
+              <ArrowRight className="size-4" />
+            </Link>
+          </Button>
+        )}
       </header>
 
       <section className="grid gap-4 md:grid-cols-3">
@@ -82,7 +94,7 @@ export default async function DashboardOverview() {
         </CardHeader>
         <CardContent className="px-0 pb-0">
           {recent.length === 0 ? (
-            <EmptyState />
+            <EmptyState canCreate={canCreate} />
           ) : (
             <ul className="divide-y border-t">
               {recent.slice(0, 6).map((p) => {
@@ -170,16 +182,20 @@ function translateStatus(t: (key: KnownStatus) => string, status: string): strin
   return (KNOWN_STATUSES as readonly string[]).includes(status) ? t(status as KnownStatus) : status;
 }
 
-async function EmptyState() {
-  const t = await getTranslations('dashboard.overview.empty');
+async function EmptyState({ canCreate }: { canCreate: boolean }) {
+  const t = await getTranslations('dashboard');
   return (
     <div className="border-t p-12 text-center">
-      <p className="text-sm text-muted-foreground">{t('title')}</p>
-      <Button asChild className="mt-4">
-        <Link href="/dashboard/payment-intents/new" prefetch={false}>
-          {t('cta')}
-        </Link>
-      </Button>
+      <p className="text-sm text-muted-foreground">
+        {canCreate ? t('overview.empty.title') : t('payment_intents.empty')}
+      </p>
+      {canCreate && (
+        <Button asChild className="mt-4">
+          <Link href="/dashboard/payment-intents/new" prefetch={false}>
+            {t('overview.empty.cta')}
+          </Link>
+        </Button>
+      )}
     </div>
   );
 }

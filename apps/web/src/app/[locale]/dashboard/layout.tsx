@@ -1,9 +1,14 @@
 import type { ReactNode } from 'react';
 import { unstable_rethrow } from 'next/navigation';
+import { PendingBanner } from '@/components/dashboard/pending-banner';
 import { DashboardSidebar } from '@/components/dashboard/sidebar';
 import { SuspendedMerchant } from '@/components/dashboard/suspended-merchant';
 import { QueryProvider } from '@/components/providers/query-provider';
-import { loadDashboardAccess, type DashboardAccess } from '@/lib/auth/current-user';
+import {
+  isPendingMerchant,
+  loadDashboardAccess,
+  type DashboardAccess,
+} from '@/lib/auth/current-user';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,12 +24,14 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   }
   if (access.kind === 'suspended') return <SuspendedMerchant />;
 
-  const { merchant } = access.me;
   return (
     <QueryProvider>
       <div className="flex min-h-screen">
-        <DashboardSidebar merchantName={merchant.legal_name} status={merchant.status} />
-        <main className="flex-1 overflow-x-hidden">{children}</main>
+        <DashboardSidebar me={access.me} />
+        <main className="flex-1 overflow-x-hidden">
+          {isPendingMerchant(access.me) && <PendingBanner />}
+          {children}
+        </main>
       </div>
     </QueryProvider>
   );
