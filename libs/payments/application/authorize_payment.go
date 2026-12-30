@@ -73,7 +73,7 @@ func (uc *AuthorizePaymentUseCase) Execute(ctx context.Context, merchantID, id u
 	}
 
 	if !out.Approved {
-		return uc.persistDecline(ctx, pi, out.Reason)
+		return uc.persistDecline(ctx, pi, out.DeclineCode)
 	}
 	return uc.persistApproval(ctx, pi, out.AcquirerRef)
 }
@@ -104,8 +104,8 @@ func (uc *AuthorizePaymentUseCase) persistApproval(ctx context.Context, pi domai
 
 // persistDecline saves the intent as failed with its failed event, then still
 // reports the decline as ErrAcquirerRejected.
-func (uc *AuthorizePaymentUseCase) persistDecline(ctx context.Context, pi domain.PaymentIntent, reason string) (domain.PaymentIntent, error) {
-	rejected := fmt.Errorf("%w: %s", domain.ErrAcquirerRejected, reason)
+func (uc *AuthorizePaymentUseCase) persistDecline(ctx context.Context, pi domain.PaymentIntent, code DeclineCode) (domain.PaymentIntent, error) {
+	rejected := fmt.Errorf("%w: %s", domain.ErrAcquirerRejected, code)
 	now := uc.clock.Now()
 	ev, err := pi.MarkFailed(domain.FailureCardDeclined, uc.ids.NewUUID(), now)
 	if err != nil {

@@ -51,6 +51,8 @@ func (r *failingUpdateRepo) UpdateWithOutbox(ctx context.Context, p domain.Payme
 // fakeAcquirer answers every call with the same decision and records the
 // idempotency keys it received.
 type fakeAcquirer struct {
+	application.Acquirer // the operations these tests never call
+
 	mu       sync.Mutex
 	approve  bool
 	calls    int
@@ -58,18 +60,17 @@ type fakeAcquirer struct {
 	wantFail bool
 }
 
-func (a *fakeAcquirer) Authorize(_ context.Context, in application.AuthorizeInput) (application.AuthorizeOutput, error) {
+func (a *fakeAcquirer) Authorize(_ context.Context, in application.AuthorizeInput) (application.AcquirerResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.calls++
 	a.keys = append(a.keys, in.IdempotencyKey)
 	if a.wantFail {
-		return application.AuthorizeOutput{}, errors.New("network error")
+		return application.AcquirerResult{}, errors.New("network error")
 	}
-	return application.AuthorizeOutput{
+	return application.AcquirerResult{
 		AcquirerRef: "ref-" + in.IdempotencyKey,
 		Approved:    a.approve,
-		Reason:      "test",
 	}, nil
 }
 

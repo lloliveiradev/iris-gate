@@ -18,7 +18,8 @@ const (
 	AttemptRefund    AttemptKind = "refund"
 )
 
-func (k AttemptKind) known() bool {
+// Valid reports whether k is a known attempt kind.
+func (k AttemptKind) Valid() bool {
 	switch k {
 	case AttemptAuthorize, AttemptCapture, AttemptVoid, AttemptRefund:
 		return true
@@ -82,7 +83,7 @@ func NewPaymentAttempt(id, merchantID, paymentIntentID uuid.UUID, kind AttemptKi
 	if err := requireID("payment_intent_id", paymentIntentID); err != nil {
 		return PaymentAttempt{}, err
 	}
-	if !kind.known() {
+	if !kind.Valid() {
 		return PaymentAttempt{}, fmt.Errorf("%w: unknown attempt kind %q", ErrValidation, kind)
 	}
 	return PaymentAttempt{

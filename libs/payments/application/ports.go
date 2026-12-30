@@ -36,34 +36,6 @@ type OutboxMessage struct {
 	Headers map[string]string
 }
 
-// Acquirer is the acquirer port (Stone, Cielo, etc.).
-//
-// Authorize is idempotent per AuthorizeInput.IdempotencyKey: a repeated key
-// returns the result of the first call and authorizes nothing new.
-type Acquirer interface {
-	Authorize(ctx context.Context, in AuthorizeInput) (AuthorizeOutput, error)
-}
-
-// AuthorizeInput is one authorization request to the acquirer.
-type AuthorizeInput struct {
-	IntentID    uuid.UUID
-	AmountCents int64
-	Currency    string
-	CardToken   string
-	// IdempotencyKey is required. The authorize use case passes the intent id,
-	// so concurrent or retried authorizations of one intent reach the acquirer
-	// as one operation.
-	IdempotencyKey string
-}
-
-// AuthorizeOutput is the acquirer's decision. Approved=false is a decline,
-// not an error; Reason is free text from the acquirer.
-type AuthorizeOutput struct {
-	AcquirerRef string
-	Approved    bool
-	Reason      string
-}
-
 // Clock is the time source port.
 type Clock interface {
 	Now() time.Time

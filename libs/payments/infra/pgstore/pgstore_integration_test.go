@@ -282,7 +282,7 @@ func TestIntegration_Decline_PersistsFailedWithOutboxRow(t *testing.T) {
 	repo := pgstore.New(pool)
 	merchant := seedMerchant(t, pool)
 	pi := seedPendingIntent(t, repo, merchant, testfixtures.TokenDeclined)
-	uc := application.NewAuthorizePaymentUseCase(repo, acquirer.NewFake(testfixtures.TokenDeclined), application.SystemClock{}, application.UUIDGen{})
+	uc := application.NewAuthorizePaymentUseCase(repo, acquirer.NewFake(), application.SystemClock{}, application.UUIDGen{})
 
 	if _, err := uc.Execute(ctx, merchant, pi.ID); !errors.Is(err, domain.ErrAcquirerRejected) {
 		t.Fatalf("err = %v, want ErrAcquirerRejected", err)
@@ -341,7 +341,7 @@ func TestIntegration_ConcurrentAuthorize_Declined_OneDecision(t *testing.T) {
 	repo := pgstore.New(pool)
 	merchant := seedMerchant(t, pool)
 	pi := seedPendingIntent(t, repo, merchant, testfixtures.TokenDeclined)
-	fake := acquirer.NewFake(testfixtures.TokenDeclined)
+	fake := acquirer.NewFake()
 	uc := application.NewAuthorizePaymentUseCase(repo, fake, application.SystemClock{}, application.UUIDGen{})
 
 	for _, err := range raceAuthorize(uc, merchant, pi.ID) {
