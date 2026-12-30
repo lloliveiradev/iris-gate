@@ -30,6 +30,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the active memberships of the signed-in user
+         * @description Requires a dashboard access JWT. Returns every merchant the caller is an
+         *     active member of, oldest membership first, whatever the merchant status.
+         *     It stays open while the active merchant is `pending` or `suspended`, so
+         *     the user can still move to another one with
+         *     `POST /v1/auth/switch-merchant`. An API key answers
+         *     `403 insufficient_scope` and a platform console token
+         *     `403 wrong_audience`.
+         */
+        get: operations["listMyMemberships"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/.well-known/jwks.json": {
         parameters: {
             query?: never;
@@ -777,6 +803,17 @@ export interface components {
         MemberList: {
             data: components["schemas"]["Member"][];
         };
+        /** @description One merchant the signed-in user is an active member of. */
+        UserMembership: {
+            /** Format: uuid */
+            merchant_id: string;
+            legal_name: string;
+            merchant_status: components["schemas"]["MerchantStatus"];
+            role: components["schemas"]["MemberRole"];
+        };
+        UserMembershipList: {
+            data: components["schemas"]["UserMembership"][];
+        };
         ChangeMemberRoleRequest: {
             role: components["schemas"]["AssignableMemberRole"];
         };
@@ -1029,6 +1066,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CurrentPrincipal"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listMyMemberships: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserMembershipList"];
                 };
             };
             401: components["responses"]["Unauthorized"];

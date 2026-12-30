@@ -700,6 +700,19 @@ type TransferOwnershipRequest struct {
 	TargetUserId openapi_types.UUID `json:"target_user_id"`
 }
 
+// UserMembership One merchant the signed-in user is an active member of.
+type UserMembership struct {
+	LegalName      string             `json:"legal_name"`
+	MerchantId     openapi_types.UUID `json:"merchant_id"`
+	MerchantStatus MerchantStatus     `json:"merchant_status"`
+	Role           MemberRole         `json:"role"`
+}
+
+// UserMembershipList defines model for UserMembershipList.
+type UserMembershipList struct {
+	Data []UserMembership `json:"data"`
+}
+
 // ApiKeyId defines model for ApiKeyId.
 type ApiKeyId = openapi_types.UUID
 
