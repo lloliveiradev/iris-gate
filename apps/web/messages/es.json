@@ -193,6 +193,15 @@
       },
       "sign_out": "Cerrar sesión"
     },
+    "pending": {
+      "banner": "Este merchant está a la espera de aprobación. Los pagos se habilitan en cuanto se apruebe.",
+      "payments_title": "Los pagos aún no están habilitados",
+      "payments_body": "Podrás crear y ver intenciones de pago aquí cuando se apruebe este merchant."
+    },
+    "no_access": {
+      "title": "No tienes acceso a esta página",
+      "body": "Tu rol no incluye esta página. Si la necesitas, habla con un administrador."
+    },
     "overview": {
       "welcome": "Bienvenido, <strong>{merchantName}</strong>",
       "title": "Panel general",
@@ -420,6 +429,20 @@
     "title": "Consola de la plataforma"
   },
   "api_errors": {
-    "title": "La solicitud falló"
+    "title": "La solicitud falló",
+    "unknown": "Algo salió mal. Inténtalo de nuevo.",
+    "active_merchant_changed": "Cambiaste de merchant en otra pestaña. Recarga esta página antes de continuar.",
+    "cannot_change_owner": "El rol del propietario no se puede cambiar.",
+    "cannot_remove_owner": "El propietario no se puede eliminar.",
+    "concurrent_update": "Otra persona cambió esto al mismo tiempo. Recarga la página e inténtalo de nuevo.",
+    "insufficient_scope": "Tu rol no permite esta acción.",
+    "invalid_credentials": "La contraseña es incorrecta.",
+    "invalid_status_transition": "Esto ya se cambió. Recarga la página para ver el estado actual.",
+    "invitation_unavailable": "Esta invitación ya no está disponible.",
+    "merchant_not_active": "Este merchant no está activo, por eso esta acción no está disponible.",
+    "not_found": "No se encontró este elemento. Es posible que se haya eliminado.",
+    "rate_limited": "Demasiados intentos. {seconds, plural, =0 {Inténtalo de nuevo en unos instantes.} one {Inténtalo de nuevo en # segundo.} other {Inténtalo de nuevo en # segundos.}}",
+    "reauthentication_required": "Confirma tu contraseña para continuar.",
+    "validation_error": "Algunos datos no son válidos. Revísalos e inténtalo de nuevo."
   }
 }

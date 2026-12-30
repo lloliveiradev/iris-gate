@@ -193,6 +193,15 @@
       },
       "sign_out": "Sign out"
     },
+    "pending": {
+      "banner": "This merchant is waiting for approval. Payments open as soon as it is approved.",
+      "payments_title": "Payments are not open yet",
+      "payments_body": "You can create and see payment intents here after this merchant is approved."
+    },
+    "no_access": {
+      "title": "You do not have access to this page",
+      "body": "Your role does not include it. If you need it, ask an administrator."
+    },
     "overview": {
       "welcome": "Welcome, <strong>{merchantName}</strong>",
       "title": "Overview",
@@ -420,6 +429,20 @@
     "title": "Platform console"
   },
   "api_errors": {
-    "title": "The request failed"
+    "title": "The request failed",
+    "unknown": "Something went wrong. Please try again.",
+    "active_merchant_changed": "You switched to another merchant in a different tab. Reload this page before you continue.",
+    "cannot_change_owner": "The role of the owner cannot be changed.",
+    "cannot_remove_owner": "The owner cannot be removed.",
+    "concurrent_update": "Someone else changed this at the same time. Reload the page and try again.",
+    "insufficient_scope": "Your role does not allow this action.",
+    "invalid_credentials": "The password is incorrect.",
+    "invalid_status_transition": "This was already changed. Reload the page to see its current status.",
+    "invitation_unavailable": "This invitation is no longer available.",
+    "merchant_not_active": "This merchant is not active, so this action is not available.",
+    "not_found": "This item was not found. It may have been removed.",
+    "rate_limited": "Too many attempts. {seconds, plural, =0 {Try again shortly.} one {Try again in # second.} other {Try again in # seconds.}}",
+    "reauthentication_required": "Confirm your password to continue.",
+    "validation_error": "Some of the information is not valid. Check it and try again."
   }
 }
