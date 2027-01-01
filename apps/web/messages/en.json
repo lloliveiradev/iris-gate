@@ -616,7 +616,48 @@
     }
   },
   "api_keys": {
-    "title": "API keys"
+    "title": "API keys",
+    "description": "Credentials your systems use to call the API. The secret of a key is never shown here.",
+    "empty": "This merchant has no API keys yet.",
+    "never_used": "Never",
+    "expires_at": "Stops working on {date}",
+    "copy": "Copy",
+    "copied": "Copied",
+    "columns": {
+      "kind": "Kind",
+      "name": "Name",
+      "prefix": "Prefix",
+      "created_at": "Created",
+      "last_used_at": "Last used",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "kind": {
+      "secret": "Secret",
+      "restricted": "Restricted",
+      "publishable": "Publishable"
+    },
+    "status": {
+      "active": "Active",
+      "revoked": "Revoked",
+      "expired": "Expired"
+    },
+    "publishable": {
+      "title": "Publishable key",
+      "description": "Identifies this merchant in the browser. It is public, so you can put it in your checkout page.",
+      "none": "This merchant has no active publishable key.",
+      "how_to_create": "To create one, ask an IrisGate operator to run this command:",
+      "copy_key_label": "Copy {name} ({prefix})",
+      "copy_command_label": "Copy command"
+    },
+    "revoke": {
+      "trigger": "Revoke",
+      "trigger_label": "Revoke {name} ({prefix})",
+      "title": "Revoke {name}?",
+      "body": "The key with prefix <code>{prefix}</code> stops working immediately, and every request that uses it is refused. This cannot be undone.",
+      "confirm": "Revoke key",
+      "pending": "Revoking…"
+    }
   },
   "audit_log": {
     "title": "Audit log",

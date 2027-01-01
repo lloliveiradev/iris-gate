@@ -1,5 +1,6 @@
 import {
   CirclePlus,
+  KeyRound,
   LayoutDashboard,
   ListChecks,
   ScrollText,
@@ -35,6 +36,12 @@ export const navEntries: readonly NavEntry[] = [
     labelKey: 'team.title',
     icon: Users,
     permission: 'members.manage',
+  },
+  {
+    href: '/dashboard/api-keys',
+    labelKey: 'api_keys.title',
+    icon: KeyRound,
+    permission: 'api_keys.manage',
   },
   {
     href: '/dashboard/audit-log',
