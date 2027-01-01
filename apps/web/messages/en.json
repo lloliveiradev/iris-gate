@@ -535,7 +535,12 @@
     }
   },
   "step_up": {
-    "title": "Confirm your password"
+    "title": "Confirm your password",
+    "description": "This action needs a recent confirmation that it is you. Enter your password to continue.",
+    "password_label": "Current password",
+    "cancel": "Cancel",
+    "submit": "Confirm",
+    "submit_pending": "Confirming…"
   },
   "team": {
     "title": "Team"

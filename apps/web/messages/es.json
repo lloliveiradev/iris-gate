@@ -535,7 +535,12 @@
     }
   },
   "step_up": {
-    "title": "Confirma tu contraseña"
+    "title": "Confirma tu contraseña",
+    "description": "Esta acción requiere una confirmación reciente de que eres tú. Ingresa tu contraseña para continuar.",
+    "password_label": "Contraseña actual",
+    "cancel": "Cancelar",
+    "submit": "Confirmar",
+    "submit_pending": "Confirmando…"
   },
   "team": {
     "title": "Equipo"
