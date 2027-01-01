@@ -1,4 +1,11 @@
-import { CirclePlus, LayoutDashboard, ListChecks, Users, type LucideIcon } from 'lucide-react';
+import {
+  CirclePlus,
+  KeyRound,
+  LayoutDashboard,
+  ListChecks,
+  Users,
+  type LucideIcon,
+} from 'lucide-react';
 
 export interface NavEntry {
   href: string;
@@ -28,5 +35,11 @@ export const navEntries: readonly NavEntry[] = [
     labelKey: 'team.title',
     icon: Users,
     permission: 'members.manage',
+  },
+  {
+    href: '/dashboard/api-keys',
+    labelKey: 'api_keys.title',
+    icon: KeyRound,
+    permission: 'api_keys.manage',
   },
 ];

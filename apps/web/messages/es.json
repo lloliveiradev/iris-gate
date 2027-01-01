@@ -616,7 +616,48 @@
     }
   },
   "api_keys": {
-    "title": "API keys"
+    "title": "API keys",
+    "description": "Credenciales que tus sistemas usan para llamar a la API. El secreto de una clave nunca se muestra aquí.",
+    "empty": "Este merchant aún no tiene API keys.",
+    "never_used": "Nunca",
+    "expires_at": "Deja de funcionar el {date}",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "columns": {
+      "kind": "Tipo",
+      "name": "Nombre",
+      "prefix": "Prefijo",
+      "created_at": "Creada",
+      "last_used_at": "Último uso",
+      "status": "Estado",
+      "actions": "Acciones"
+    },
+    "kind": {
+      "secret": "Secreta",
+      "restricted": "Restringida",
+      "publishable": "Publicable"
+    },
+    "status": {
+      "active": "Activa",
+      "revoked": "Revocada",
+      "expired": "Vencida"
+    },
+    "publishable": {
+      "title": "Clave publicable",
+      "description": "Identifica a este merchant en el navegador. Es pública, así que puedes ponerla en tu página de checkout.",
+      "none": "Este merchant no tiene una clave publicable activa.",
+      "how_to_create": "Para crear una, pide a un operador de IrisGate que ejecute este comando:",
+      "copy_key_label": "Copiar {name} ({prefix})",
+      "copy_command_label": "Copiar comando"
+    },
+    "revoke": {
+      "trigger": "Revocar",
+      "trigger_label": "Revocar {name} ({prefix})",
+      "title": "¿Revocar {name}?",
+      "body": "La clave con prefijo <code>{prefix}</code> deja de funcionar de inmediato, y toda solicitud que la use será rechazada. Esto no se puede deshacer.",
+      "confirm": "Revocar clave",
+      "pending": "Revocando…"
+    }
   },
   "audit_log": {
     "title": "Registro de auditoría"
