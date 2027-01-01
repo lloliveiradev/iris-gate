@@ -1,4 +1,4 @@
-import { CirclePlus, LayoutDashboard, ListChecks, type LucideIcon } from 'lucide-react';
+import { CirclePlus, LayoutDashboard, ListChecks, ScrollText, type LucideIcon } from 'lucide-react';
 
 export interface NavEntry {
   href: string;
@@ -22,5 +22,11 @@ export const navEntries: readonly NavEntry[] = [
     labelKey: 'dashboard.sidebar.nav.new_intent',
     icon: CirclePlus,
     permission: 'payments.write',
+  },
+  {
+    href: '/dashboard/audit-log',
+    labelKey: 'audit_log.title',
+    icon: ScrollText,
+    permission: 'logs.read',
   },
 ];

@@ -544,7 +544,52 @@
     "title": "API keys"
   },
   "audit_log": {
-    "title": "Log de auditoria"
+    "title": "Log de auditoria",
+    "description": "Quem mudou o quê neste merchant, do mais recente ao mais antigo.",
+    "action_label": "Ação",
+    "action_all": "Todas",
+    "apply": "Aplicar",
+    "empty": "Nenhum evento para mostrar.",
+    "invalid_cursor": "Este link de página não é válido. Volte para a primeira página.",
+    "pagination": "Paginação",
+    "first_page": "Primeira página",
+    "next_page": "Próxima página",
+    "columns": {
+      "occurred_at": "Data",
+      "action": "Ação",
+      "actor": "Autor",
+      "target": "Alvo",
+      "details": "Detalhes"
+    },
+    "actor": {
+      "user": "Usuário",
+      "api_key": "API key",
+      "platform_user": "Equipe da plataforma",
+      "system": "Sistema"
+    },
+    "actions": {
+      "api_key": {
+        "created": "API key criada",
+        "rolled": "API key rotacionada",
+        "revoked": "API key revogada"
+      },
+      "member": {
+        "invited": "Membro convidado",
+        "joined": "Membro entrou",
+        "role_changed": "Papel do membro alterado",
+        "removed": "Membro removido"
+      },
+      "invitation": {
+        "revoked": "Convite revogado"
+      },
+      "merchant": {
+        "created": "Merchant criado",
+        "approved": "Merchant aprovado",
+        "suspended": "Merchant suspenso",
+        "reactivated": "Merchant reativado",
+        "ownership_transferred": "Propriedade transferida"
+      }
+    }
   },
   "profile": {
     "title": "Perfil"
