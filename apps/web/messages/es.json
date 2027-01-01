@@ -708,7 +708,27 @@
     }
   },
   "profile": {
-    "title": "Perfil"
+    "title": "Perfil",
+    "description": "Tu propia cuenta. Es la misma en todos los merchants a los que perteneces.",
+    "name_label": "Nombre",
+    "name_missing": "Sin nombre definido",
+    "password": {
+      "title": "Cambiar contraseña",
+      "description": "Se cerrarán todas las sesiones abiertas de tu cuenta, incluida esta. Después, inicia sesión con la nueva contraseña.",
+      "current_label": "Contraseña actual",
+      "new_label": "Nueva contraseña",
+      "new_hint": "Usa de {min} a {max} caracteres.",
+      "submit": "Cambiar contraseña",
+      "submit_pending": "Cambiando…",
+      "errors": {
+        "missing_current": "Ingresa tu contraseña actual.",
+        "wrong_current": "La contraseña actual es incorrecta.",
+        "invalid_new": "La nueva contraseña debe tener de {min} a {max} caracteres.",
+        "refused": "No pudimos cambiar la contraseña. Revisa ambos campos: la nueva contraseña debe tener de {min} a {max} caracteres.",
+        "rate_limited": "Demasiados intentos. Inténtalo de nuevo en {seconds, plural, one {# segundo} other {# segundos}}.",
+        "unavailable": "No pudimos confirmar el cambio. Inténtalo de nuevo. Si tu contraseña actual ya no es aceptada, inicia sesión con la nueva."
+      }
+    }
   },
   "merchant_switcher": {
     "title": "Cambiar de merchant"

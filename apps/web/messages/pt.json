@@ -708,7 +708,27 @@
     }
   },
   "profile": {
-    "title": "Perfil"
+    "title": "Perfil",
+    "description": "Sua própria conta. Ela é a mesma em todos os merchants dos quais você participa.",
+    "name_label": "Nome",
+    "name_missing": "Nenhum nome definido",
+    "password": {
+      "title": "Alterar senha",
+      "description": "Todas as sessões abertas da sua conta serão encerradas, inclusive esta. Depois, entre com a nova senha.",
+      "current_label": "Senha atual",
+      "new_label": "Nova senha",
+      "new_hint": "Use de {min} a {max} caracteres.",
+      "submit": "Alterar senha",
+      "submit_pending": "Alterando…",
+      "errors": {
+        "missing_current": "Informe sua senha atual.",
+        "wrong_current": "A senha atual está incorreta.",
+        "invalid_new": "A nova senha deve ter de {min} a {max} caracteres.",
+        "refused": "Não foi possível alterar a senha. Confira os dois campos: a nova senha deve ter de {min} a {max} caracteres.",
+        "rate_limited": "Muitas tentativas. Tente novamente em {seconds, plural, one {# segundo} other {# segundos}}.",
+        "unavailable": "Não foi possível confirmar a alteração. Tente novamente. Se a senha atual não for mais aceita, entre com a nova."
+      }
+    }
   },
   "merchant_switcher": {
     "title": "Trocar de merchant"

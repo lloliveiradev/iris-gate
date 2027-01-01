@@ -708,7 +708,27 @@
     }
   },
   "profile": {
-    "title": "Profile"
+    "title": "Profile",
+    "description": "Your own account. It is the same in every merchant you belong to.",
+    "name_label": "Name",
+    "name_missing": "No name set",
+    "password": {
+      "title": "Change password",
+      "description": "Every open session of your account will end, including this one. You then sign in with the new password.",
+      "current_label": "Current password",
+      "new_label": "New password",
+      "new_hint": "Use {min} to {max} characters.",
+      "submit": "Change password",
+      "submit_pending": "Changing…",
+      "errors": {
+        "missing_current": "Enter your current password.",
+        "wrong_current": "The current password is incorrect.",
+        "invalid_new": "The new password must have {min} to {max} characters.",
+        "refused": "We could not change the password. Check both fields: the new password must have {min} to {max} characters.",
+        "rate_limited": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+        "unavailable": "We could not confirm the change. Please try again. If your current password is no longer accepted, sign in with the new one."
+      }
+    }
   },
   "merchant_switcher": {
     "title": "Switch merchant"
