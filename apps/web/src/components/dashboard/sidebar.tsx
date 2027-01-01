@@ -68,6 +68,11 @@ export async function DashboardSidebar({ me }: SidebarProps) {
             <ThemeToggle />
           </div>
         </div>
+        <Button asChild variant="ghost" size="sm" className="w-full">
+          <Link href="/dashboard/profile" prefetch={false}>
+            {t('profile.title')}
+          </Link>
+        </Button>
         <form action={logoutAction}>
           <Button type="submit" variant="outline" size="sm" className="w-full">
             {t('dashboard.sidebar.sign_out')}
