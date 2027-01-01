@@ -538,7 +538,77 @@
     "title": "Confirme sua senha"
   },
   "team": {
-    "title": "Equipe"
+    "title": "Equipe",
+    "description": "Pessoas com acesso a este merchant e os convites para participar dele.",
+    "actions_column": "Ações",
+    "cancel": "Cancelar",
+    "roles": {
+      "owner": "Proprietário",
+      "admin": "Administrador",
+      "developer": "Desenvolvedor",
+      "operations": "Operações",
+      "risk_analyst": "Analista de risco",
+      "viewer": "Leitor"
+    },
+    "members": {
+      "title": "Membros",
+      "columns": {
+        "name": "Nome",
+        "email": "E-mail",
+        "role": "Papel",
+        "joined": "Entrada"
+      },
+      "you": "Você",
+      "remove": "Remover",
+      "remove_label": "Remover {name}"
+    },
+    "invitations": {
+      "title": "Convites",
+      "empty": "Nenhum convite ainda. Convide alguém para compartilhar o acesso a este merchant.",
+      "columns": {
+        "email": "E-mail",
+        "role": "Papel",
+        "status": "Status",
+        "expires": "Validade"
+      },
+      "status": {
+        "pending": "Pendente",
+        "accepted": "Aceito",
+        "expired": "Expirado",
+        "revoked": "Revogado"
+      },
+      "revoke": "Revogar",
+      "revoke_label": "Revogar o convite de {email}"
+    },
+    "invite": {
+      "open": "Convidar membro",
+      "title": "Convidar um membro",
+      "description": "A pessoa recebe por e-mail um link para participar deste merchant. O link funciona uma única vez, por 72 horas.",
+      "email_label": "E-mail",
+      "role_label": "Papel",
+      "submit": "Criar convite",
+      "submit_pending": "Criando…",
+      "created_title": "Convite criado",
+      "created_body": "O convite de {email} é válido até {date}. Se o e-mail não chegar, revogue o convite e crie outro.",
+      "close": "Fechar"
+    },
+    "remove": {
+      "title": "Remover {name} deste merchant?",
+      "body": "{name} ({email}) perde o acesso a este merchant imediatamente. Para voltar, vai precisar de um novo convite.",
+      "self_title": "Remover você deste merchant?",
+      "self_body": "Você perde o acesso a este merchant imediatamente e volta para a página de login. Para voltar, vai precisar de um novo convite.",
+      "submit": "Remover membro",
+      "submit_pending": "Removendo…"
+    },
+    "revoke": {
+      "title": "Revogar este convite?",
+      "body": "O link enviado para {email} deixa de funcionar. Você pode convidar esta pessoa de novo depois.",
+      "submit": "Revogar convite",
+      "submit_pending": "Revogando…"
+    },
+    "errors": {
+      "conflict": "Esta pessoa já é membro ou tem um convite pendente."
+    }
   },
   "api_keys": {
     "title": "API keys"
