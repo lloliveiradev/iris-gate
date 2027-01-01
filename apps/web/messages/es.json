@@ -535,10 +535,85 @@
     }
   },
   "step_up": {
-    "title": "Confirma tu contraseña"
+    "title": "Confirma tu contraseña",
+    "description": "Esta acción requiere una confirmación reciente de que eres tú. Ingresa tu contraseña para continuar.",
+    "password_label": "Contraseña actual",
+    "cancel": "Cancelar",
+    "submit": "Confirmar",
+    "submit_pending": "Confirmando…"
   },
   "team": {
-    "title": "Equipo"
+    "title": "Equipo",
+    "description": "Personas con acceso a este merchant y las invitaciones para unirse a él.",
+    "actions_column": "Acciones",
+    "cancel": "Cancelar",
+    "roles": {
+      "owner": "Propietario",
+      "admin": "Administrador",
+      "developer": "Desarrollador",
+      "operations": "Operaciones",
+      "risk_analyst": "Analista de riesgo",
+      "viewer": "Lector"
+    },
+    "members": {
+      "title": "Miembros",
+      "columns": {
+        "name": "Nombre",
+        "email": "Correo",
+        "role": "Rol",
+        "joined": "Ingreso"
+      },
+      "you": "Tú",
+      "remove": "Eliminar",
+      "remove_label": "Eliminar a {name}"
+    },
+    "invitations": {
+      "title": "Invitaciones",
+      "empty": "Aún no hay invitaciones. Invita a alguien para compartir el acceso a este merchant.",
+      "columns": {
+        "email": "Correo",
+        "role": "Rol",
+        "status": "Estado",
+        "expires": "Vencimiento"
+      },
+      "status": {
+        "pending": "Pendiente",
+        "accepted": "Aceptada",
+        "expired": "Vencida",
+        "revoked": "Revocada"
+      },
+      "revoke": "Revocar",
+      "revoke_label": "Revocar la invitación de {email}"
+    },
+    "invite": {
+      "open": "Invitar miembro",
+      "title": "Invitar a un miembro",
+      "description": "La persona recibe por correo un enlace para unirse a este merchant. El enlace funciona una sola vez, durante 72 horas.",
+      "email_label": "Correo",
+      "role_label": "Rol",
+      "submit": "Crear invitación",
+      "submit_pending": "Creando…",
+      "created_title": "Invitación creada",
+      "created_body": "La invitación de {email} es válida hasta el {date}. Si el correo no llega, revoca la invitación y crea otra.",
+      "close": "Cerrar"
+    },
+    "remove": {
+      "title": "¿Eliminar a {name} de este merchant?",
+      "body": "{name} ({email}) pierde el acceso a este merchant de inmediato. Para volver, necesitará una nueva invitación.",
+      "self_title": "¿Eliminarte de este merchant?",
+      "self_body": "Pierdes el acceso a este merchant de inmediato y vuelves a la página de inicio de sesión. Para volver, necesitarás una nueva invitación.",
+      "submit": "Eliminar miembro",
+      "submit_pending": "Eliminando…"
+    },
+    "revoke": {
+      "title": "¿Revocar esta invitación?",
+      "body": "El enlace enviado a {email} deja de funcionar. Puedes invitar a esta persona de nuevo más adelante.",
+      "submit": "Revocar invitación",
+      "submit_pending": "Revocando…"
+    },
+    "errors": {
+      "conflict": "Esta persona ya es miembro o tiene una invitación pendiente."
+    }
   },
   "api_keys": {
     "title": "API keys"

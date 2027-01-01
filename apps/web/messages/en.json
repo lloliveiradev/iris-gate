@@ -535,10 +535,85 @@
     }
   },
   "step_up": {
-    "title": "Confirm your password"
+    "title": "Confirm your password",
+    "description": "This action needs a recent confirmation that it is you. Enter your password to continue.",
+    "password_label": "Current password",
+    "cancel": "Cancel",
+    "submit": "Confirm",
+    "submit_pending": "Confirming…"
   },
   "team": {
-    "title": "Team"
+    "title": "Team",
+    "description": "People with access to this merchant, and the invitations to join it.",
+    "actions_column": "Actions",
+    "cancel": "Cancel",
+    "roles": {
+      "owner": "Owner",
+      "admin": "Admin",
+      "developer": "Developer",
+      "operations": "Operations",
+      "risk_analyst": "Risk analyst",
+      "viewer": "Viewer"
+    },
+    "members": {
+      "title": "Members",
+      "columns": {
+        "name": "Name",
+        "email": "Email",
+        "role": "Role",
+        "joined": "Joined"
+      },
+      "you": "You",
+      "remove": "Remove",
+      "remove_label": "Remove {name}"
+    },
+    "invitations": {
+      "title": "Invitations",
+      "empty": "No invitations yet. Invite someone to share access to this merchant.",
+      "columns": {
+        "email": "Email",
+        "role": "Role",
+        "status": "Status",
+        "expires": "Expires"
+      },
+      "status": {
+        "pending": "Pending",
+        "accepted": "Accepted",
+        "expired": "Expired",
+        "revoked": "Revoked"
+      },
+      "revoke": "Revoke",
+      "revoke_label": "Revoke the invitation for {email}"
+    },
+    "invite": {
+      "open": "Invite member",
+      "title": "Invite a member",
+      "description": "The person gets a link by email to join this merchant. The link works once, for 72 hours.",
+      "email_label": "Email",
+      "role_label": "Role",
+      "submit": "Create invitation",
+      "submit_pending": "Creating…",
+      "created_title": "Invitation created",
+      "created_body": "The invitation for {email} is valid until {date}. If the email does not arrive, revoke the invitation and create another one.",
+      "close": "Close"
+    },
+    "remove": {
+      "title": "Remove {name} from this merchant?",
+      "body": "{name} ({email}) loses access to this merchant right away. To come back, they need a new invitation.",
+      "self_title": "Remove yourself from this merchant?",
+      "self_body": "You lose access to this merchant right away and go back to the login page. To come back, you need a new invitation.",
+      "submit": "Remove member",
+      "submit_pending": "Removing…"
+    },
+    "revoke": {
+      "title": "Revoke this invitation?",
+      "body": "The link sent to {email} stops working. You can invite this person again later.",
+      "submit": "Revoke invitation",
+      "submit_pending": "Revoking…"
+    },
+    "errors": {
+      "conflict": "This person is already a member or has a pending invitation."
+    }
   },
   "api_keys": {
     "title": "API keys"
