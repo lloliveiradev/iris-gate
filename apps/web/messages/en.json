@@ -660,7 +660,52 @@
     }
   },
   "audit_log": {
-    "title": "Audit log"
+    "title": "Audit log",
+    "description": "Who changed what in this merchant, newest first.",
+    "action_label": "Action",
+    "action_all": "All",
+    "apply": "Apply",
+    "empty": "No events to show.",
+    "invalid_cursor": "This page link is not valid. Go back to the first page.",
+    "pagination": "Pagination",
+    "first_page": "First page",
+    "next_page": "Next page",
+    "columns": {
+      "occurred_at": "Date",
+      "action": "Action",
+      "actor": "Actor",
+      "target": "Target",
+      "details": "Details"
+    },
+    "actor": {
+      "user": "User",
+      "api_key": "API key",
+      "platform_user": "Platform staff",
+      "system": "System"
+    },
+    "actions": {
+      "api_key": {
+        "created": "API key created",
+        "rolled": "API key rolled",
+        "revoked": "API key revoked"
+      },
+      "member": {
+        "invited": "Member invited",
+        "joined": "Member joined",
+        "role_changed": "Member role changed",
+        "removed": "Member removed"
+      },
+      "invitation": {
+        "revoked": "Invitation revoked"
+      },
+      "merchant": {
+        "created": "Merchant created",
+        "approved": "Merchant approved",
+        "suspended": "Merchant suspended",
+        "reactivated": "Merchant reactivated",
+        "ownership_transferred": "Ownership transferred"
+      }
+    }
   },
   "profile": {
     "title": "Profile"

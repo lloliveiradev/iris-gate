@@ -3,6 +3,7 @@ import {
   KeyRound,
   LayoutDashboard,
   ListChecks,
+  ScrollText,
   Users,
   type LucideIcon,
 } from 'lucide-react';
@@ -41,5 +42,11 @@ export const navEntries: readonly NavEntry[] = [
     labelKey: 'api_keys.title',
     icon: KeyRound,
     permission: 'api_keys.manage',
+  },
+  {
+    href: '/dashboard/audit-log',
+    labelKey: 'audit_log.title',
+    icon: ScrollText,
+    permission: 'logs.read',
   },
 ];
