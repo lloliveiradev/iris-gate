@@ -535,7 +535,12 @@
     }
   },
   "step_up": {
-    "title": "Confirme sua senha"
+    "title": "Confirme sua senha",
+    "description": "Esta ação exige uma confirmação recente de que é você. Digite sua senha para continuar.",
+    "password_label": "Senha atual",
+    "cancel": "Cancelar",
+    "submit": "Confirmar",
+    "submit_pending": "Confirmando…"
   },
   "team": {
     "title": "Equipe"
